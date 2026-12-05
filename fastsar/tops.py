@@ -46,7 +46,7 @@ def _window_values(window, x):
 def ground_burst(col, meta, origin, nx, ny, spx, spy, e1, e2, *, method='factorized', backend='auto', window=None,
                  range_window=None, bandwidth=None, pad=0.3, edge=None, antenna_length=12.3, moving_receiver=True,
                  doppler_shift=True, patch=(256, 256), info=None, baseband=False, T=16, doppler_kernel=False,
-                 aux_cal=None, aux_ins=None):
+                 aux_cal=None, aux_ins=None, target_db=-40.0):
     """One burst (io.read_sentinel1(..., burst=k, meta=True)) on the ground grid origin + i spx e1 + j spy e2 (local
     frame, e1 along the track): dict(image [nx, ny] complex64, origin, e1, e2, spx, spy, band, beam, bandwidth, keep,
     notes). method 'exact' (fastsar.backproject) or 'factorized' (patches.form_mosaic); window the azimuth window over
@@ -57,7 +57,7 @@ def ground_burst(col, meta, origin, nx, ny, spx, spy, e1, e2, *, method='factori
     band keeps their averaged weights off it); baseband=True leaves the image at baseband. doppler_shift: the chirp's
     range-Doppler coupling corrected in the image at baseband (_doppler_shift), or with doppler_kernel=True and method
     'exact' per pulse in the kernel. T: the factorized former's tile (16: its final subapertures short enough for the
-    edges of a TOPS band)."""
+    edges of a TOPS band); target_db the factorized former's predicted phase error (patches.form_mosaic)."""
     import time
     from . import moving
     from .bp import backproject, plane_points
@@ -89,7 +89,7 @@ def ground_burst(col, meta, origin, nx, ny, spx, spy, e1, e2, *, method='factori
         u, w = s1.mosaic_beam(beam, meta['tx'], meta['rcv'])
         fx = dict(S=S, fmin=col['fmin'], df=col['df'], ref=meta['ref'])
         img = patches.form_mosaic(fx, col['ant'], origin, nx, ny, spx, spy, e1, e2, patch=patch, beam=u, umax=0.5, weight=w,
-                                  backend=backend, info=info, T=T, track=s1.mosaic_track(meta, moving_receiver))
+                                  backend=backend, info=info, T=T, track=s1.mosaic_track(meta, moving_receiver), target_db=target_db)
     lap('formation')
     # the beam model of the steered beam, at the processed band about the grid center's range
     c0, c1 = meta['beam']['band']
@@ -368,7 +368,7 @@ def _reframe(col, meta, frame):
 def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=None, grid='ground', spacing=(10.0, 5.0),
                    height=0.0, method='exact', backend='auto', window=None, troposphere=None, annotation=None,
                    tile=(2048, 4096), margin=64, quicklook=None, keep_image=True, progress=None, aux_cal=None, aux_ins=None,
-                   overlap='select'):
+                   overlap='select', target_db=-40.0):
     """Sentinel-1 IW or EW bursts from a Level-0 product (path as io.read_sentinel1) formed by backprojection.
 
     grid 'slc': each burst on its SLC grid of zero-Doppler lines and slant-range samples (native_grid, by ESA's
@@ -530,7 +530,7 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
                 for meth in (('factorized', 'exact') if both else (method,)):
                     t1 = time.perf_counter()
                     o = ground_burst(cols[k], metas[k], o_k, a1 - a0, b1 - b0, spx, spy, e1, e2, method=meth, backend=backend,
-                                     window=window, aux_cal=aux_cal, aux_ins=aux_ins)
+                                     window=window, aux_cal=aux_cal, aux_ins=aux_ins, target_db=target_db)
                     img = np.asarray(o['image'])
                     dt_ = time.perf_counter() - t1
                     acc = tile_ex if (meth == 'exact' and both) else tile_img
@@ -703,11 +703,14 @@ def write_slc(result, path, *, meta=None, height=0.0):
         I, J = np.meshgrid(li, si, indexing='ij')
         gcps = [GroundControlPoint(row=float(i) + 0.5, col=float(j) + 0.5, x=float(x), y=float(y), z=float(z))
                 for i, j, x, y, z in zip(I.ravel(), J.ravel(), np.ravel(lon), np.ravel(lat), np.ravel(h))]
-    with rasterio.open(path + '.tif', 'w', driver='GTiff', height=img.shape[0], width=img.shape[1], count=1, dtype='complex64',
-                       compress='deflate') as dst:
-        dst.write(img[None])
-        if gcps:
-            dst.gcps = (gcps, 'EPSG:4979')
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', rasterio.errors.NotGeoreferencedWarning)     # located by its control points
+        with rasterio.open(path + '.tif', 'w', driver='GTiff', height=img.shape[0], width=img.shape[1], count=1, dtype='complex64',
+                           compress='deflate') as dst:
+            dst.write(img[None])
+            if gcps:
+                dst.gcps = (gcps, 'EPSG:4979')
     b = result['burst']
     side = dict(product='FastSAR Sentinel-1 TOPS SLC burst', subswath=b['name'], burst_index=b['index'], burst_id=g.get('burst_id'),
                 first_line_time_gps=float(g['times'][0]), line_interval=float(g['dt']), lines=int(img.shape[0]),

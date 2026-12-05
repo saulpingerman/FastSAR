@@ -138,8 +138,10 @@ patch (it varies across a patch's band); it is applied to the baseband image as 
 center's sine where the beam crosses the line) plus one proportional to azimuth frequency (`tops._doppler_shift`).
 Tiles of 16 pulses keep the final subapertures short against the band's edges, and patches of 256 by 256 pixels are
 the default (larger patches are faster and less accurate). The exact path uses the same steps, so the two differ
-only in formation. On S1 IW at the burst lengths ESA uses (about 1500 pulses), exact backprojection that skips the
-pulses whose beam misses a block of pixels is already cheap; see the study notes for the measured trade.
+only in formation. A TOPS pixel is seen by about an eighth of its burst's 1500 pulses, so exact backprojection
+that skips the pulses whose beam misses a block of pixels does little work per pixel, and on S1 IW at 10 by 4 m the
+factorized former was slower than it on both CPU and CUDA, at -45 dB of it. `form_sentinel1` therefore defaults to
+exact backprojection; the factorized path stays for longer dwells and as a cross-check.
 
 **Pulse gating.** With a beam, the exact kernels skip whole blocks of pulses per block of pixels: the CPU kernel takes
 each point block's first and last pulse of the beam's span (`bp._beam_span`, evaluated on a coarse sample of the
@@ -236,7 +238,7 @@ Real data: a development pair of one datatake (Level-0 and ESA's IW SLC, precise
 compared pixel by pixel on ESA's grid (coherence, phase difference against a model of misregistration, amplitude
 ratio) and at the reflectors (positions against the surveyed ones and ESA's, widths, sidelobes). The results are in
 the study repository's notes. Release validation (milestone 3) runs the held-out datatakes chosen by the rule
-written before any milestone-2 fix (the study repository's `results/s1tops/HELDOUT_RULE.md`: eight collections drawn
+written before any milestone-2 fix (kept with the validation records outside this repository: eight collections drawn
 by metadata over IW and EW, S1A and S1C/D, both passes, reflector sites and land; pass criteria for the reader, the
 fast path, complex agreement with ESA, reflector positions and widths, and the wide-area product) and the full suites
 on every backend.
@@ -261,7 +263,7 @@ Taken for milestone 2; each may change.
 7. Formats: SICD and GeoTIFF for the ground image with a JSON sidecar; per SLC burst a complex GeoTIFF and a JSON
    sidecar with the deramp (SICD of the SLC burst later); no SAFE writer.
 8. Fast path: factorized backprojection with the reference point at the beam center; no frequency-domain TOPS chain.
-   `form_sentinel1` defaults to exact backprojection (with pulse gating), which on S1 IW bursts is as fast or faster.
+   `form_sentinel1` defaults to exact backprojection (with pulse gating), which on S1 IW bursts is the faster.
 9. EW validation: the Delta Junction (Alaska) pairs and one EW pair over land with structure (Svalbard).
-10. Held-out set: the rule and the draw are in the study repository (`results/s1tops/HELDOUT_RULE.md`), committed
-    before any milestone-2 fix.
+10. Held-out set: the rule and the draw were written down and committed with the validation records before any
+    milestone-2 fix.

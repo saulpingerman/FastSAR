@@ -240,6 +240,15 @@ def sicd_meta(out):
     scp_l = np.asarray(out['origin'], np.float64) + i0 * out['spx'] * e1 + j0 * out['spy'] * e2
     ant = 0.5 * (np.asarray(meta['tx'], np.float64) + np.asarray(meta['rcv'], np.float64))
     t = np.asarray(meta['tx_time'], np.float64)
+    gps = str(meta.get('start') or '').strip().split()
+    if len(gps) == 3 and gps[0] == 'GPS':
+        # a reader that counts in GPS seconds (Sentinel-1: start 'GPS <s> s', absolute pulse times): times from that
+        # start, and the start in UTC (GPS less the leap seconds then: 16 to mid 2015, 17 to 2017, 18 since)
+        g0 = float(gps[1])
+        t = t - g0
+        leap = 16.0 if g0 < 1119744016 else 17.0 if g0 < 1167264017 else 18.0
+        utc = np.datetime64('1980-01-06T00:00:00', 'ns') + np.timedelta64(int(round((g0 - leap) * 1e9)), 'ns')
+        meta = dict(meta, start=str(utc))
     # SICD counts time from the collection start and has no time before it: where the first pulse precedes the start
     # the file states (Capella: by nanoseconds), the start is moved to that pulse
     early = min(float(t.min()), 0.0)

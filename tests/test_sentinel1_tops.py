@@ -311,7 +311,7 @@ def test_beam_gate_equivalent(tops, monkeypatch):
         monkeypatch.setenv('FASTSAR_BEAM_GATE', '0')
         b = backproject(col['S'], meta['tx'], col['fmin'], col['df'], pts, rcv=meta['rcv'], ref=meta['ref'], backend=backend, beam=beam)
         monkeypatch.delenv('FASTSAR_BEAM_GATE')
-        assert _err_db(a, b) < -100, backend
+        assert np.abs(a - b).max() <= 1e-5 * np.abs(b).max(), backend
 
 
 def test_slc_burst_and_deramp(tops, tmp_path):
@@ -336,7 +336,8 @@ def test_slc_burst_and_deramp(tops, tmp_path):
     with rasterio.open(files[0]) as src:
         back = src.read(1)
         assert len(src.gcps[0]) > 0
-    side = json.load(open(files[1]))
+    with open(files[1]) as fh:
+        side = json.load(fh)
     assert np.array_equal(back, img) and side['lines'] == img.shape[0] and len(side['deramp']['kt_hz_per_s']) > 1
 
 
@@ -388,7 +389,14 @@ def test_form_sentinel1_ground_and_writers(tmp_path):
     ratio = sorted(b[i, j] / a[i, j] for i, j in pk)
     assert ratio[0] == pytest.approx(1.0, abs=0.01) and ratio[1] == pytest.approx(1.0, abs=0.01) and ratio[2] > 1.3, ratio
     files = ftops.write_ground(sel, str(tmp_path / 'ground'), formats=('sicd', 'geotiff'))
-    back = io.read_sicd(files[0])
-    assert np.asarray(back['image'] if isinstance(back, dict) else back[0]).size == sel['image'].size
+    pix, sm = io.read_sicd(files[0], native=True)
+    assert pix.size == sel['image'].size and 'nan' not in sm.to_xml_bytes().decode().lower()
+    # the SICD's own projection puts each target's peak within a pixel of its true position
+    q = np.abs(pix)
+    truth = sim.to_ecf(T, lat0, lon0, h0, heading)
+    for rc in np.argwhere((q == maximum_filter(q, 15)) & (q > 0.3 * q.max())):
+        x = sm.project_image_to_ground(rc.astype(float), hae0=h0)
+        assert np.linalg.norm(truth - x, axis=1).min() < 12.0, rc
     import json
-    assert json.load(open(files[-1]))['bursts'] == [['IW2', 0], ['IW2', 1]]
+    with open(files[-1]) as fh:
+        assert json.load(fh)['bursts'] == [['IW2', 0], ['IW2', 1]]
