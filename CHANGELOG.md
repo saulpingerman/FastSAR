@@ -17,8 +17,9 @@ was published on PyPI.
   annotation's geolocation grid; `tops.zero_doppler_grid`, `tops.grid_heights`).
 - `fastsar.tops.BurstFormer`: one TOPS burst prepared for exact backprojection on CPU or CUDA, the window, antenna
   pattern, per-pixel receiver and Doppler range shift in the kernel, its range profiles computed once and kept on
-  the device, only the blocks of pixels asked for formed. A whole IW datatake (34 bursts, 1.4 gigapixels at 10 by 4
-  m) forms in about a minute on a workstation GPU, reading included.
+  the device, only the blocks of pixels asked for formed. A whole IW datatake (34 bursts, 1.3 gigapixels at 10 by 4
+  m, beta nought with a DEM) forms in 23 s on a workstation GPU, half of it reading, and in 3.4 minutes on 12 CPU
+  threads.
 - The burst reader: `io.sentinel1_bursts(path)` lists the bursts of each subswath; `io.read_sentinel1(path,
   swath='IW2', burst=k)` reads one, its echoes after the first RANK packets, with the steering law fitted to the
   packets' azimuth beam addresses (`sentinel1.fit_steering`, 0.008 degrees per address) and the residual Doppler
@@ -58,6 +59,11 @@ was published on PyPI.
     beyond the uniform aperture's that the kernel divides by.
 - `form_sentinel1(window='esa', range_window='esa')`: ESA's Hamming window of each subswath on the ground image
   (the default stays unweighted).
+- `form_sentinel1(noise=True)`: the receiver's noise in the image on the quicklook's looks (`noise_quicklook`; the
+  noise-equivalent beta nought when calibrated), from each burst's noise-only packets and the gains of its
+  processing (`tops.noise_floor`; `meta['burst']['noise_power']`, `noise_spectrum`), without a second read. A
+  burst whose noise-only windows hold more than 1 dB above the median of its swath's bursts (interference) takes
+  that median, and its notes say so.
 - Products: `tops.write_ground` (SICD, GeoTIFF, JSON sidecar; from a memory-mapped image in row blocks) and
   `tops.write_slc` (a SICD of the burst, Grid.Type RGZERO with the INCA parameters, the TOPS Doppler centroid,
   an IPP set and RadarCollection.Area, `tops.slc_sicd`; a complex GeoTIFF with ground control points; a JSON

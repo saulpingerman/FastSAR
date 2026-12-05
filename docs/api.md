@@ -82,16 +82,17 @@
 - `form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=None, grid='ground', spacing=(10.0, 5.0),
   height=None, backend='auto', window=None, range_window=None, troposphere=None, annotation=None, quicklook=None,
   keep_image=True, image=None, progress=None, aux_cal=None, aux_ins=None, overlap='select', strip=1024, dem=None,
-  aux_pp1=None, nadir=None)`: the IW or
+  aux_pp1=None, nadir=None, noise=False)`: the IW or
   EW bursts of a Sentinel-1 Level-0 product by exact backprojection, on the `'cpu'` or `'cuda'` backend
   ([dev/sentinel1-tops.md](dev/sentinel1-tops.md)). `grid='ground'`: every complete burst of every subswath on one
   ground plane (`spacing` along and across the track, m), each pixel from the burst and subswath it lies most
   centrally in (`overlap='sum'` adds overlapping bursts coherently); with ESA's `aux_cal` and `aux_ins` products
   the image is in beta nought (`aux_pp1` adds ESA's gain of each beam, `dem` the surface for the elevation
   pattern's angle); `window='esa'` and `range_window='esa'` weight it with ESA's Hamming windows (the default is
-  unweighted); `image=<path>` forms into a memory-mapped `.npy` file. Returns `image`, `origin`,
-  `e1`, `e2`, `spx`, `spy`, `meta`, `bursts`, `burst_ids`, `regions`, `timing`, `notes` (and `quicklook` when asked
-  for). `grid='slc'`: each burst on its SLC grid of zero-Doppler lines and slant-range samples, ESA's native grid
+  unweighted); `image=<path>` forms into a memory-mapped `.npy` file; `noise=True` adds the receiver's noise on the
+  quick look's looks (`noise_quicklook`, the noise-equivalent beta nought when calibrated; `tops.noise_floor`).
+  Returns `image`, `origin`, `e1`, `e2`, `spx`, `spy`, `meta`, `bursts`, `burst_ids`, `regions`, `timing`, `notes`
+  (and `quicklook` when asked for). `grid='slc'`: each burst on its SLC grid of zero-Doppler lines and slant-range samples, ESA's native grid
   or that of an ESA SLC annotation (`annotation=`), with ESA's processing parameters; returns a list of dicts
   (`image`, `grid`, `burst`, `points`, `meta`, `notes`). `fastsar.tops` also has `BurstFormer` (one burst prepared
   for any part of a grid, its range profiles kept on the device), `ground_burst`, `slc_burst`, `native_grid`,

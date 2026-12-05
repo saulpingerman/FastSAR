@@ -2125,6 +2125,46 @@ def read_sentinel1(path, polarization=None, meta=False, height=None, band_margin
             S[p0:p1] = blk
     if bad:
         notes.append(f'{bad} packets whose user data ended before their last code (samples partial)')
+    noise_power = noise_spectrum = None
+    if binfo is not None:
+        # the receiver's noise: the burst's first RANK packets are windows that close before its first echo returns
+        # (ESA takes its noise vectors from them); their mean power after the same gain correction, and the power
+        # spectrum the range compression gives a sample of white noise (one impulse through it)
+        def leading(b_, own=False):
+            lead = np.asarray(b_['packets'][:int(b_['rank'])])
+            if not len(lead):
+                return lead
+            ok_ = (hdr['error_flag'][lead] == 0) & (hdr['quads'][lead] > 0)
+            return lead[ok_ & (hdr['swst'][lead] == swst[0])] if own else lead[ok_]
+        lead = leading(binfo, own=True)
+        if len(lead):
+            zn, _ = s1.decode_user_data(data, hdr, lead)
+            zn = zn[:, :n]
+            raw_power = float(np.mean(np.abs(zn[:, 64:-64]) ** 2))
+            if rxg is not None:
+                zn = zn * rxg[float(swst[0])][None, :zn.shape[1]]
+            noise_power = float(np.mean(np.abs(zn[:, 64:-64]) ** 2))
+            # these windows are not always empty (in an EW datatake over the Amazon two bursts of EW2 and of EW3,
+            # at the same time, held 11 and 5 dB more than their swaths' others): a burst more than 1 dB above the
+            # median of its swath's bursts takes the median
+            key = ('noise', swath)
+            if key not in opened:
+                opened[key] = {}
+                for b_ in bl:
+                    l_ = leading(b_)
+                    if len(l_):
+                        z_, _ = s1.decode_user_data(data, hdr, l_)
+                        opened[key][b_['index']] = float(np.mean(np.abs(z_[:, 64:-64]) ** 2))
+            med = float(np.median(list(opened[key].values()))) if opened[key] else raw_power
+            if raw_power > med * 10 ** 0.1 and med > 0:
+                notes.append(f"the burst's noise-only windows hold {10 * np.log10(raw_power / med):.1f} dB more than the median of the "
+                             "swath's bursts (interference or stray echoes): the median taken for its noise power")
+                noise_power *= med / raw_power
+            imp = np.zeros((1, n), np.complex64)
+            imp[0, n - 1] = 1.0                 # at the window's last sample its whole response lies inside the window
+            Si, _, _ = raw.fx_history(raw.range_compress(imp, chirp, workers=1), fs, s1.F_CARRIER, tau0[:1], tau_ref[:1], bw,
+                                      band_margin, workers=1)
+            noise_spectrum = (np.abs(Si[0]) ** 2).astype(np.float32)
     near_far = [raw.zero_doppler_points(tx_pos[[0, -1]], tx_vel[[0, -1]], r, 'right', height=height) for r in (r0[[0, -1]], r0[[0, -1]] + n_far * dr)]
     corners = np.stack([near_far[0][0], near_far[1][0], near_far[1][1], near_far[0][1]])
     beam = None
@@ -2151,6 +2191,7 @@ def read_sentinel1(path, polarization=None, meta=False, height=None, band_margin
                              burst_id=(s1.burst_id(t_mid, man['anx'], man['relative_orbit'], mode)
                                        if man['anx'] is not None and man['relative_orbit'] is not None and mode in s1.BURST_CYCLE else None),
                              steering=binfo['steering'], prf=1.0 / binfo['pri'], rank=binfo['rank'],
+                             noise_power=noise_power, noise_spectrum=noise_spectrum,
                              residual_doppler=beam.pop('residual_doppler'), coherence=beam.pop('coherence'))
     out = _assemble(S, tx_pos, rcv_pos, srp, fmin, df, notes, None, meta, info)
     if meta:

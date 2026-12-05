@@ -521,7 +521,7 @@ def _aux_pp1(tmp_path, gains=(3.0e6, 3.1e6, 3.3e6, 3.4e6), flag='true'):
     return str(path)
 
 
-def test_aux_pp1(tops, tmp_path):
+def test_aux_pp1(tops, tmp_path, monkeypatch):
     """ESA's processor parameters: the SLC product's gain of each swath and polarisation and the flag for the nadir;
     with them the radiometric factor takes the beam's gain relative to its mode; the constants per mission and mode;
     the elevation angle counted from the ellipsoid's normal or from the Earth's center."""
@@ -542,7 +542,10 @@ def test_aux_pp1(tops, tmp_path):
     k, src = s1.beta_constant('s1c', 'ew')
     assert 20 * np.log10(k) == pytest.approx(s1.BETA_CALIBRATION[('S1C', 'EW')]) and src == 'S1C EW'
     k, src = s1.beta_constant('S1A', 'EW')
-    assert 20 * np.log10(k) == pytest.approx(s1.BETA_CALIBRATION[('S1A', 'IW')] + s1.EW_OVER_IW) and 'not checked' in src
+    assert 20 * np.log10(k) == pytest.approx(184.41) and src == 'S1A EW'
+    monkeypatch.setitem(s1.BETA_CALIBRATION, ('S1X', 'IW'), 200.0)             # a mission with one mode's constant
+    k, src = s1.beta_constant('S1X', 'EW')
+    assert 20 * np.log10(k) == pytest.approx(200.0 + s1.EW_OVER_IW) and 'not checked on S1X' in src
     assert s1.beta_constant('S1B', 'IW') == (1.0, None) and s1.beta_constant('S1A', 'S3') == (1.0, None)
     with pytest.raises(ValueError, match='IW and EW'):
         s1.beam_gain(pp, 'S3', 'VV')
@@ -652,6 +655,74 @@ def test_band_gain(tops, tmp_path):
     plain = s1.read_aux_cal(cal)
     assert r(('hamming', ae), c) == pytest.approx(r(('hamming', ae), plain), rel=1e-6)          # ESA's own: nothing to take out
     assert r(None, c) / r(None, plain) == pytest.approx(np.sqrt(g(ae) / g(1.0)), rel=1e-5)
+
+
+def test_footprint_on_a_plane(tops):
+    """A burst's footprint where its zero-Doppler times and ranges meet a plane: the corners lie on the plane, at
+    the ranges of the surface's corners, across the track from them by about the height's difference over the
+    tangent of the look (a plane 3 km under the surface: kilometres)."""
+    col, meta = io.read_sentinel1(tops['path'], swath='IW2', burst=0, meta=True, height=h0)
+    surf = ftops._footprint(meta, h0)
+    z = float(np.median(surf[:, 2])) - 3000.0
+    flat = ftops._footprint(meta, h0, plane=z)
+    assert np.allclose(flat[:, 2], z, atol=1e-3)
+    assert np.allclose(ftops._zero_doppler_range(meta, flat), ftops._zero_doppler_range(meta, surf), atol=1e-3)
+    d = np.linalg.norm((flat - surf)[:, :2], axis=1)
+    assert np.all(d > 1500.0) and np.all(d < 6000.0)
+
+
+def test_noise_floor(tops, monkeypatch, tmp_path):
+    """The receiver's noise in a burst's image: a burst whose samples are white noise of known power, formed
+    unweighted and with windows, has the mean power noise_floor gives from that power, the range compression's
+    spectrum and the kernel's weights; the reader takes the power from the burst's first RANK packets, or the median
+    of its swath's bursts where those hold much more; and form_sentinel1(noise=True) puts it on the quicklook's looks."""
+    col, meta = io.read_sentinel1(tops['path'], swath='IW2', burst=0, meta=True, height=h0)
+    assert meta['burst']['noise_power'] == 0.0 and meta['burst']['noise_spectrum'].shape == (col['S'].shape[1],)   # empty windows
+    rng = np.random.default_rng(11)
+    sig2 = 3.0
+    real = s1.decode_user_data
+
+    def noise(data, hdr, sel):
+        z, bad = real(data, hdr, sel)
+        return ((rng.standard_normal(z.shape) + 1j * rng.standard_normal(z.shape)) * np.sqrt(sig2 / 2)).astype(np.complex64), bad
+    monkeypatch.setattr(s1, 'decode_user_data', noise)
+    coln, metan = io.read_sentinel1(tops['path'], swath='IW2', burst=0, meta=True, height=h0)
+    monkeypatch.undo()
+    assert metan['burst']['noise_power'] == pytest.approx(sig2, rel=0.03)
+    # a burst whose noise-only windows hold much more than its swath's others (interference) takes their median
+    p3 = os.path.join(tmp_path, 's1z-iw-raw-s-vv-three.dat')
+    sim.write_sentinel1_tops(p3, np.zeros((1, 3)), np.ones(1, complex), lat0, lon0, h0, heading, bursts=((11, 160),) * 3, gap=60, range_decimation=0)
+    b1 = [b for b in io._sentinel1_open(p3, None)['bursts'] if b['name'] == 'IW2'][1]
+    lead1 = set(np.asarray(b1['packets'][:b1['rank']]).tolist())
+
+    def loud(data, hdr, sel):
+        z, bad = noise(data, hdr, sel)
+        return (z * 4 if set(np.asarray(sel).tolist()) <= lead1 else z), bad
+    monkeypatch.setattr(s1, 'decode_user_data', loud)
+    io.sentinel1_release()
+    _, ma = io.read_sentinel1(p3, swath='IW2', burst=1, meta=True, height=h0)
+    _, mb = io.read_sentinel1(p3, swath='IW2', burst=0, meta=True, height=h0)
+    monkeypatch.undo()
+    io.sentinel1_release()
+    assert ma['burst']['noise_power'] == pytest.approx(sig2, rel=0.1) and any('noise-only windows hold 12' in n for n in ma['notes'])
+    assert mb['burst']['noise_power'] == pytest.approx(sig2, rel=0.1) and not any('noise-only windows hold' in n for n in mb['notes'])
+    m2 = dict(meta, burst=dict(meta['burst'], noise_power=sig2))
+    origin, nx, ny, spx, spy, e1, e2 = _ground_grid(meta, 48, 256, 30.0, 4.0)
+    pts = (origin + (np.arange(nx)[:, None, None] * spx) * e1 + (np.arange(ny)[None, :, None] * spy) * e2).reshape(-1, 3)
+    mp = ftops._maps(meta, pts, BAND)
+    ok = (mp['az'] < 0.9) & (mp['rg'] < 0.9)
+    assert ok.sum() > 3000
+    for window, rw in ((None, None), (('hamming', 0.75), 0.75)):
+        f = ftops.BurstFormer(coln, meta, backend='cpu', bandwidth=BAND, window=window, range_window=rw)
+        got = np.abs(f.plane(origin, nx, ny, spx, spy, e1, e2).ravel()[ok]) ** 2
+        want = ftops.noise_floor(m2, mp, np.ones(len(pts)), bandwidth=BAND, window=window, range_window=rw)[ok]
+        assert got.mean() == pytest.approx(want.mean(), rel=0.06), window
+    assert ftops.noise_floor(dict(meta, burst=dict(meta['burst'], noise_power=None)), mp, np.ones(len(pts)), bandwidth=BAND) is None
+    with pytest.raises(ValueError, match='quicklook'):
+        ftops.form_sentinel1(tops['path'], bursts=[('IW2', 0)], grid='ground', spacing=(30.0, 8.0), height=h0, backend='cpu', noise=True)
+    out = ftops.form_sentinel1(tops['path'], bursts=[('IW2', 0)], grid='ground', spacing=(30.0, 8.0), height=h0, backend='cpu',
+                               noise=True, quicklook=(4, 4))
+    assert out['noise_quicklook'].shape == out['quicklook'].shape and not out['noise_quicklook'].any()      # the look-alike's windows are empty
 
 
 def test_range_gain_dem(tops, tmp_path):
