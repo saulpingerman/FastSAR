@@ -322,7 +322,7 @@ there is the scene's azimuth ambiguity, as bright as the scene, defocused by the
 range histories. Formed without that limit, the North Dakota corners were as bright as the scene (median
 amplitude 1.06 and 1.73 times its median on the two sides), and their smoothed log amplitude correlated with the
 scene moved by one ambiguity spacing (4,541 m along the slant azimuth, 7,854 m across the line of sight on the
-ground) at 0.66 and 0.49, against 0.06 to 0.18 for other displacements. In `tests/test_planes.py` a simulated
+ground) at 0.66 and 0.49, against -0.07 to 0.18 for other displacements. In `tests/test_planes.py` a simulated
 collection repeats each target at the predicted spacing to within 1.5%, at 0.2 of its peak (6 km range; the
 repeat is sharper at orbital ranges). For a beam centered on the scene, half that extent is also where the
 ambiguities of the brighter center outshine the ground itself. The frequency step sets the same limit along the
@@ -335,7 +335,7 @@ area. With `area='black'` (or another quality area) the area's own limit, which 
 antenna pattern, applies as well.
 
 The cost is the formation of the larger ground image and the longer lines of the first pass of the resampling;
-[the times are below](#the-new-stages-on-each-device). The default stays without fill: the product of the area
+[the times are above](#the-new-stages-on-each-device). The default stays without fill: the product of the area
 alone, and the cheaper one.
 
 ## Processed area by image quality
@@ -1667,7 +1667,7 @@ slant plane's upward normal: slant range down the rows, the view from above. `fi
 the rectangle as for the SICD ([Filling the slant rectangle](#filling-the-slant-rectangle)).
 
 The metadata describe the slant plane with the same plane projection (SIDD Volume 1's planar gridded display,
-whose product plane may be any plane; the schema's ProductPlane holds its row and column unit vectors):
+whose ProductPlane the schema defines by its row and column unit vectors alone):
 
 - Measurement: the product plane is the slant plane. The reference point is the scene center point's pixel, the
   one point of the slant plane that lies on the ground (the others lie above or below it), with the time of its
@@ -1694,7 +1694,8 @@ Measured:
 - `tests/test_process.py`, the squinted collection on a curved track, both look sides: each target is the
   brightest pixel where sarpy's projection of the SIDD puts it; a grid of SIDD pixels projected to the ground by
   sarpy and back into the slant SICD of the same collection lands on the SICD pixel of the same slant coordinates
-  to 1e-3 pixel; the shadow leans 7.8 degrees (ARBITRARY).
+  to 1e-3 pixel; the shadows lean from the rows (7.8 degrees at the squint of 20 degrees) and the field says
+  ARBITRARY.
 - The North Dakota collection (`process_cphd` on 48 cores): 81 SIDD pixels through sarpy to the ground and into
   the slant SICD land on the same slant coordinates to 7e-8 SICD pixel; the corners match the SIDD's own
   projection to 0.04 mm; twelve bright points of the slant SICD, projected to the ground and into the SIDD, lie
