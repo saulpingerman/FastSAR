@@ -3,6 +3,18 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The date of a version is the day it
 was published on PyPI.
 
+## [Unreleased]
+
+### Fixed
+
+- The cpu backend's pulse filter in factorized backprojection left the last taps of the first input rows out of
+  its first output row wherever the filter's halo is shorter than the filter (an index divided with rounding
+  toward zero, not down), which holds at every level of the Panama plan, and out of the first output row of every
+  block of the first level in pulse blocks (the path taken when memory is short). The cpu backend's images change
+  by -119 dB on the Panama record and by -88 to -95 dB on small simulated scenes; the first level in pulse blocks
+  now gives the unblocked image bit for bit, at any block size, where it differed by -72 to -93 dB. The cuda, jax
+  and tpu backends filter by direct sums and were not concerned.
+
 ## [0.3.1] - 2026-11-15
 
 The README and the docs carry the 0.3.1 release records: the three Umbra collections on the six devices,

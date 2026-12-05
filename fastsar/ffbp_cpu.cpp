@@ -272,8 +272,11 @@ void fir_p(const float* yre, const float* yim, int B, int P, int Ko, const float
             for (int p = pa; p < pb; ++p) {
                 const float* a = yre + ((size_t)b * P + p) * Ko;
                 const float* c = yim + ((size_t)b * P + p) * Ko;
-                // outputs i with 0 <= p - D i + pl < L
-                int ilo = (p + pl - L) / D + 1; if (ilo < i0) ilo = i0;
+                // outputs i with 0 <= p - D i + pl < L, from floor((p + pl - L) / D) + 1: a floor, since p + pl - L
+                // is negative for the first rows when pl < L (always in a pulse block, which starts at pl = 0), where
+                // C's division rounds toward zero and output 0 lost the taps L - D + 1 .. L - 1 of those rows
+                const int t = p + pl - L;
+                int ilo = (t >= 0 ? t / D : -((D - 1 - t) / D)) + 1; if (ilo < i0) ilo = i0;
                 int ihi = (p + pl) / D; if (ihi > i1 - 1) ihi = i1 - 1;
                 for (int i = ilo; i <= ihi; ++i) {
                     const int r = p - D * i + pl;
