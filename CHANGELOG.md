@@ -36,6 +36,13 @@ was published on PyPI.
   A100. It now finds on the GPU at hand the least room, from 1.08 times the need in steps of 4%, in which a
   formation keeps every array on the device and runs, and makes the competing plan from a length that asks for a
   work area there, at a batch whose work area exceeds what that room leaves beside the need.
+- `sim.simulate` asks of the NUFFT a tolerance no smaller than the number of frequency samples times machine
+  epsilon, which is what the rounding of a transform's phases allows. finufft 2.6.0 refuses a tolerance it cannot
+  reach (below 0.35 times that) where finufft 2.5 returned less than was asked: the default 1e-12 on a collection
+  of 24,000 samples raised `RuntimeError: FINUFFT eps tolerance too small to achieve` (2.5.1 returned 2e-12 there),
+  which stopped `tests/test_api.py::test_range_gate` on a fresh install of the test packages. Against the direct
+  sum the history of such a collection is as before (2.6e-11 with either release, the sum's own rounding), and
+  collections of up to 4,500 samples keep 1e-12.
 
 ## [0.3.1] - 2026-11-15
 
