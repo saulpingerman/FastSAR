@@ -83,7 +83,11 @@ def range_compress(S, nfft, xp=np):
     if xp is np:                                   # threaded (NumPy's transform is not), as OMP_NUM_THREADS allows
         import scipy.fft
         from .exact import _threads
-        return np.fft.fftshift(scipy.fft.ifft(pad, axis=1, workers=_threads()), axes=1) * nfft
+        # the shift by half the transform as alternating signs of its input, and the unnormalized sum: one pass
+        pad[:, 1:K - h:2] *= -1
+        t0 = nfft - h
+        pad[:, t0 + (1 - t0 % 2)::2] *= -1
+        return scipy.fft.ifft(pad, axis=1, norm='forward', workers=_threads(), overwrite_x=True)
     return xp.fft.fftshift(xp.fft.ifft(pad, axis=1), axes=1) * nfft
 
 
@@ -174,67 +178,226 @@ extern "C" void bp_points_beam(const float* rre, const float* rim, int P, int nf
                                double* ore, double* oim) {
   const double c_light = 299792458.0, pi = 3.141592653589793;
   const double two_pi = 6.283185307179586;
-  par::for_dynamic(N, 64, [&](long n) {
-    const double x = pts[3*n], y = pts[3*n+1], z = pts[3*n+2];
-    double are = 0.0, aim = 0.0;
-    // the pulses that can weigh this point (plo, phi: global pulse indices; the chunk starts at pbase)
-    const int p_a = plo ? std::max(0, plo[n] - pbase) : 0, p_b = phi ? std::min(P, phi[n] - pbase) : P;
+  // groups of 64 consecutive points, the pulses outermost within a group: neighbouring points read neighbouring
+  // samples of one pulse's profile (a megabyte a pulse; with the points outermost every read was a cache miss)
+  const long G = 64, ng = ((long)N + G - 1) / G;
+  par::for_dynamic(ng, 1, [&](long g) {
+    const long n0 = g * G, n1 = std::min<long>(N, n0 + G);
+    // the pulses that can weigh the group's points (plo, phi: global pulse indices; the chunk starts at pbase)
+    int p_a = 0, p_b = P;
+    if (plo) {
+      p_a = P; p_b = 0;
+      for (long n = n0; n < n1; ++n) {
+        p_a = std::min(p_a, std::max(0, plo[n] - pbase));
+        p_b = std::max(p_b, std::min(P, phi[n] - pbase));
+      }
+    }
+    double are[64], aim[64];
+    for (int k = 0; k < 64; ++k) { are[k] = 0.0; aim[k] = 0.0; }
     for (int p = p_a; p < p_b; ++p) {
       const double* a = tx + 3*p;
       const double* dv = dir + 3*p;
-      double ax = x - a[0], ay = y - a[1], az = z - a[2];
-      double r1 = std::sqrt(ax*ax + ay*ay + az*az), R = r1;
-      double sn = (dv[0]*ax + dv[1]*ay + dv[2]*az) / r1;
-      if (rcv) {
-        const double* b = rcv + 3*p;
-        double bx = x - b[0], by = y - b[1], bz = z - b[2];
-        double r2 = std::sqrt(bx*bx + by*by + bz*bz);
-        if (rvel) {                               // the receiver where it is when this pixel's echo arrives
-          const double* v = rvel + 3*p;
-          const double dtau = (r1 + r2) / c_light - rdel[p];
-          bx -= v[0] * dtau; by -= v[1] * dtau; bz -= v[2] * dtau;
-          r2 = std::sqrt(bx*bx + by*by + bz*bz);
-        }
-        R = 0.5 * (r1 + r2);
-        sn = 0.5 * (sn + (dv[0]*bx + dv[1]*by + dv[2]*bz) / r2);
-      }
-      const double u = (sn - sb[p]) / (w0 + w1 * R);
-      if (!(u >= -0.5 && u <= 0.5)) continue;
-      double wt;
-      if (edge > 0) {            // flat to 1/2 - edge, then a raised cosine to zero at 1/2
-        const double au = std::fabs(u) - (0.5 - edge);
-        wt = au <= 0 ? 1.0 : 0.5 * (1.0 + std::cos(3.141592653589793 * au / edge));
-      } else {
-        wt = wa + (1.0 - wa) * std::cos(two_pi * u);
-      }
-      if (ant > 0) {
-        const double q = pi * ant * (sn - sb[p]);
-        const double g = (std::fabs(q) < 1e-9) ? 1.0 : std::sin(q) / q;
-        wt /= g * g;
-      }
-      const double dR = R - ref[p];
-      // the chirp's range-Doppler coupling: the echo's envelope lies rsh[p] sn nearer (rsh = |v| f_c / K_r), its
-      // carrier phase where the geometry puts it
-      double t = (rsh ? dR - rsh[p] * sn : dR) * inv_dr + (nfft / 2);
-      double tf = std::floor(t);
-      long i = (long)tf % nfft;
-      if (i < 0) i += nfft;
-      const long i1 = (i + 1 == nfft) ? 0 : i + 1;
-      double w = t - tf;
       const float* rr = rre + (long)p * nfft;
       const float* ri = rim + (long)p * nfft;
-      double vre = rr[i] + w * (rr[i1] - rr[i]), vim = ri[i] + w * (ri[i1] - ri[i]);
-      double ph = kcyc * dR;
-      ph = two_pi * (ph - std::nearbyint(ph));
-      double c = std::cos(ph), s = std::sin(ph);
-      are += wt * (vre * c - vim * s);
-      aim += wt * (vre * s + vim * c);
+      for (long n = n0; n < n1; ++n) {
+        if (plo && (p + pbase < plo[n] || p + pbase >= phi[n])) continue;
+        const double x = pts[3*n], y = pts[3*n+1], z = pts[3*n+2];
+        double ax = x - a[0], ay = y - a[1], az = z - a[2];
+        double r1 = std::sqrt(ax*ax + ay*ay + az*az), R = r1;
+        double sn = (dv[0]*ax + dv[1]*ay + dv[2]*az) / r1;
+        if (rcv) {
+          const double* b = rcv + 3*p;
+          double bx = x - b[0], by = y - b[1], bz = z - b[2];
+          double r2 = std::sqrt(bx*bx + by*by + bz*bz);
+          if (rvel) {                               // the receiver where it is when this pixel's echo arrives
+            const double* v = rvel + 3*p;
+            const double dtau = (r1 + r2) / c_light - rdel[p];
+            bx -= v[0] * dtau; by -= v[1] * dtau; bz -= v[2] * dtau;
+            r2 = std::sqrt(bx*bx + by*by + bz*bz);
+          }
+          R = 0.5 * (r1 + r2);
+          sn = 0.5 * (sn + (dv[0]*bx + dv[1]*by + dv[2]*bz) / r2);
+        }
+        const double u = (sn - sb[p]) / (w0 + w1 * R);
+        if (!(u >= -0.5 && u <= 0.5)) continue;
+        double wt;
+        if (edge > 0) {            // flat to 1/2 - edge, then a raised cosine to zero at 1/2
+          const double au = std::fabs(u) - (0.5 - edge);
+          wt = au <= 0 ? 1.0 : 0.5 * (1.0 + std::cos(3.141592653589793 * au / edge));
+        } else {
+          wt = wa + (1.0 - wa) * std::cos(two_pi * u);
+        }
+        if (ant > 0) {
+          const double q = pi * ant * (sn - sb[p]);
+          const double gq = (std::fabs(q) < 1e-9) ? 1.0 : std::sin(q) / q;
+          wt /= gq * gq;
+        }
+        const double dR = R - ref[p];
+        // the chirp's range-Doppler coupling: the echo's envelope lies rsh[p] sn nearer (rsh = |v| f_c / K_r), its
+        // carrier phase where the geometry puts it
+        double t = (rsh ? dR - rsh[p] * sn : dR) * inv_dr + (nfft / 2);
+        double tf = std::floor(t);
+        long i = (long)tf % nfft;
+        if (i < 0) i += nfft;
+        const long i1 = (i + 1 == nfft) ? 0 : i + 1;
+        double w = t - tf;
+        double vre = rr[i] + w * (rr[i1] - rr[i]), vim = ri[i] + w * (ri[i1] - ri[i]);
+        double ph = kcyc * dR;
+        ph = two_pi * (ph - std::nearbyint(ph));
+        double c = std::cos(ph), s = std::sin(ph);
+        are[n - n0] += wt * (vre * c - vim * s);
+        aim[n - n0] += wt * (vre * s + vim * c);
+      }
     }
-    ore[n] += are;
-    oim[n] += aim;
+    for (long n = n0; n < n1; ++n) { ore[n] += are[n - n0]; oim[n] += aim[n - n0]; }
   });
 }
 '''
+# The beam kernel by block of 256 points in single precision, as the CUDA kernel computes it (block centers and
+# their terms per pulse in float64, the points' offsets in float32): the arithmetic of a pulse over a block's
+# points is branch free and vectorizes, and the profile is read at neighbouring samples.
+_CPU_BLOCK_SRC = r"""
+#include <algorithm>
+#include <cmath>
+#include "par.hpp"
+namespace {
+// sin and cos of 2 pi x for |x| <= 1/2: folded to |x| <= 1/4, then polynomials (errors under 4e-6 and 5e-7)
+inline void sincos2pi(float x, float& s, float& c) {
+  const float ax = std::fabs(x);
+  const bool fold = ax > 0.25f;
+  const float xf = fold ? std::copysign(0.5f, x) - x : x;
+  const float y = 6.283185307f * xf, y2 = y * y;
+  s = y * (1.f + y2 * (-1.f/6 + y2 * (1.f/120 + y2 * (-1.f/5040 + y2 * (1.f/362880)))));
+  const float cc = 1.f + y2 * (-0.5f + y2 * (1.f/24 + y2 * (-1.f/720 + y2 * (1.f/40320 + y2 * (-1.f/3628800)))));
+  c = fold ? -cc : cc;
+}
+}
+extern "C" void bp_blocks_beam_f32(const float* rc, int P, int nfft, const double* tx, const double* rcv,
+                                   const double* ref, const double* cen, const float* d, int shared, long nb, double inv_dr,
+                                   double kcyc, const double* dir, const double* sb, double w0, double w1, double wa, double ant,
+                                   const double* rvel, const double* rdel, const double* rsh, double edge, const int* blo,
+                                   const int* bhi, int pbase, float* ore, float* oim) {
+  const int B = 256, mask = nfft - 1;                       // nfft is a power of two
+  const float inv_c = 3.3356409519815204e-9f, f_inv_dr = (float)inv_dr, f_kcyc = (float)kcyc;
+  const float f_w0 = (float)w0, f_w1 = (float)w1, f_wa = (float)wa, f_ant = (float)ant, f_edge = (float)edge;
+  const float m_edge = edge > 0 ? 1.f : 0.f, inv_edge = edge > 0 ? (float)(1.0 / edge) : 0.f;
+  const float a_win = edge > 0 ? 0.5f : f_wa;              // the raised cosine is the window with a = 1/2
+  par::for_dynamic(nb, 16, [&](long b) {
+    const int plo = blo ? std::max(0, blo[b] - pbase) : 0, phi = bhi ? std::min(P, bhi[b] - pbase) : P;
+    if (plo >= phi) return;
+    const double cx = cen[3*b], cy = cen[3*b+1], cz = cen[3*b+2];
+    const float* db = shared ? d : d + (long)b * B * 3;
+    alignas(64) float dx[B], dy[B], dz[B], dd[B], are[B], aim[B], wt[B], fr[B], cs[B], sn_[B];
+    alignas(64) int ix[B];
+    for (int j = 0; j < B; ++j) {
+      dx[j] = db[3*j]; dy[j] = db[3*j+1]; dz[j] = db[3*j+2];
+      dd[j] = dx[j]*dx[j] + dy[j]*dy[j] + dz[j]*dz[j];
+      are[j] = 0.f; aim[j] = 0.f;
+    }
+    for (int p = plo; p < phi; ++p) {
+      const double* a = tx + 3*p;
+      const double* dv = dir + 3*p;
+      const double wx = cx - a[0], wy = cy - a[1], wz = cz - a[2];
+      const double rt_d = std::sqrt(wx*wx + wy*wy + wz*wz);
+      double dR = rt_d;
+      const float wtx = (float)wx, wty = (float)wy, wtz = (float)wz, rt = (float)rt_d;
+      const float ux = (float)dv[0], uy = (float)dv[1], uz = (float)dv[2];
+      const float dt = (float)(dv[0]*wx + dv[1]*wy + dv[2]*wz);
+      const float sbp = (float)sb[p], rshp = rsh ? (float)rsh[p] : 0.f;
+      // the receive leg always (the transmit leg again for a monostatic collection) and the receiver's move always
+      // (zero without one): the loop over the block's points then has no branch and vectorizes whole
+      float wrx = wtx, wry = wty, wrz = wtz, rr = rt, dr = dt, rvx = 0.f, rvy = 0.f, rvz = 0.f, dtau0 = 0.f, urv = 0.f;
+      if (rcv) {
+        const double* q = rcv + 3*p;
+        const double vx = cx - q[0], vy = cy - q[1], vz = cz - q[2];
+        const double rr_d = std::sqrt(vx*vx + vy*vy + vz*vz);
+        dR = 0.5 * (dR + rr_d);
+        wrx = (float)vx; wry = (float)vy; wrz = (float)vz; rr = (float)rr_d;
+        dr = (float)(dv[0]*vx + dv[1]*vy + dv[2]*vz);
+        if (rvel) {
+          const double* v = rvel + 3*p;
+          rvx = (float)v[0]; rvy = (float)v[1]; rvz = (float)v[2];
+          dtau0 = (float)((rt_d + rr_d) / 299792458.0 - rdel[p]);
+          urv = ux*rvx + uy*rvy + uz*rvz;
+        }
+      }
+      dR -= ref[p];
+      const double t0 = dR * inv_dr + (nfft / 2), tfl = std::floor(t0);
+      const int ti = (int)((long)tfl & mask);
+      const float tf0 = (float)(t0 - tfl);
+      const double ph_d = kcyc * dR;
+      const float ph0 = (float)(ph_d - std::nearbyint(ph_d));
+      const float* pc = rc + 2 * (long)p * nfft;              // the pulse's profile, real and imaginary interleaved
+      #pragma omp simd
+      for (int j = 0; j < B; ++j) {
+        const float dw = dx[j]*wtx + dy[j]*wty + dz[j]*wtz;
+        const float del1 = (2.f*dw + dd[j]) / (std::sqrt(std::max(rt*rt + 2.f*dw + dd[j], 0.f)) + rt);
+        const float ddir = dx[j]*ux + dy[j]*uy + dz[j]*uz;
+        const float dvv = dx[j]*wrx + dy[j]*wry + dz[j]*wrz;
+        float del2 = (2.f*dvv + dd[j]) / (std::sqrt(std::max(rr*rr + 2.f*dvv + dd[j], 0.f)) + rr);
+        // the receiver moved on by v dtau: |x - b - v dtau| - |x - b| to first order, at the point's own delay
+        const float dtau = dtau0 + (del1 + del2) * inv_c;
+        const float vb = (rvx*(wrx + dx[j]) + rvy*(wry + dy[j]) + rvz*(wrz + dz[j])) / (rr + del2);
+        del2 -= vb * dtau;
+        const float drd = dr + ddir - urv * dtau;
+        const float del = 0.5f * (del1 + del2);
+        const float sn = 0.5f * ((dt + ddir) / (rt + del1) + drd / (rr + del2));
+        const float R = 0.5f * (rt + del1 + rr + del2);
+        const float u = (sn - sbp) / (f_w0 + f_w1 * R);
+        const float au = std::fabs(u);
+        // the window: a + (1 - a) cos(2 pi u), or with an edge 1 to |u| = 1/2 - edge and a raised cosine beyond (one
+        // cosine for both)
+        float s1, c1;
+        const float e = std::min(std::max((au - (0.5f - f_edge)) * inv_edge, 0.f), 1.f);
+        sincos2pi(m_edge * 0.5f * e + (1.f - m_edge) * std::min(std::max(u, -0.5f), 0.5f), s1, c1);
+        float w = a_win + (1.f - a_win) * c1;
+        // divided by the antenna's two-way pattern sinc^2(ant (sn - sb)) (sin(pi a) = sin(2 pi a / 2)); 1 without one
+        const float q = std::min(std::max(0.5f * f_ant * (sn - sbp), -0.5f), 0.5f);
+        float sq, cq;
+        sincos2pi(q, sq, cq);
+        const float pq = 6.283185307f * q;
+        const float g = std::fabs(pq) < 1e-4f ? 1.f : sq / pq;
+        w /= g * g;
+        wt[j] = au <= 0.5f ? w : 0.f;
+        const float tt = tf0 + (del - rshp * sn) * f_inv_dr, fl = std::floor(tt);
+        ix[j] = ti + (int)fl;
+        fr[j] = tt - fl;
+        float ph = ph0 + f_kcyc * del;
+        ph -= std::nearbyint(ph);
+        sincos2pi(ph, sn_[j], cs[j]);
+      }
+      for (int j = 0; j < B; ++j) {
+        if (wt[j] == 0.f) continue;
+        const int i = ix[j] & mask, i1 = (i + 1) & mask;
+        const float vre = pc[2*i] + fr[j] * (pc[2*i1] - pc[2*i]), vim = pc[2*i+1] + fr[j] * (pc[2*i1+1] - pc[2*i+1]);
+        are[j] += wt[j] * (vre * cs[j] - vim * sn_[j]);
+        aim[j] += wt[j] * (vre * sn_[j] + vim * cs[j]);
+      }
+    }
+    for (int j = 0; j < B; ++j) { ore[b*B + j] += are[j]; oim[b*B + j] += aim[j]; }
+  });
+}
+"""
+_cpu_block_lib = None
+
+
+def _cpu_blocks():
+    global _cpu_block_lib
+    if _cpu_block_lib is None:
+        from ._build import shared_object
+        so = shared_object('bp_cpu_blocks', _CPU_BLOCK_SRC, os.environ.get('FFBP_CPU_FLAGS', '-O3 -march=native').split()
+                           + ['-fno-math-errno', '-fno-trapping-math'])
+        L = ctypes.CDLL(so)
+        f32 = np.ctypeslib.ndpointer(np.float32, flags='C_CONTIGUOUS')
+        f64 = np.ctypeslib.ndpointer(np.float64, flags='C_CONTIGUOUS')
+        vp, dbl, ci = ctypes.c_void_p, ctypes.c_double, ctypes.c_int
+        c64 = np.ctypeslib.ndpointer(np.complex64, flags='C_CONTIGUOUS')
+        L.bp_blocks_beam_f32.argtypes = [c64, ci, ci, f64, vp, f64, f64, f32, ci, ctypes.c_long, dbl, dbl, f64, f64, dbl, dbl,
+                                         dbl, dbl, vp, vp, vp, dbl, vp, vp, ci, f32, f32]
+        _cpu_block_lib = L
+    return _cpu_block_lib
+
+
 _cpu_lib = None
 
 

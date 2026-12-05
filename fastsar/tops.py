@@ -1,23 +1,20 @@
-"""Sentinel-1 TOPS bursts formed by backprojection: one burst on a ground grid (exact or factorized), one burst on
-an SLC grid of zero-Doppler lines and slant-range samples (exact), and the selection of bursts and subswaths for a
-wide-area image.
+"""Sentinel-1 TOPS bursts formed by exact backprojection: one burst on a ground grid or on an SLC grid of
+zero-Doppler lines and slant-range samples, the selection of bursts and subswaths for a wide-area image, its
+radiometric normalization to beta nought, and the product writers.
 
     col, meta = fastsar.io.read_sentinel1(safe, swath='IW2', burst=7, meta=True, orbit=poeorb)
-    out = tops.ground_burst(col, meta, origin, nx, ny, spx, spy, e1, e2, method='factorized', backend='cuda')
-    img = tops.slc_burst(col, meta, points, backend='cuda')               # points [lines, samples, 3]
+    former = tops.BurstFormer(col, meta, backend='cuda')                  # range profiles kept on the device
+    img = former.plane(origin, nx, ny, spx, spy, e1, e2)                  # any part of a ground plane
+    slc = tops.slc_burst(col, meta, points, backend='cuda')               # points [lines, samples, 3]
+    out = fastsar.form_sentinel1(safe, orbit=poeorb, aux_cal=cal, aux_ins=ins)        # a whole datatake
 
-Ground grid (e1 along the track). Each pulse weighs a pixel by the pixel's place in the pulse's steered beam over a
-band of look angles (sentinel1.tops_beam): flat over the processed band, then a raised cosine over a margin `pad`
-beyond it on either side, so the weight has no step that a factorized former would have to place between its
-subapertures. The image is then brought to baseband with the steered beam's sine (moving.baseband: its phase is
-stationary where the beam center crosses each pixel, which is the TOPS deramp), its azimuth spectrum along e1
-multiplied by the product's window over the processed band (moving.band_limit: a rectangle by default, FastSAR's
-unweighted product; ('hamming', 0.75) for ESA's), and the carrier put back. Exact and factorized formation then
-differ only inside the margin, which the window removes.
-
-SLC grid. Exact backprojection with the window in the kernel (a step at the band's edge costs exact
-backprojection nothing): ESA's Hamming 0.75 over ESA's processed band with the antenna pattern divided out, so that
-the image compares with ESA's SLC pixel by pixel, in ESA's phase convention (exp(-j 4 pi R0 / lambda) applied)."""
+Each pulse weighs a pixel by the pixel's place in the pulse's steered beam over a band of look angles
+(sentinel1.tops_beam), in the kernel: the window over the processed Doppler band (a rectangle for FastSAR's
+unweighted ground product; ESA's Hamming window on the SLC grid), divided by the azimuth antenna pattern, with the
+receiver at each pixel's own delay and the chirp's Doppler range shift. A step at the band's edge costs exact
+backprojection nothing, and since a TOPS pixel is seen by about an eighth of its burst's pulses the kernels skip the
+rest by block of pixels. On the SLC grid the image is in ESA's phase convention (exp(-j 4 pi R0 / lambda) applied)
+and compares with ESA's SLC pixel by pixel."""
 import numpy as np
 
 from . import sentinel1 as s1
@@ -35,112 +32,188 @@ def _range_window(S, coefficient):
     return (S * w[None]).astype(np.complex64)
 
 
-def _window_values(window, x):
-    """Azimuth window over x in [-1/2, 1/2]: None or 'uniform' a rectangle, ('hamming', a) or a number a."""
+def _hamming(window):
+    """The coefficient a of an azimuth window a + (1 - a) cos(2 pi u): None or 'uniform' 1 (a rectangle),
+    ('hamming', a) or a number a."""
     if window is None or window == 'uniform':
-        return np.where(np.abs(x) <= 0.5, 1.0, 0.0)
-    a = float(window[1] if isinstance(window, (tuple, list)) else window)
-    return np.where(np.abs(x) <= 0.5, a + (1 - a) * np.cos(2 * np.pi * x), 0.0)
+        return 1.0
+    return float(window[1] if isinstance(window, (tuple, list)) else window)
 
 
-def ground_burst(col, meta, origin, nx, ny, spx, spy, e1, e2, *, method='factorized', backend='auto', window=None,
-                 range_window=None, bandwidth=None, pad=0.3, edge=None, antenna_length=12.3, moving_receiver=True,
-                 doppler_shift=True, patch=(256, 256), info=None, baseband=False, T=16, doppler_kernel=False,
-                 aux_cal=None, aux_ins=None, target_db=-40.0):
+class BurstFormer:
+    """One TOPS burst (io.read_sentinel1(..., burst=k, meta=True)) prepared for exact backprojection on 'cpu' or
+    'cuda', with everything in the kernel (sentinel1.tops_beam): the azimuth window over the processed band, the
+    antenna pattern's inverse, the receiver at each pixel's own delay and the chirp's Doppler range shift. The
+    kernel skips the pulses whose beam misses a block of pixels (a TOPS pixel is seen by about an eighth of its
+    burst's pulses), and the range profiles of each 256 pulses are computed once, at first use, and kept (on the
+    device for 'cuda') until release(). Both devices work in single precision by block of 256 pixels (block centers
+    and their terms per pulse in float64, the pixels' offsets in float32; about -65 dB of float64);
+    precision='float64' on 'cpu' is backproject's reference kernel. plane() forms any part of a plane grid; window: the azimuth window (None a
+    rectangle, FastSAR's unweighted product; ('hamming', 0.75) ESA's); range_window a Hamming coefficient for the
+    range band (None: unweighted); bandwidth the processed Doppler band (Hz; default ESA's for the subswath)."""
+    CHUNK = 256
+
+    def __init__(self, col, meta, *, backend='auto', bandwidth=None, window=None, range_window=None, antenna_length=12.3,
+                 moving_receiver=True, doppler_shift=True, upsample=8, precision='float32'):
+        from . import bp
+        from .api import _backend
+        backend = _backend(backend)
+        if backend not in ('cpu', 'cuda'):
+            raise ValueError(f"BurstFormer runs on 'cpu' or 'cuda', not {backend!r}")
+        if precision not in ('float32', 'float64') or (precision == 'float64' and backend != 'cpu'):
+            raise ValueError("precision is 'float32', or 'float64' on 'cpu'")
+        self.backend, self.precision = backend, precision
+        P, K = col['S'].shape
+        self.P = P
+        self.beam = bp._beam(s1.tops_beam(meta, bandwidth=bandwidth, window=_hamming(window), antenna_length=antenna_length,
+                                          moving_receiver=moving_receiver, doppler_shift=doppler_shift), P)
+        self.S = _range_window(col['S'], range_window)
+        self.tx = np.ascontiguousarray(meta['tx'], np.float64)
+        self.rcv = np.ascontiguousarray(meta['rcv'], np.float64)
+        self.ref = np.ascontiguousarray(meta['ref'], np.float64)
+        self.nfft = 1 << int(np.ceil(np.log2(upsample * K)))
+        self.inv_dr = 2.0 * float(col['df']) * self.nfft / C
+        self.kcyc = 2.0 * (float(col['fmin']) + (K // 2) * float(col['df'])) / C
+        self._rc = {}
+        self.seconds = dict(profiles=0.0, kernel=0.0)
+
+    def release(self):
+        """Drop the range profiles (and the device's copies)."""
+        self._rc.clear()
+
+    def _chunk(self, c):
+        """The pulses [256 c, 256 (c + 1)) ready for the kernel: their range profiles, positions and beam."""
+        import time
+        from . import bp
+        if c not in self._rc:
+            t0 = time.perf_counter()
+            sl = slice(c * self.CHUNK, min(self.P, (c + 1) * self.CHUNK))
+            b = self.beam
+            mv = b['rcv_vel'] is not None
+            if self.backend == 'cuda':
+                import cupy as cp
+                f8 = lambda v: cp.asarray(v, cp.float64)
+                rc = bp.range_compress(cp.asarray(self.S[sl], cp.complex64), self.nfft, xp=cp).astype(cp.complex64)
+                cp.cuda.Device().synchronize()
+                self._rc[c] = (rc, np.int32(sl.stop - sl.start), f8(self.tx[sl]), f8(self.rcv[sl]), f8(self.ref[sl]), f8(b['d'][sl]),
+                               f8(b['s'][sl]), f8(b['rcv_vel'][sl]) if mv else cp.uint64(0),
+                               f8(b['rcv_delay'][sl]) if mv else cp.uint64(0),
+                               f8(b['range_shift'][sl]) if b['range_shift'] is not None else cp.uint64(0))
+            else:
+                rc = np.ascontiguousarray(bp.range_compress(self.S[sl], self.nfft), np.complex64)
+                c8 = lambda v: None if v is None else np.ascontiguousarray(v[sl])
+                if self.precision == 'float64':                 # the reference kernel takes the two parts apart
+                    rc = (np.ascontiguousarray(rc.real), np.ascontiguousarray(rc.imag))
+                self._rc[c] = (rc, sl.stop - sl.start, c8(self.tx), c8(self.rcv), c8(self.ref), c8(b['d']), c8(b['s']),
+                               c8(b['rcv_vel']), c8(b['rcv_delay']), c8(b['range_shift']))
+            self.seconds['profiles'] += time.perf_counter() - t0
+        return self._rc[c]
+
+    def plane(self, origin, n0, n1, sp0, sp1, e1, e2, mask=None):
+        """The burst's image [n0, n1] (complex64; a CuPy array on 'cuda') at the points origin + i sp0 e1 + j sp1 e2
+        (local frame). mask [n0, n1] (bool, NumPy or CuPy): only the blocks of 256 pixels that hold a True pixel are
+        formed; the others stay zero."""
+        import os
+        import time
+        from . import bp
+        xp = np
+        if self.backend == 'cuda':
+            import cupy as xp
+        origin, e1, e2 = (np.asarray(v, np.float64) for v in (origin, e1, e2))
+        a = min((2 ** k for k in range(9)), key=lambda a: max(a * sp0, (256 // a) * sp1))
+        b = 256 // a
+        nb0, nb1 = -(-n0 // a), -(-n1 // b)
+        if mask is None:
+            sel = np.arange(nb0 * nb1)
+        else:
+            m = xp.zeros((nb0 * a, nb1 * b), bool)
+            m[:n0, :n1] = xp.asarray(mask)
+            sel = xp.nonzero(m.reshape(nb0, a, nb1, b).any(axis=(1, 3)).ravel())[0]
+            sel = sel.get() if xp is not np else sel
+        full = xp.zeros((nb0 * nb1, 256), np.complex64)
+        if self.backend == 'cpu' and len(sel):
+            # along the track within a column of blocks: neighbours along the track read the same samples of the same
+            # pulses' profiles (a megabyte a block), which then stay in the cache from one block to the next; across
+            # the track every block's megabyte came from memory
+            sel = sel[np.lexsort((sel // nb1, sel % nb1))]
+        if len(sel):
+            ci = (np.arange(nb0) * a + (a - 1) / 2.0) * sp0
+            cj = (np.arange(nb1) * b + (b - 1) / 2.0) * sp1
+            cen = origin + ci[sel // nb1, None] * e1 + cj[sel % nb1, None] * e2
+            ia, jb = np.meshgrid((np.arange(a) - (a - 1) / 2.0) * sp0, (np.arange(b) - (b - 1) / 2.0) * sp1, indexing='ij')
+            pat = ia.reshape(-1, 1) * e1 + jb.reshape(-1, 1) * e2
+            if os.environ.get('FASTSAR_BEAM_GATE', '1') != '0':
+                blo, bhi = bp._beam_span(self.beam, self.tx, self.rcv, cen, np.full(len(cen), float(np.linalg.norm(pat, axis=1).max())))
+            else:
+                blo, bhi = np.zeros(len(cen), np.int64), np.full(len(cen), self.P, np.int64)
+            t0 = time.perf_counter()
+            chunks = [c for c in range(-(-self.P // self.CHUNK))
+                      if ((blo < min(self.P, (c + 1) * self.CHUNK)) & (bhi > c * self.CHUNK)).any()]
+            res = (self._cuda if self.backend == 'cuda' else self._cpu)(cen, pat, blo.astype(np.int32), bhi.astype(np.int32), chunks)
+            if xp is not np:
+                xp.cuda.Device().synchronize()            # the kernel's time, for seconds
+            self.seconds['kernel'] += time.perf_counter() - t0
+            full[sel] = res
+        return full.reshape(nb0, nb1, a, b).transpose(0, 2, 1, 3).reshape(nb0 * a, nb1 * b)[:n0, :n1]
+
+    def _cuda(self, cen, pat, blo, bhi, chunks):
+        import cupy as cp
+        from . import bp
+        k = cp.RawKernel(bp._CUDA_BEAM_SRC, 'bp_blocks_beam', options=('-use_fast_math',))
+        b = self.beam
+        nb = len(cen)
+        out = cp.zeros(nb * 256, cp.complex64)
+        cen_d = cp.asarray(cen, cp.float64)
+        d_d = cp.tile(cp.asarray(pat, cp.float32).reshape(-1), nb)
+        blo_d, bhi_d = cp.asarray(blo), cp.asarray(bhi)
+        for c in chunks:
+            rc, n, tx, rcv, ref, d, sb, rv, rd, rs = self._chunk(c)
+            k((nb,), (256,), (rc, n, np.int32(self.nfft), tx, rcv, ref, cen_d, d_d, np.float64(self.inv_dr), np.float64(self.kcyc),
+                              d, sb, np.float64(b['w0']), np.float64(b['w1']), np.float64(b['a']), np.float64(b['antenna']), rv, rd, rs,
+                              np.float64(b['edge']), blo_d, bhi_d, np.int32(c * self.CHUNK), out))
+        return out.reshape(nb, 256)
+
+    def _cpu(self, cen, pat, blo, bhi, chunks):
+        from . import bp
+        b = self.beam
+        ptr = lambda v: None if v is None else v.ctypes.data
+        if self.precision == 'float64':                         # the reference kernel, point by point
+            L = bp._cpu()
+            pts = np.ascontiguousarray((cen[:, None, :] + pat[None]).reshape(-1, 3))
+            N = len(pts)
+            plo, phi = np.repeat(blo, 256), np.repeat(bhi, 256)
+            ore, oim = np.zeros(N), np.zeros(N)
+            for c in chunks:
+                (re, im), n, tx, rcv, ref, d, sb, rv, rd, rs = self._chunk(c)
+                L.bp_points_beam(re, im, n, self.nfft, tx, ptr(rcv), ref, pts, N, self.inv_dr, self.kcyc, d, sb, b['w0'], b['w1'],
+                                 b['a'], b['antenna'], ptr(rv), ptr(rd), ptr(rs), b['edge'], plo.ctypes.data, phi.ctypes.data,
+                                 c * self.CHUNK, ore, oim)
+            return (ore + 1j * oim).astype(np.complex64).reshape(len(cen), 256)
+        L = bp._cpu_blocks()
+        nb = len(cen)
+        cen = np.ascontiguousarray(cen, np.float64)
+        d = np.ascontiguousarray(pat, np.float32)
+        ore, oim = np.zeros(nb * 256, np.float32), np.zeros(nb * 256, np.float32)
+        for c in chunks:
+            rc, n, tx, rcv, ref, dv, sb, rv, rd, rs = self._chunk(c)
+            L.bp_blocks_beam_f32(rc, n, self.nfft, tx, ptr(rcv), ref, cen, d, 1, nb, self.inv_dr, self.kcyc, dv, sb, b['w0'],
+                                 b['w1'], b['a'], b['antenna'], ptr(rv), ptr(rd), ptr(rs), b['edge'], blo.ctypes.data,
+                                 bhi.ctypes.data, c * self.CHUNK, ore, oim)
+        out = np.empty((nb, 256), np.complex64)
+        out.real, out.imag = ore.reshape(nb, 256), oim.reshape(nb, 256)
+        return out
+
+
+def ground_burst(col, meta, origin, nx, ny, spx, spy, e1, e2, *, backend='auto', window=None, range_window=None,
+                 bandwidth=None, antenna_length=12.3, moving_receiver=True, doppler_shift=True):
     """One burst (io.read_sentinel1(..., burst=k, meta=True)) on the ground grid origin + i spx e1 + j spy e2 (local
-    frame, e1 along the track): dict(image [nx, ny] complex64, origin, e1, e2, spx, spy, band, beam, bandwidth, keep,
-    notes). method 'exact' (fastsar.backproject) or 'factorized' (patches.form_mosaic); window the azimuth window over
-    the processed band (default a rectangle; ('hamming', 0.75) ESA's); range_window a Hamming coefficient for the
-    range band (None: unweighted); bandwidth the processed Doppler band (Hz; default ESA's for the subswath); pad the
-    margin formed beyond it on either side (a fraction of it), of which the outer `edge` (default pad / 2) is a
-    raised cosine to zero (a factorized former's final subapertures straddle the edge: the flat part beyond the kept
-    band keeps their averaged weights off it); baseband=True leaves the image at baseband. doppler_shift: the chirp's
-    range-Doppler coupling corrected in the image at baseband (_doppler_shift), or with doppler_kernel=True and method
-    'exact' per pulse in the kernel. T: the factorized former's tile (16: its final subapertures short enough for the
-    edges of a TOPS band); target_db the factorized former's predicted phase error (patches.form_mosaic)."""
-    import time
-    from . import moving
-    from .bp import backproject, plane_points
-    clock = [time.perf_counter()]
-    timing = {}
-
-    def lap(name):
-        now = time.perf_counter()
-        timing[name] = now - clock[0]
-        clock[0] = now
-    if method not in ('exact', 'factorized'):
-        raise ValueError(f"method must be 'exact' or 'factorized', got {method!r}")
-    name = meta['burst']['name']
-    B = float(s1.AZIMUTH_BANDWIDTH[name] if bandwidth is None else bandwidth)
-    # the formation weight is flat with soft edges and nothing else: the antenna pattern, like the window, is divided
-    # out in the image's azimuth spectrum, where it is a function of frequency alone
-    beam = s1.tops_beam(meta, bandwidth=B * (1 + 2 * pad), window=1.0, antenna_length=None,
-                        moving_receiver=moving_receiver, doppler_shift=doppler_shift and method == 'exact' and doppler_kernel)
-    edge = pad / 2 if edge is None else float(edge)
-    beam['edge'] = edge / (1 + 2 * pad)
-    S = _range_window(col['S'], range_window)
-    e1, e2, origin = (np.asarray(v, np.float64) for v in (e1, e2, origin))
-    if method == 'exact':
-        pts = plane_points(nx, ny, spx, spy, e1, e2) + origin + (nx / 2.0) * spx * e1 + (ny / 2.0) * spy * e2
-        img = backproject(S, meta['tx'], col['fmin'], col['df'], pts, rcv=meta['rcv'], ref=meta['ref'], backend=backend,
-                          window=False, beam=beam)
-    else:
-        from . import patches
-        u, w = s1.mosaic_beam(beam, meta['tx'], meta['rcv'])
-        fx = dict(S=S, fmin=col['fmin'], df=col['df'], ref=meta['ref'])
-        img = patches.form_mosaic(fx, col['ant'], origin, nx, ny, spx, spy, e1, e2, patch=patch, beam=u, umax=0.5, weight=w,
-                                  backend=backend, info=info, T=T, track=s1.mosaic_track(meta, moving_receiver), target_db=target_db)
-    lap('formation')
-    # the beam model of the steered beam, at the processed band about the grid center's range
-    c0, c1 = meta['beam']['band']
-    center = origin + (nx // 2) * spx * e1 + (ny // 2) * spy * e2
-    apc = 0.5 * (np.asarray(meta['tx']) + np.asarray(meta['rcv']))
-    Rc = float(np.median(np.linalg.norm(center - apc, axis=1)))
-    dsin = B * (c0 + c1 * Rc)
-    bm = moving.beam_model(apc, apc + 1.0, meta['tx_time'], dsin, sine=meta['beam']['s'])
-    K = col['S'].shape[1]
-    band = (float(col['fmin']), float(col['fmin'] + (K - 1) * col['df']))
-    out = dict(image=img, origin=origin, e1=e1, e2=e2, spx=float(spx), spy=float(spy), band=band, beam=bm, baseband=False,
-               bandwidth=(B, None), notes=list(meta.get('notes', [])))
-    # the processed band along e1 at the grid center: its width at the center frequency (cycles/m)
-    # at grid points the burst illuminates (the center, or others for a grid it covers in part)
-    gi, gj = np.meshgrid(np.linspace(0, nx - 1, 5), np.linspace(0, ny - 1, 5), indexing='ij')
-    probe = np.concatenate([center[None], origin + gi.reshape(-1, 1) * spx * e1 + gj.reshape(-1, 1) * spy * e2])
-    sp = moving.spectrum(bm, apc, band, K, probe, e1, e2, umax=1.0)
-    lit = sp['b1'] > 0
-    b1 = float(sp['b1'][lit][0]) if lit.any() else 0.0
-    lap('beam model')
-    if not b1 > 0:
-        raise ValueError('the burst illuminates none of the grid: no processed band to keep')
-    if b1 * spx > 1.0:
-        raise ValueError(f'the processed band ({b1:.4f} cycles/m along the track) exceeds the grid sampling ({1 / spx:.4f})')
-    moving.baseband(out)
-    lap('baseband')
-    if doppler_shift and not (method == 'exact' and doppler_kernel):
-        _doppler_shift(out, meta, bm, b1, B)
-        lap('doppler shift')
-    k = np.fft.fftfreq(nx, spx)
-    keep = _window_values(window, k / b1)
-    if antenna_length:
-        # the spectral component at k comes from the pulses that see a pixel at the place k / b1 in the band: their
-        # look angles lie (k / b1) dsin from the beam center's, where the two-way pattern is sinc^2(L / lambda ...)
-        ant = float(antenna_length) * s1.F_CARRIER / C
-        keep = keep / np.sinc(ant * dsin * np.clip(k / b1, -0.5, 0.5)) ** 2
-    out['image'] = moving.band_limit(out['image'], keep)
-    lap('window')
-    out['keep'] = dict(width=b1, window=window, antenna_length=antenna_length)
-    if not baseband:
-        moving.baseband(out, sign=+1)
-        lap('carrier')
-    if aux_cal is not None:
-        from .bp import plane_points as _pp
-        pts = _pp(nx, ny, spx, spy, e1, e2) + origin + (nx / 2.0) * spx * e1 + (ny / 2.0) * spy * e2
-        out['image'] = (np.asarray(out['image']) * _gain_map(meta, pts, aux_cal, aux_ins)).astype(np.complex64)
-        lap('gain')
-    out['timing'] = timing
-    out['notes'].append(f'azimuth band {B:.0f} Hz ({b1:.5f} cycles/m along the track) kept with window {window or "uniform"}, '
-                        f'formed by {method} backprojection over {1 + 2 * pad:.2f} of it')
-    return out
+    frame, e1 along the track) by exact backprojection (BurstFormer, whose keywords these are) -> image [nx, ny]
+    complex64."""
+    f = BurstFormer(col, meta, backend=backend, bandwidth=bandwidth, window=window, range_window=range_window,
+                    antenna_length=antenna_length, moving_receiver=moving_receiver, doppler_shift=doppler_shift)
+    img = f.plane(origin, nx, ny, spx, spy, e1, e2)
+    f.release()
+    return img.get() if hasattr(img, 'get') else img
 
 
 def slc_burst(col, meta, points, *, ranges=None, backend='auto', bandwidth=None, window=0.75, range_window=0.75,
@@ -151,8 +224,9 @@ def slc_burst(col, meta, points, *, ranges=None, backend='auto', bandwidth=None,
     pattern divided out; the pixels in ESA's phase convention, multiplied by exp(-j 4 pi R0 / lambda) with R0 the
     distance of each point from the antenna at its zero-Doppler time (the slant range of its sample): ranges, which
     broadcasts against the points' shape (an SLC grid's samples, [samples]), or computed from the orbit. aux_cal and
-    aux_ins (ESA's AUX_CAL and AUX_INS products): ESA's elevation antenna pattern and range spreading loss
-    corrections applied (sentinel1.range_gain); otherwise the image keeps both."""
+    aux_ins (ESA's AUX_CAL and AUX_INS products): the image in ESA's digital numbers, |DN|^2 = beta nought times
+    sentinel1.DN_SCALE^2 (237 in IW, 543 in EW: the dn and, at absoluteCalibrationConstant 1, the betaNought of
+    ESA's calibration annotation), by radiometry; otherwise the image keeps the elevation pattern and its own gain."""
     from .bp import backproject
     beam = s1.tops_beam(meta, bandwidth=bandwidth, window=window, antenna_length=antenna_length,
                         moving_receiver=moving_receiver, doppler_shift=doppler_shift)
@@ -164,27 +238,28 @@ def slc_burst(col, meta, points, *, ranges=None, backend='auto', bandwidth=None,
     R0 = _zero_doppler_range(meta, pts) if ranges is None else np.asarray(ranges, np.float64)
     img = img * np.exp(-4j * np.pi * R0 / lam)
     if aux_cal is not None:
-        img = img * _gain_map(meta, pts, aux_cal, aux_ins)
+        img = img * (s1.DN_SCALE[meta['burst']['name'][:2]] *
+                     _radiometry_map(meta, pts, aux_cal, aux_ins, bandwidth=bandwidth, window=window, range_window=range_window))
     return img.astype(np.complex64)
 
 
-def _gain_map(meta, pts, aux_cal, aux_ins, step=16):
-    """sentinel1.range_gain on a grid of points [n0, n1, 3] (every step-th point, linear between; the gain changes
+def _radiometry_map(meta, pts, aux_cal, aux_ins, step=16, **kw):
+    """radiometry on a grid of points [n0, n1, 3] (every step-th point, bilinear between: the factor changes
     slowly) or on points of any shape."""
-    pol = meta.get('polarization', 'VV')
     pts = np.asarray(pts, np.float64)
     if pts.ndim != 3 or min(pts.shape[:2]) < 2 * step:
-        return s1.range_gain(meta, pts, aux_cal, aux_ins, pol)
-    from scipy.interpolate import RegularGridInterpolator
+        return radiometry(meta, pts, aux_cal, aux_ins, **kw).reshape(pts.shape[:-1])
     n0, n1 = pts.shape[:2]
-    i = np.unique(np.r_[np.arange(0, n0, step), n0 - 1])
-    j = np.unique(np.r_[np.arange(0, n1, step), n1 - 1])
-    g = s1.range_gain(meta, pts[np.ix_(i, j)], aux_cal, aux_ins, pol)
-    I, J = np.meshgrid(np.arange(n0), np.arange(n1), indexing='ij')
-    q = np.stack([I.ravel(), J.ravel()], -1)
-    re = RegularGridInterpolator((i, j), g.real)(q).reshape(n0, n1)
-    im = RegularGridInterpolator((i, j), g.imag)(q).reshape(n0, n1)
-    return (re + 1j * im).astype(np.complex64)
+    i = np.arange(0, n0 + step - 1, step)
+    j = np.arange(0, n1 + step - 1, step)
+    g = radiometry(meta, pts[np.ix_(i.clip(max=n0 - 1), j.clip(max=n1 - 1))], aux_cal, aux_ins, **kw).reshape(len(i), len(j))
+    # the last node of each axis stands for the grid's last point: nodes at multiples of step, the last one clamped
+    fi, fj = np.arange(n0) / float(step), np.arange(n1) / float(step)
+    a, b = np.minimum(fi.astype(int), len(i) - 2), np.minimum(fj.astype(int), len(j) - 2)
+    wi = ((np.arange(n0) - i[a]) / np.maximum(i.clip(max=n0 - 1)[a + 1] - i[a], 1)).astype(np.float32)
+    wj = ((np.arange(n1) - j[b]) / np.maximum(j.clip(max=n1 - 1)[b + 1] - j[b], 1)).astype(np.float32)
+    rows = g[a] * (1 - wi)[:, None] + g[a + 1] * wi[:, None]
+    return (rows[:, b] * (1 - wj)[None, :] + rows[:, b + 1] * wj[None, :]).astype(np.complex64)
 
 
 def _zero_doppler_range(meta, pts):
@@ -208,83 +283,99 @@ def _zero_doppler_range(meta, pts):
     return np.linalg.norm(q - p, axis=1).reshape(np.shape(pts)[:-1])
 
 
-def _doppler_shift(out, meta, bm, b1, B, sign=1.0):
-    """The chirp's range-Doppler coupling corrected in a ground image at baseband (out, ground_burst's): the echo of
-    a pixel whose look angle from broadside has sine sn arrives with its envelope kappa sn nearer (kappa = |v| f_c /
-    K_r) and its carrier phase in place. At baseband the envelope moves alone: each line along e1 is shifted along e2
-    by kappa s_c / (u . e2), s_c the sine where the steered beam crosses the line's middle and u . e2 the horizontal
-    part of the line of sight across the grid, and each azimuth frequency k by kappa (k / b1) lambda B / (2 |v|) /
-    (u . e2) more (the pixel's own sine across its band; b1 the band along e1, cycles/m). In place."""
-    from . import moving
-    from scipy import fft as sfft
-    from .exact import _threads
-    nw = _threads()
-    img = np.asarray(out['image'])
-    nx, ny = img.shape
-    o, e1, e2 = out['origin'], out['e1'], out['e2']
-    spx, spy = out['spx'], out['spy']
-    tx = np.asarray(meta['tx'])
-    speed = float(np.median(meta['beam']['speed']))
-    kappa = speed * s1.F_CARRIER / float(meta['burst']['chirp_rate'])
-    lam = C / s1.F_CARRIER
-    rows = np.arange(0, nx + 31, 32).clip(max=nx - 1)
-    X = o + rows[:, None] * spx * e1 + (ny // 2) * spy * e2
-    xc = moving.center_time(bm, X)
-    sc = np.interp(xc, bm['x'], bm['s'])                       # the beam center's sine at the crossing
-    mid = 0.5 * (tx + np.asarray(meta['rcv']))[len(tx) // 2]
-    c = o + (nx // 2) * spx * e1 + (ny // 2) * spy * e2
-    ue2 = float(((c - mid) / np.linalg.norm(c - mid)) @ e2)    # dR = ue2 dy for a step dy along e2
-    shift_rows = sign * kappa * np.interp(np.arange(nx), rows, sc) / ue2          # m along e2, per line
-    ky = sfft.fftfreq(ny, spy)
-    F = sfft.fft(img, axis=1, workers=nw)
-    F *= np.exp(-2j * np.pi * ky[None, :] * shift_rows[:, None]).astype(np.complex64)
-    kx = sfft.fftfreq(nx, spx)
-    shift_k = sign * kappa * (kx / b1) * lam * B / (2 * speed) / ue2
-    F = sfft.fft(F, axis=0, workers=nw)
-    F *= np.exp(-2j * np.pi * ky[None, :] * shift_k[:, None]).astype(np.complex64)
-    out['image'] = sfft.ifft(sfft.ifft(F, axis=0, workers=nw), axis=1, workers=nw).astype(np.complex64)
-
-
 # ------------------------------------------------------------------------------------------------- grids
 
 def zero_doppler_grid(meta, times, ranges, height=0.0, step=32):
     """Points [L, N, 3] (local frame of meta) at zero-Doppler times [L] (GPS s) and slant ranges [N] (m) from the
-    reader's orbit (meta['orbit']), right-looking, at a height above the WGS-84 ellipsoid: exact every step-th range
-    and at the last, cubic splines between (the zero-Doppler circle is smooth: under a micrometre over 32 samples)."""
+    reader's orbit (meta['orbit']), right-looking, at a height above the WGS-84 ellipsoid: a number, an array
+    [L, N] (m, a height for every pixel), or a function dem(lat, lon) -> height (degrees; products.read_dem's).
+    For one height: exact every step-th range and at the last, cubic splines between (the zero-Doppler circle is
+    smooth: under a micrometre over 32 samples). For heights per pixel: those points at the heights' median, each
+    then moved along its zero-Doppler circle to its own height by Newton's iteration on the look angle."""
     from scipy.interpolate import CubicSpline
     from .raw import hermite_orbit, zero_doppler_points
-    from .io import ecf_to_local
+    from .io import ecf_to_local, ecf_to_geodetic
     orb = hermite_orbit(*meta['orbit'])
     times, ranges = np.atleast_1d(np.asarray(times, np.float64)), np.atleast_1d(np.asarray(ranges, np.float64))
     pos, vel = orb(times)
-    kk = np.unique(np.r_[np.arange(0, len(ranges), step), len(ranges) - 1])
+    L, N = len(times), len(ranges)
+    per_pixel = callable(height) or np.ndim(height) > 0
+    if callable(height):
+        mid = zero_doppler_points(pos[[L // 2]], vel[[L // 2]], ranges[N // 2], 'right', height=0.0)
+        la, lo, _ = ecf_to_geodetic(mid[0])
+        h0 = float(np.nan_to_num(np.asarray(height(np.array([la]), np.array([lo])), np.float64).ravel()[0]))
+    elif per_pixel:
+        height = np.asarray(height, np.float64)
+        if height.shape != (L, N):
+            raise ValueError(f'heights per pixel must be [{L}, {N}], got {height.shape}')
+        h0 = float(np.nanmedian(height))
+    else:
+        h0 = float(height)
+    kk = np.unique(np.r_[np.arange(0, N, step), N - 1])
     if len(kk) < 4:
-        kk = np.arange(len(ranges))                      # few ranges: every one exactly
-    out = np.empty((len(times), len(ranges), 3))
-    for i in range(len(times)):
+        kk = np.arange(N)                                # few ranges: every one exactly
+    out = np.empty((L, N, 3))
+    for i in range(L):
         P = zero_doppler_points(np.repeat(pos[i][None], len(kk), 0), np.repeat(vel[i][None], len(kk), 0), ranges[kk], 'right',
-                                height=height)
-        out[i] = CubicSpline(ranges[kk], P, axis=0)(ranges) if len(kk) < len(ranges) else P
+                                height=h0)
+        out[i] = CubicSpline(ranges[kk], P, axis=0)(ranges) if len(kk) < N else P
+    if per_pixel:
+        # p = a + r (cos q down + sin q right) on each line's zero-Doppler circle: q moved until the point's height
+        # is the pixel's (dh / dq = up . dp / dq; the start is within the relief of the heights' median)
+        for i0 in range(0, L, 64):
+            sl = slice(i0, min(L, i0 + 64))
+            a = pos[sl][:, None, :]
+            w = out[sl] - a
+            r = np.linalg.norm(w, axis=-1)
+            for _ in range(4):
+                lat, lon, h = ecf_to_geodetic((a + w).reshape(-1, 3))
+                want = (np.asarray(height(lat, lon), np.float64) if callable(height) else height[sl].ravel())
+                want = np.where(np.isfinite(want), want, h0)
+                la, lo = np.radians(lat), np.radians(lon)
+                up = np.stack([np.cos(la) * np.cos(lo), np.cos(la) * np.sin(lo), np.sin(la)], -1).reshape(w.shape)
+                v = vel[sl][:, None, :] / np.linalg.norm(vel[sl], axis=1)[:, None, None]
+                t = np.cross(v, w)                               # dp / dq, of length r, in the zero-Doppler plane
+                dh = np.einsum('lnk,lnk->ln', up, t)
+                dq = (want.reshape(r.shape) - h.reshape(r.shape)) / np.where(np.abs(dh) > 1e-3, dh, 1e-3)
+                w = np.cos(dq)[..., None] * w + np.sin(dq)[..., None] * t
+            out[sl] = a + w
     return ecf_to_local(out, meta)
 
 
-def _crossing(meta, beam, pts):
+def _place(beam, tx, rcv, idx, pts):
+    """u [len(idx), m]: the place of points [m, 3] in the band of each pulse idx of a tops_beam (|u| <= 1/2 inside),
+    as backproject's beam kernels find it (without the receiver's move)."""
+    d, sb = np.asarray(beam['d'], np.float64)[idx], np.asarray(beam['s'], np.float64)[idx]
+    w0, w1 = beam['width']
+    wt = pts[None] - np.asarray(tx, np.float64)[idx][:, None]
+    r = np.linalg.norm(wt, axis=-1)
+    sn = np.einsum('pmk,pk->pm', wt, d) / r
+    wr = pts[None] - np.asarray(rcv, np.float64)[idx][:, None]
+    r2 = np.linalg.norm(wr, axis=-1)
+    sn = 0.5 * (sn + np.einsum('pmk,pk->pm', wr, d) / r2)
+    return (sn - sb[:, None]) / (w0 + w1 * 0.5 * (r + r2))
+
+
+def _crossing(meta, beam, pts, step=4):
     """For points [M, 3] (local frame): the fractional pulse index at which the burst's steered beam center crosses
-    each (u = 0), and the half width of its processed band in pulses (np.nan where the beam never crosses)."""
-    u, _ = s1.mosaic_beam(beam, meta['tx'], meta['rcv'])
+    each (u = 0), and the half width of its processed band in pulses (np.nan where the beam never crosses); u is
+    evaluated on every step-th pulse and taken linear between."""
     P = len(meta['tx'])
+    idx = np.unique(np.r_[np.arange(0, P, step), P - 1])
+    n = len(idx)
     pc, hw = np.full(len(pts), np.nan), np.full(len(pts), np.nan)
-    for a in range(0, len(pts), 4096):
-        g = u(slice(None), pts[a:a + 4096])                   # [P, m], decreasing with the pulse
+    for a in range(0, len(pts), 8192):
+        g = _place(beam, meta['tx'], meta['rcv'], idx, pts[a:a + 8192])     # [n, m], decreasing with the pulse
         neg = g < 0
         first = np.argmax(neg, axis=0)
         ok = neg.any(0) & (first > 0)
         i = np.where(ok, first - 1, 0)
         col = np.arange(g.shape[1])
-        g0, g1 = g[i, col], g[np.minimum(i + 1, P - 1), col]
+        g0, g1 = g[i, col], g[np.minimum(i + 1, n - 1), col]
+        dp = (idx[np.minimum(i + 1, n - 1)] - idx[i]).astype(np.float64)
         f = np.where(ok, g0 / np.where(g0 != g1, g0 - g1, 1.0), np.nan)
-        pc[a:a + 4096] = np.where(ok, i + f, np.nan)
-        hw[a:a + 4096] = np.where(ok, 0.5 / np.maximum(g0 - g1, 1e-12), np.nan)
+        pc[a:a + 8192] = np.where(ok, idx[i] + f * dp, np.nan)
+        hw[a:a + 8192] = np.where(ok, 0.5 * dp / np.maximum(g0 - g1, 1e-12), np.nan)
     return pc, hw
 
 
@@ -317,7 +408,8 @@ def native_grid(meta, height=0.0, spacing=None):
 
 def annotation_grid(annotation, burst):
     """The SLC grid of burst k of an ESA IW or EW SLC annotation file: dict(times [L] GPS s, taus [N], ranges [N],
-    dt, fs, burst_id)."""
+    dt, fs, burst_id, heights (the geolocation grid's points over the burst: lines, samples, heights; grid_heights
+    makes the pixels' heights of them))."""
     import xml.etree.ElementTree as ET
     from .io import gps_seconds
     r = ET.parse(annotation).getroot()
@@ -329,28 +421,147 @@ def annotation_grid(annotation, burst):
     L, N = int(q('swathTiming/linesPerBurst')), int(q('swathTiming/samplesPerBurst'))
     taus = float(q('imageAnnotation/imageInformation/slantRangeTime')) + np.arange(N) / fs
     bid = b.find('burstId')
+    # the geolocation grid's heights over the burst (lines counted through the subswath's bursts)
+    gp = r.findall('geolocationGrid/geolocationGridPointList/geolocationGridPoint')
+    gl = np.array([float(p.find('line').text) for p in gp]) - int(burst) * L
+    gs = np.array([float(p.find('pixel').text) for p in gp])
+    gh = np.array([float(p.find('height').text) for p in gp])
     return dict(times=gps_seconds(b.find('azimuthTime').text) + np.arange(L) * dt, taus=taus, ranges=C * taus / 2, dt=dt, fs=fs,
-                burst_id=int(bid.text) if bid is not None else None)
+                burst_id=int(bid.text) if bid is not None else None, heights=(gl, gs, gh))
+
+
+def grid_heights(g):
+    """The heights [L, N] of an annotation_grid's pixels: its geolocation grid's, linear between the grid's points
+    (and held beyond them)."""
+    from scipy.interpolate import RegularGridInterpolator
+    gl, gs, gh = g['heights']
+    ul, us = np.unique(gl), np.unique(gs)
+    H = np.full((len(ul), len(us)), np.nan)
+    H[np.searchsorted(ul, gl), np.searchsorted(us, gs)] = gh
+    H = np.where(np.isfinite(H), H, np.nanmedian(gh))
+    L, N = len(g['times']), len(g['ranges'])
+    f = RegularGridInterpolator((ul, us), H, bounds_error=False, fill_value=None)
+    li, si = np.clip(np.arange(L), ul[0], ul[-1]), np.clip(np.arange(N), us[0], us[-1])
+    rows = f(np.stack(np.meshgrid(li, us, indexing='ij'), -1))                  # [L, grid samples]
+    j = np.clip(np.searchsorted(us, si, side='right') - 1, 0, len(us) - 2)
+    w = (si - us[j]) / (us[j + 1] - us[j])
+    return (rows[:, j] * (1 - w) + rows[:, j + 1] * w).astype(np.float32)
 
 
 # ------------------------------------------------------------------------------------------------- wide area
+
+def _maps(meta, pts, bandwidth=None, step=4):
+    """For points [M, 3] (local frame) and a burst: dict(az, rg (scores's), pc (the pulse at which the beam center
+    crosses the point), hw (half the pulses that hold it inside the processed band), R (its range from the antenna
+    at the crossing; at the burst's middle where the beam never crosses))."""
+    b = meta['burst']
+    beam = s1.tops_beam(meta, bandwidth=bandwidth, antenna_length=None, moving_receiver=False, doppler_shift=False)
+    pc, hw = _crossing(meta, beam, pts, step)
+    P = len(meta['tx'])
+    half = 0.5 * (P - 1)
+    az = np.abs(pc - half) / np.maximum(half - hw, 1.0)
+    apc = 0.5 * (np.asarray(meta['tx'], np.float64) + np.asarray(meta['rcv'], np.float64))
+    k = np.clip(np.nan_to_num(pc, nan=half), 0, P - 1)
+    at = np.stack([np.interp(k, np.arange(P), apc[:, c]) for c in range(3)], -1)
+    Rm = np.linalg.norm(pts - apc[P // 2], axis=1)
+    r0 = C * b['window'][0] / 2
+    r1 = r0 + C * (b['samples'] / b['fs'] - b['chirp_length']) / 2
+    rg = np.abs(Rm - 0.5 * (r0 + r1)) / (0.5 * (r1 - r0))
+    return dict(az=np.where(np.isfinite(az), az, np.inf), rg=rg, pc=pc, hw=hw, R=np.linalg.norm(pts - at, axis=1))
+
 
 def scores(meta, pts):
     """How central points [M, 3] (local frame) lie in a burst: (azimuth, range) scores, 0 at the middle and 1 where
     the burst's pulses just hold the whole processed band (azimuth) or at the edge of the swath's window less the
     chirp (range); np.inf where the beam never crosses. A pixel takes the burst whose larger score is least."""
+    m = _maps(meta, np.asarray(pts, np.float64))
+    return m['az'], m['rg']
+
+
+R_REF = 800e3
+
+
+def _ground_speed(meta, height=0.0):
+    """The speed (m/s) of the burst's zero-Doppler point along the ground at mid swath."""
     b = meta['burst']
-    beam = s1.tops_beam(meta, antenna_length=None, moving_receiver=False, doppler_shift=False)
-    pc, hw = _crossing(meta, beam, pts)
-    P = len(meta['tx'])
-    half = 0.5 * (P - 1)
-    az = np.abs(pc - half) / np.maximum(half - hw, 1.0)
-    apc = 0.5 * (np.asarray(meta['tx']) + np.asarray(meta['rcv']))
-    R = np.linalg.norm(pts - apc[P // 2], axis=1)
+    t = float(np.median(meta['tx_time']))
+    R = C * (b['window'][0] + 0.5 * (b['samples'] / b['fs'] - b['chirp_length'])) / 2
+    p = zero_doppler_grid(meta, [t - 0.5, t + 0.5], [R], height=height)[:, 0]
+    return float(np.linalg.norm(p[1] - p[0]))
+
+
+def radiometry(meta, pts, aux_cal, aux_ins, *, bandwidth=None, window=None, range_window=None, maps=None):
+    """The factor [M] (complex64) that takes a burst's backprojected image (BurstFormer, slc_burst with the same
+    bandwidth and windows) at points [M, 3] (local frame) to beta nought: |image factor|^2 is the radar brightness,
+    as |DN|^2 / A_beta^2 of ESA's SLC with its calibration annotation's betaNought. The image of a point is the sum
+    of its echoes: N_az pulses (those that hold it in the processed band, 2 hw of _maps) of chirps of L samples
+    compressed over the window's n samples (L n per pulse), through the elevation pattern g (two way; ESA's AUX_CAL
+    at the look angle less the roll of AUX_INS, sentinel1.range_gain), the receiver's gain setting and 1 / R^2. Per
+    unit of slant area the image of clutter then has the power of a point's times the cell B_az / v_g by 2 B_r / c
+    (the processed bands in cycles/m along the track and in slant range) over the windows' mean squares. The factor
+    undoes all of it:
+
+        K (R / 800 km)^2 exp(-j arg g) / sqrt|g| / (g_rx L n N_az) sqrt(B_az / v_g  2 B_r / c / (<W_a^2> <W_r^2>)),
+
+    K = sentinel1.BETA_CALIBRATION of the mission (one number for all subswaths and modes, found against ESA's
+    SLCs). Zero where the burst's pulses never hold the point."""
+    b = meta['burst']
+    pts = np.asarray(pts, np.float64).reshape(-1, 3)
+    B = float(s1.AZIMUTH_BANDWIDTH[b['name']] if bandwidth is None else bandwidth)
+    m = _maps(meta, pts, B) if maps is None else maps
+    el = s1.range_gain(meta, pts, aux_cal, aux_ins, meta.get('polarization', 'VV'), spreading=False)
+    aw, rw = _hamming(window), 1.0 if range_window is None else float(range_window)
+    w2 = (aw ** 2 + (1 - aw) ** 2 / 2) * (rw ** 2 + (1 - rw) ** 2 / 2)
+    Br = abs(float(b['chirp_rate'])) * float(b['chirp_length'])
+    cal = s1.BETA_CALIBRATION.get(str(meta.get('collector', '')).upper(), s1.BETA_CALIBRATION['default'])
+    const = cal * np.sqrt(B / _ground_speed(meta) * 2.0 * Br / C / w2) / (10.0 ** (b['rx_gain_db'] / 20.0) * b['chirp_samples'] * b['samples'])
+    f = const * (m['R'] / R_REF) ** 2 / (2.0 * m['hw']) * el
+    return np.where(np.isfinite(f), f, 0).astype(np.complex64)
+
+
+def _fine(xp, coarse, g0, h0, step, r0, r1, c0, c1):
+    """coarse [a, b] at the nodes g0 + step i, h0 + step j (pixels), bilinear at the pixels [r0, r1) x [c0, c1)
+    inside them -> [r1 - r0, c1 - c0] on xp (NumPy or CuPy)."""
+    c = xp.asarray(coarse)
+    fi = (xp.arange(r0, r1) - g0) / float(step)
+    i = xp.clip(xp.floor(fi), 0, c.shape[0] - 2).astype(xp.int64)
+    wi = (fi - i).astype(xp.float32)
+    fj = (xp.arange(c0, c1) - h0) / float(step)
+    j = xp.clip(xp.floor(fj), 0, c.shape[1] - 2).astype(xp.int64)
+    wj = (fj - j).astype(xp.float32)
+    rows = c[i] * (1 - wi)[:, None] + c[i + 1] * wi[:, None]
+    return rows[:, j] * (1 - wj)[None, :] + rows[:, j + 1] * wj[None, :]
+
+
+def _looks(xp, p, r0, c0, la, lr):
+    """Sums of p [n0, n1] (pixels [r0, r0 + n0) x [c0, c0 + n1) of the image) over the image's looks of la by lr
+    pixels -> (sums [l0, l1] (host), first look row, first look column)."""
+    n0, n1 = p.shape
+    er = np.nonzero(np.diff(np.arange(r0, r0 + n0) // la))[0]
+    ec = np.nonzero(np.diff(np.arange(c0, c0 + n1) // lr))[0]
+    er, ec = np.r_[er, n0 - 1], np.r_[ec, n1 - 1]
+    a = xp.cumsum(p.astype(xp.float64), axis=0)[xp.asarray(er)]
+    a = xp.diff(a, axis=0, prepend=xp.zeros((1, n1)))
+    a = xp.cumsum(a, axis=1)[:, xp.asarray(ec)]
+    a = xp.diff(a, axis=1, prepend=xp.zeros((len(er), 1)))
+    return (a.get() if xp is not np else a), r0 // la, c0 // lr
+
+
+def _footprint(meta, height=0.0, dt=0.05):
+    """The corners [4, 3] (local frame) of the part of the ground a burst images with its whole processed band:
+    the zero-Doppler times (to dt s) whose mid-range point the burst's pulses hold whole, at the window's near and
+    far ranges."""
+    b = meta['burst']
     r0 = C * b['window'][0] / 2
     r1 = r0 + C * (b['samples'] / b['fs'] - b['chirp_length']) / 2
-    rg = np.abs(R - 0.5 * (r0 + r1)) / (0.5 * (r1 - r0))
-    return np.where(np.isfinite(az), az, np.inf), rg
+    beam = s1.tops_beam(meta, antenna_length=None, moving_receiver=False, doppler_shift=False)
+    t = np.asarray(meta['tx_time'], np.float64)
+    cand = np.arange(t[0] - 3.0, t[-1] + 3.0, dt)
+    pc, hw = _crossing(meta, beam, zero_doppler_grid(meta, cand, [0.5 * (r0 + r1)], height=height)[:, 0])
+    full = (pc - hw >= 0) & (pc + hw <= len(t) - 1)
+    if not full.any():
+        raise ValueError(f"burst {b['name']} {b['index']}: no zero-Doppler time at mid range holds the whole processed band")
+    return zero_doppler_grid(meta, [cand[full][0] - dt, cand[full][-1] + dt], [r0, r1], height=height).reshape(-1, 3)
 
 
 def _reframe(col, meta, frame):
@@ -368,34 +579,42 @@ def _reframe(col, meta, frame):
 
 
 def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=None, grid='ground', spacing=(10.0, 5.0),
-                   height=0.0, method='exact', backend='auto', window=None, troposphere=None, annotation=None,
-                   tile=(2048, 4096), margin=64, quicklook=None, keep_image=True, progress=None, aux_cal=None, aux_ins=None,
-                   overlap='select', target_db=-40.0):
-    """Sentinel-1 IW or EW bursts from a Level-0 product (path as io.read_sentinel1) formed by backprojection.
+                   height=None, backend='auto', window=None, troposphere=None, annotation=None, quicklook=None,
+                   keep_image=True, image=None, progress=None, aux_cal=None, aux_ins=None, overlap='select', strip=1024):
+    """Sentinel-1 IW or EW bursts from a Level-0 product (path as io.read_sentinel1) formed by exact backprojection
+    (BurstFormer; 'cpu' or 'cuda').
 
     grid 'slc': each burst on its SLC grid of zero-Doppler lines and slant-range samples (native_grid, by ESA's
     definitions; or the matching burst of an ESA SLC annotation file given as annotation=, matched by sensing time),
-    with ESA's processing of the subswath (slc_burst) -> list of dict(image, grid, burst, notes). grid 'ground':
-    the bursts on one ground plane (e1 along the track, e2 across it away from the radar, at `height`, spacing
-    (along, across) m) over their union, in tiles, each pixel from the burst and subswath it lies most centrally in
-    (scores: ESA's deburst and merge at the middle of overlaps, per pixel; overlap='sum' instead adds every burst
-    whose whole processed band covers the pixel, coherently), each burst formed by ground_burst
-    (method 'exact' or 'factorized', window as there, the processed band ESA's) -> dict(image [nx, ny] (or None
-    with keep_image=False), quicklook (power in quicklook = (la, lr) looks, if asked; quicklook_burst the burst, as an
-    index into bursts, at each look's center, -1 for none), origin, e1, e2, spx, spy,
-    meta (all bursts' pulses in one local frame), band, bandwidth, mode 'TOPS', timing, tiles, notes).
+    with ESA's processing of the subswath (slc_burst) -> list of dict(image, grid, burst, notes, meta, points). The
+    pixels lie at `height`: a number, a function dem(lat, lon) (products.read_dem's), or None for the annotation's
+    geolocation-grid heights (0 on the native grid). An SLC pixel's phase depends on where on its zero-Doppler circle
+    it is taken, so the heights are part of the product's definition, as they are of ESA's.
+
+    grid 'ground': the bursts on one ground plane (e1 along the track, e2 across it away from the radar, at
+    `height` (a number, default 0), spacing (along, across) m) over their union. Each pixel comes from the burst and subswath it lies most
+    centrally in (scores: ESA's deburst and merge at the middle of overlaps, per pixel; overlap='sum' instead adds
+    every burst whose whole processed band covers the pixel, coherently). The bursts are formed one after the other,
+    each over the pixels it supplies, in strips of `strip` lines along the track; window: the azimuth window over
+    ESA's processed band (None: unweighted; ('hamming', 0.75) ESA's). With aux_cal and aux_ins (ESA's AUX_CAL and
+    AUX_INS products) the image is in beta nought (radiometry), seamless across bursts and subswaths; without them it
+    keeps each subswath's own gain, and the notes say so.
+    -> dict(image [nx, ny] complex64 (None with keep_image=False; with image=<path> a memory map of that .npy file,
+    Fortran order, so a datatake's image never has to fit in memory), quicklook (power in quicklook = (la, lr)
+    looks, if asked (with overlap='sum' and no image kept, the sum of the bursts' looks); quicklook_burst the burst,
+    as an index into bursts, at each look's center, -1 for none),
+    origin, e1, e2, spx, spy, meta (all bursts' pulses in one local frame), band, bandwidth, window, mode 'TOPS',
+    timing (seconds: read, grid, maps (each burst's scores and factors on a coarse grid), formation (the bursts'
+    loop, of which select, profiles, kernel, gain, assemble)), bursts, burst_ids, regions (each burst's pixel box
+    and seconds), notes).
     swaths: subswath names (default all); bursts: (name, index) pairs (default every complete burst).
-    troposphere: default 'model' on the ground grid and None on the SLC grid (ESA's SLCs keep it). aux_cal, aux_ins:
-    ESA's AUX_CAL and AUX_INS products, for ESA's elevation antenna pattern and range spreading loss corrections
-    (otherwise the images keep both, and the notes say so)."""
+    troposphere: default 'model' on the ground grid and None on the SLC grid (ESA's SLCs keep it)."""
     if aux_cal is not None:
         aux_cal = s1.read_aux_cal(aux_cal) if not isinstance(aux_cal, dict) else aux_cal
         aux_ins = s1.read_aux_ins(aux_ins) if not isinstance(aux_ins, dict) else aux_ins
     import time
     from . import io
-    from .bp import plane_points
-    if method not in ('exact', 'factorized', 'both'):
-        raise ValueError(f"method must be 'exact', 'factorized' or 'both', got {method!r}")
+    from .api import _backend
     if grid not in ('ground', 'slc'):
         raise ValueError(f"grid must be 'ground' or 'slc', got {grid!r}")
     if overlap not in ('select', 'sum'):
@@ -405,7 +624,7 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
                and (swaths is None or b['name'] in swaths) and (bursts is None or (b['name'], b['index']) in set(map(tuple, bursts)))]
     if not listing:
         raise ValueError('no complete IW or EW burst selected')
-    timing = dict(read=0.0, grid=0.0, formation=0.0)
+    timing = dict(read=0.0, grid=0.0, maps=0.0, formation=0.0, select=0.0, profiles=0.0, kernel=0.0, gain=0.0, assemble=0.0)
     notes = []
     if grid == 'slc':
         results = []
@@ -416,28 +635,36 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
             t1 = time.perf_counter()
             if annotation is not None:
                 g = _annotation_match(annotation, meta)
+                hts = grid_heights(g) if height is None else height
             else:
-                g = native_grid(meta, height=height)
-            pts = zero_doppler_grid(meta, g['times'], g['ranges'], height=height)
+                g = native_grid(meta, height=0.0 if (height is None or callable(height)) else float(np.nanmedian(height)))
+                hts = 0.0 if height is None else height
+            pts = zero_doppler_grid(meta, g['times'], g['ranges'], height=hts)
             t2 = time.perf_counter()
             band, aw, rw = s1.ESA_PROCESSING[b['name']]
             img = slc_burst(col, meta, pts, ranges=g['ranges'], backend=backend, bandwidth=band, window=aw, range_window=rw,
                             aux_cal=aux_cal, aux_ins=aux_ins)
             t3 = time.perf_counter()
-            timing['read'] += t1 - t0
-            timing['grid'] += t2 - t1
-            timing['formation'] += t3 - t2
-            results.append(dict(image=img, grid=g, burst=meta['burst'], notes=meta['notes'], meta=meta,
+            results.append(dict(image=img, grid=g, burst=meta['burst'], notes=meta['notes'], meta=meta, points=pts,
+                                radiometry='dn' if aux_cal is not None else None,
                                 timing=dict(read=t1 - t0, grid=t2 - t1, formation=t3 - t2)))
             if progress:
                 progress(f"{b['name']} burst {b['index']}: {img.shape}, formation {t3 - t2:.1f} s")
         return results
+    backend = _backend(backend)
+    height = 0.0 if height is None else float(height)
+    xp = np
+    if backend == 'cuda':
+        import cupy as xp
+    sync = (lambda: xp.cuda.Device().synchronize()) if xp is not np else (lambda: None)       # for the stage times
+    if isinstance(orbit, (str, bytes)) or hasattr(orbit, '__fspath__'):
+        orbit = s1.orbit_from_file(orbit)                 # parsed once for all the bursts
     # ground: every burst read once, in the first burst's frame
     cols, metas = [], []
     for b in listing:
         t0 = time.perf_counter()
         col, meta = io.read_sentinel1(path, polarization=polarization, swath=b['name'], burst=b['index'], meta=True, orbit=orbit,
-                                      troposphere=tropo)
+                                      troposphere=tropo, block=128)
         if metas:
             col, meta = _reframe(col, meta, metas[0])
         cols.append(col)
@@ -450,13 +677,8 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
     e1 /= np.linalg.norm(e1)
     e2 = np.array([-e1[1], e1[0], 0.0])
     mid = tx_all[len(tx_all) // 2]
-    corners = []
-    for m in metas:
-        g = native_grid(m, height=height)
-        c = zero_doppler_grid(m, g['times'][[0, -1]], g['ranges'][[0, -1]], height=height).reshape(-1, 3)
-        corners.append(c)
-    boxes = corners
-    corners = np.concatenate(corners)
+    boxes = [_footprint(m, height) for m in metas]
+    corners = np.concatenate(boxes)
     if np.mean((corners - mid) @ e2) < 0:
         e2 = -e2
     zc = float(np.median(corners[:, 2]))
@@ -466,116 +688,107 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
     ny = int(np.ceil((a2.max() - a2.min()) / spy)) + 1
     origin = mid + a1.min() * e1 + a2.min() * e2
     origin[2] = zc
-    # each burst's footprint as pixel bounds, to score only the bursts that can reach a tile
-    bbox = []
-    for c in boxes:
-        b1_, b2_ = (c - origin) @ e1 / spx, (c - origin) @ e2 / spy
-        bbox.append((b1_.min(), b1_.max(), b2_.min(), b2_.max()))
     timing['grid'] += time.perf_counter() - t0
-    both = method == 'both'
-    image = np.zeros((nx, ny), np.complex64) if keep_image and not both else None
+    # each burst on a coarse grid of nodes over its footprint: its score, and its radiometric factor
+    t0 = time.perf_counter()
+    step = 32
+    cm = []
+    for k, (m, c) in enumerate(zip(metas, boxes)):
+        b1_, b2_ = (c - origin) @ e1 / spx, (c - origin) @ e2 / spy
+        i0, i1 = max(0, int(np.floor(b1_.min())) - 3 * step), min(nx, int(np.ceil(b1_.max())) + 3 * step + 1)
+        j0, j1 = max(0, int(np.floor(b2_.min())) - step), min(ny, int(np.ceil(b2_.max())) + step + 1)
+        gi, gj = np.arange(i0, i1 + step, step), np.arange(j0, j1 + step, step)
+        pts = (origin + gi[:, None, None] * spx * e1 + gj[None, :, None] * spy * e2).reshape(-1, 3)
+        band = s1.ESA_PROCESSING[m['burst']['name']][0]
+        mp = _maps(m, pts, band, step=16)
+        sc = np.maximum(mp['az'], mp['rg'])
+        sc = np.where(np.isfinite(sc), sc, 10.0).astype(np.float32).reshape(len(gi), len(gj))
+        gain = None
+        if aux_cal is not None:
+            gain = radiometry(m, pts, aux_cal, aux_ins, bandwidth=band, window=window, maps=mp).reshape(len(gi), len(gj))
+        cm.append(dict(i0=i0, i1=i1, j0=j0, j1=j1, gi=int(gi[0]), gj=int(gj[0]), score=xp.asarray(sc),
+                       gain=None if gain is None else xp.asarray(gain)))
+    timing['maps'] += time.perf_counter() - t0
+    if image is not None:
+        image = np.lib.format.open_memmap(str(image), mode='w+', dtype=np.complex64, shape=(nx, ny), fortran_order=True)
+    elif keep_image:
+        image = np.zeros((nx, ny), np.complex64)
     la, lr = quicklook if quicklook else (0, 0)
-    ql = np.zeros((-(-nx // la), -(-ny // lr)), np.float64) if quicklook else None       # sums, then means
-    qn = np.zeros(ql.shape, np.int64) if quicklook else None
-    qk = np.full(ql.shape, -1, np.int16) if quicklook else None                           # the burst at each look's center
-    tiles = []
-    tx_, ty_ = tile
-    for i0 in range(0, nx, tx_):
-        for j0 in range(0, ny, ty_):
-            ti, tj = min(tx_, nx - i0), min(ty_, ny - j0)
-            # the tile with margins (the image-domain steps transform across the tile)
-            I0, J0 = i0 - margin, j0 - margin
-            TI, TJ = ti + 2 * margin, tj + 2 * margin
-            o_t = origin + I0 * spx * e1 + J0 * spy * e2
-            step = 32
-            ci, cj = np.arange(0, TI + step - 1, step).clip(max=TI - 1), np.arange(0, TJ + step - 1, step).clip(max=TJ - 1)
-            CI, CJ = np.meshgrid(ci, cj, indexing='ij')
-            cp = o_t + CI.reshape(-1, 1) * spx * e1 + CJ.reshape(-1, 1) * spy * e2
-            sc = np.full((len(metas), CI.size), np.inf)
-            for k, m in enumerate(metas):
-                lo1, hi1, lo2, hi2 = bbox[k]
-                if hi1 < I0 or lo1 > I0 + TI or hi2 < J0 or lo2 > J0 + TJ:
-                    continue
-                az, rg = scores(m, cp)
-                sc[k] = np.maximum(az, rg)
-            if not np.isfinite(sc).any() or (sc.min(0) > 1).all():
+    ql = np.zeros((-(-nx // la), -(-ny // lr)), np.float64) if quicklook else None
+    qk = np.full(ql.shape, -1, np.int16) if quicklook else None
+    regions = []
+    for k in np.argsort([m['burst']['t_mid'] for m in metas]):
+        k = int(k)
+        c = cm[k]
+        tb = time.perf_counter()
+        former = BurstFormer(cols[k], metas[k], backend=backend, bandwidth=s1.ESA_PROCESSING[metas[k]['burst']['name']][0],
+                             window=window)
+        nbrs = [j for j in range(len(cm)) if j != k and cm[j]['i0'] < c['i1'] and cm[j]['i1'] > c['i0']
+                and cm[j]['j0'] < c['j1'] and cm[j]['j1'] > c['j0']]
+        npix = 0
+        for r0 in range(c['i0'], c['i1'], int(strip)):
+            r1, c0, c1 = min(c['i1'], r0 + int(strip)), c['j0'], c['j1']
+            t0 = time.perf_counter()
+            v = _fine(xp, c['score'], c['gi'], c['gj'], step, r0, r1, c0, c1)
+            mask = v <= 1.0
+            if overlap == 'select':
+                for j in nbrs:
+                    o = cm[j]
+                    q0, q1, s0_, s1_ = max(r0, o['i0']), min(r1, o['i1']), max(c0, o['j0']), min(c1, o['j1'])
+                    if q0 >= q1 or s0_ >= s1_:
+                        continue
+                    vj = _fine(xp, o['score'], o['gi'], o['gj'], step, q0, q1, s0_, s1_)
+                    sub = (slice(q0 - r0, q1 - r0), slice(s0_ - c0, s1_ - c0))
+                    mask[sub] &= (v[sub] < vj) | ((v[sub] == vj) & (k < j))
+            n_k = int(mask.sum())
+            timing['select'] += time.perf_counter() - t0
+            if not n_k:
                 continue
-            from scipy.interpolate import RegularGridInterpolator
-            fi, fj = np.arange(TI), np.arange(TJ)
-            FI, FJ = np.meshgrid(fi, fj, indexing='ij')
-            best = np.full((TI, TJ), np.inf, np.float32)
-            pick = np.full((TI, TJ), -1, np.int16)
-            inside = {}
-            for k in range(len(metas)):
-                if not (sc[k] <= 1.2).any():
-                    continue
-                s_k = np.where(np.isfinite(sc[k]), sc[k], 10.0).reshape(CI.shape)
-                f = RegularGridInterpolator((ci.astype(float), cj.astype(float)), s_k, bounds_error=False, fill_value=None)
-                v = f(np.stack([FI.ravel(), FJ.ravel()], -1)).reshape(TI, TJ).astype(np.float32)
-                better = (v < best) & (v <= 1.0)
-                best = np.where(better, v, best)
-                pick = np.where(better, k, pick)
-                if overlap == 'sum' and (v <= 1.0).any():
-                    inside[k] = v <= 1.0
-            tile_img = np.zeros((TI, TJ), np.complex64)
-            tile_ex = np.zeros((TI, TJ), np.complex64) if both else None
-            ft, fe, area = {}, {}, {}
-            for k in (sorted(inside) if overlap == 'sum' else np.unique(pick[pick >= 0])):
-                # the burst is formed only over the part of the tile it supplies (within the kept core), with the
-                # margin about it for the image-domain steps
-                mk = inside[k] if overlap == 'sum' else pick == k
-                core_k = mk[margin:margin + ti, margin:margin + tj]
-                if not core_k.any():
-                    continue
-                rr, cc = np.nonzero(core_k.any(1))[0], np.nonzero(core_k.any(0))[0]
-                a0, a1 = max(0, rr[0]), min(TI, rr[-1] + 1 + 2 * margin)
-                b0, b1 = max(0, cc[0]), min(TJ, cc[-1] + 1 + 2 * margin)
-                o_k = o_t + a0 * spx * e1 + b0 * spy * e2
-                sub = (slice(a0, a1), slice(b0, b1))
-                for meth in (('factorized', 'exact') if both else (method,)):
-                    t1 = time.perf_counter()
-                    o = ground_burst(cols[k], metas[k], o_k, a1 - a0, b1 - b0, spx, spy, e1, e2, method=meth, backend=backend,
-                                     window=window, aux_cal=aux_cal, aux_ins=aux_ins, target_db=target_db)
-                    img = np.asarray(o['image'])
-                    dt_ = time.perf_counter() - t1
-                    acc = tile_ex if (meth == 'exact' and both) else tile_img
-                    if overlap == 'sum':
-                        acc[sub] += np.where(mk[sub], img, 0)
-                    else:
-                        acc[sub] = np.where(mk[sub], img, acc[sub])
-                    if meth == 'exact' and both:
-                        fe[int(k)] = dt_
-                        timing['exact'] = timing.get('exact', 0.0) + dt_
-                    else:
-                        ft[int(k)] = dt_
-                        timing['formation'] += dt_
-                        area[int(k)] = (a1 - a0) * (b1 - b0)
-            core = tile_img[margin:margin + ti, margin:margin + tj]
-            err = None
-            if both:
-                cex = tile_ex[margin:margin + ti, margin:margin + tj]
-                den = float(np.sum(np.abs(cex) ** 2))
-                err = (float(np.sum(np.abs(core - cex) ** 2)), den)
-            if image is not None:
-                image[i0:i0 + ti, j0:j0 + tj] = core
+            npix += n_k
+            img = former.plane(origin + r0 * spx * e1 + c0 * spy * e2, r1 - r0, c1 - c0, spx, spy, e1, e2, mask=mask)
+            t0 = time.perf_counter()
+            if c['gain'] is not None:
+                img = img * _fine(xp, c['gain'], c['gi'], c['gj'], step, r0, r1, c0, c1)
+            img = xp.where(mask, img, 0).astype(xp.complex64)
+            sync()
+            timing['gain'] += time.perf_counter() - t0
+            t0 = time.perf_counter()
             if ql is not None:
-                # looks on the image's own grid of la by lr pixels, a look that straddles tiles summed from both
-                p = np.abs(core).astype(np.float64) ** 2
-                rs = np.r_[0, np.nonzero(np.diff(np.arange(i0, i0 + ti) // la))[0] + 1]
-                cs = np.r_[0, np.nonzero(np.diff(np.arange(j0, j0 + tj) // lr))[0] + 1]
-                r0, c0 = i0 // la, j0 // lr
-                ql[r0:r0 + len(rs), c0:c0 + len(cs)] += np.add.reduceat(np.add.reduceat(p, rs, axis=0), cs, axis=1)
-                qn[r0:r0 + len(rs), c0:c0 + len(cs)] += np.outer(np.diff(np.r_[rs, ti]), np.diff(np.r_[cs, tj]))
-                ci_ = np.arange(r0, r0 + len(rs)) * la + la // 2 - i0
-                cj_ = np.arange(c0, c0 + len(cs)) * lr + lr // 2 - j0
-                ii, jj = (ci_ >= 0) & (ci_ < ti), (cj_ >= 0) & (cj_ < tj)
-                qk[r0 + np.nonzero(ii)[0][:, None], c0 + np.nonzero(jj)[0][None, :]] = \
-                    pick[margin + ci_[ii][:, None], margin + cj_[jj][None, :]]
-            tiles.append(dict(i0=i0, j0=j0, ni=ti, nj=tj, bursts=[(listing[k]['name'], listing[k]['index']) for k in ft], seconds=ft,
-                              exact_seconds=fe, pixels=area, error=err, valid=float(np.mean(pick[margin:margin + ti, margin:margin + tj] >= 0))))
-            if progress:
-                progress(f'tile {i0},{j0} of {nx}x{ny}: bursts {[listing[k]["name"] + "/" + str(listing[k]["index"]) for k in ft]}, '
-                         f'{sum(ft.values()):.1f} s')
+                a, l0, l1 = _looks(xp, img.real ** 2 + img.imag ** 2, r0, c0, la, lr)
+                ql[l0:l0 + a.shape[0], l1:l1 + a.shape[1]] += a
+                ci_ = np.arange(l0, l0 + a.shape[0]) * la + la // 2 - r0
+                cj_ = np.arange(l1, l1 + a.shape[1]) * lr + lr // 2 - c0
+                ii, jj = np.nonzero((ci_ >= 0) & (ci_ < r1 - r0))[0], np.nonzero((cj_ >= 0) & (cj_ < c1 - c0))[0]
+                mk = mask[xp.asarray(ci_[ii])[:, None], xp.asarray(cj_[jj])[None, :]]
+                mk = mk.get() if xp is not np else mk
+                tgt = qk[l0 + ii[:, None], l1 + jj[None, :]]
+                qk[l0 + ii[:, None], l1 + jj[None, :]] = np.where(mk, k, tgt)
+            if image is not None:
+                ih = img.get() if xp is not np else img
+                if overlap == 'sum':
+                    image[r0:r1, c0:c1] += ih
+                else:
+                    mh = mask.get() if xp is not np else mask
+                    np.copyto(image[r0:r1, c0:c1], ih, where=mh)
+            timing['assemble'] += time.perf_counter() - t0
+        timing['profiles'] += former.seconds['profiles']
+        timing['kernel'] += former.seconds['kernel'] - former.seconds['profiles']
+        former.release()
+        sync()
+        timing['formation'] += time.perf_counter() - tb
+        regions.append(dict(burst=(listing[k]['name'], listing[k]['index']), i0=c['i0'], i1=c['i1'], j0=c['j0'], j1=c['j1'],
+                            pixels=npix, seconds=time.perf_counter() - tb))
+        if progress:
+            progress(f"{listing[k]['name']} burst {listing[k]['index']}: {npix} pixels of {nx}x{ny}, {regions[-1]['seconds']:.1f} s")
+    if ql is not None:
+        if overlap == 'sum' and image is not None:      # the looks of the coherent sum, not the sum of the bursts' looks
+            ql[:] = 0
+            for r0 in range(0, nx, la * 64):
+                blk = np.asarray(image[r0:r0 + la * 64])
+                a, l0, l1 = _looks(np, blk.real ** 2 + blk.imag ** 2, r0, 0, la, lr)
+                ql[l0:l0 + a.shape[0], l1:l1 + a.shape[1]] += a
+        cnt = np.outer(np.bincount(np.arange(nx) // la), np.bincount(np.arange(ny) // lr))
+        ql = (ql / cnt).astype(np.float32)
     bw = _ground_bandwidth(metas, origin + (nx / 2.0) * spx * e1 + (ny / 2.0) * spy * e2, e1, e2, height)
     order = np.argsort(np.concatenate([m['tx_time'] for m in metas]))
     meta = dict(frame)
@@ -584,16 +797,16 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
     meta['mode'] = 'TOPS'
     K = cols[0]['S'].shape[1]
     band = (float(cols[0]['fmin']), float(cols[0]['fmin'] + (K - 1) * cols[0]['df']))
-    win = window[1] if isinstance(window, (tuple, list)) else window
     notes = notes + [f'{b["name"]} burst {b["index"]}: ' + '; '.join(m['notes'][1:]) for b, m in zip(listing, metas)]
-    notes.append('elevation antenna pattern and range spreading loss corrected (AUX_CAL, AUX_INS)' if aux_cal is not None else
-                 'no elevation antenna pattern or range spreading loss correction (no AUX_CAL and AUX_INS given)')
-    if ql is not None:
-        ql = (ql / np.maximum(qn, 1)).astype(np.float32)
+    notes.append('beta nought: elevation antenna pattern, range, processing and receiver gains normalized (AUX_CAL, AUX_INS)'
+                 if aux_cal is not None else
+                 'not calibrated: each subswath keeps its elevation antenna pattern and its own gain (no AUX_CAL and AUX_INS given)')
+    if isinstance(image, np.memmap):
+        image.flush()
     return dict(image=image, quicklook=ql, quicklook_burst=qk, origin=origin, e1=e1, e2=e2, spx=spx, spy=spy, meta=meta, band=band,
-                bandwidth=bw, window=(win, None), mode='TOPS', timing=timing, tiles=tiles,
+                bandwidth=bw, window=(window, None), mode='TOPS', timing=timing, regions=regions,
                 bursts=[(b['name'], b['index']) for b in listing], burst_ids=[m['burst'].get('burst_id') for m in metas],
-                notes=notes, method=method, overlap=overlap, troposphere=tropo)
+                notes=notes, overlap=overlap, troposphere=tropo, radiometry='beta0' if aux_cal is not None else None)
 
 
 def _annotation_match(annotation, meta):
@@ -647,13 +860,14 @@ def write_ground(out, path, *, formats=('sicd',), geotiff_spacing=None, crs=None
         products.write_geotiff(path + '.tif', **g)
         files.append(path + '.tif')
     side = dict(product='FastSAR Sentinel-1 TOPS ground image', bursts=[list(b) for b in out['bursts']],
-                burst_ids=out.get('burst_ids'), method=out.get('method'), overlap=out.get('overlap'),
+                burst_ids=out.get('burst_ids'), overlap=out.get('overlap'),
                 origin_local=np.asarray(out['origin']).tolist(), e1=np.asarray(out['e1']).tolist(), e2=np.asarray(out['e2']).tolist(),
                 spacing=[out['spx'], out['spy']], shape=list(np.shape(out['image'])), frame=dict(
                     origin_ecef=np.asarray(out['meta']['origin']).tolist(), R=np.asarray(out['meta']['R']).tolist()),
                 band_hz=list(out['band']), bandwidth_cycles_per_m=list(out['bandwidth']), window=list(out.get('window') or []),
-                troposphere=out.get('troposphere'), tiles=[dict(i0=t['i0'], j0=t['j0'], ni=t['ni'], nj=t['nj'],
-                                                                bursts=[list(b) for b in t['bursts']]) for t in out['tiles']],
+                troposphere=out.get('troposphere'), radiometry=out.get('radiometry'),
+                regions=[dict(burst=list(r['burst']), i0=r['i0'], i1=r['i1'], j0=r['j0'], j1=r['j1'], pixels=r['pixels'])
+                         for r in out['regions']],
                 notes=out['notes'])
     with open(path + '.json', 'w') as fh:
         json.dump(side, fh, indent=1)
@@ -694,45 +908,156 @@ def slc_doppler(meta, grid, height=0.0, step=(16, 64)):
     return dict(lines=li, samples=si, doppler=fd, t_ref=t_ref, kt=kt, fdc=fdc)
 
 
-def write_slc(result, path, *, meta=None, height=0.0):
-    """Write one burst of form_sentinel1(grid='slc') (an element of its list): the complex image as a GeoTIFF
-    (path + '.tif', complex64, lines down the rows, samples across, with ground control points at the grid's
-    zero-Doppler points every 64 lines and 256 samples at `height`) and a JSON sidecar (path + '.json': the grid's
-    first zero-Doppler time (GPS s), line interval, first two-way slant range time, sampling rate, the burst and its
-    ID, the processing, and with meta (the burst's reader meta) the deramp of slc_doppler). Needs rasterio.
-    -> list of the files written."""
+def _polyfit2(x, y, v, n0, n1):
+    """Least-squares coefficients c [n0 + 1, n1 + 1] of v [a, b] ~ sum c_ij x_i^i y_j^j on the grid x [a], y [b],
+    and the largest misfit."""
+    A = np.stack([(x[:, None] ** i * y[None, :] ** j).ravel() for i in range(n0 + 1) for j in range(n1 + 1)], 1)
+    sc = np.abs(A).max(0)
+    c = np.linalg.lstsq(A / sc, v.ravel(), rcond=None)[0] / sc
+    return c.reshape(n0 + 1, n1 + 1), float(np.abs(A @ c - v.ravel()).max())
+
+
+def slc_sicd(result):
+    """SICD metadata (fastsar._sicdxml.SICD) of one burst of form_sentinel1(grid='slc'), and its image as the SICD
+    array [rows, cols] = [samples, lines]: Grid.Type RGZERO with the RMA block's INCA parameters. Rows run along
+    slant range, columns along zero-Doppler time (the view from above for a right-looking radar). The center of
+    aperture time of a pixel is when the steered beam center crosses it (TimeCOAPoly), its Doppler centroid then the
+    column's spectral center (DopCentroidPoly, DeltaKCOAPoly: the TOPS ramp, far beyond the line rate), and the
+    Doppler rate scale factor comes from the orbit's range history about each pixel, so SICD's own projection
+    returns the grid's points. The aperture reference is the orbit the grid was laid on (meta['orbit']).
+    -> (metadata, array, the polynomials' largest misfits: dict(time_coa_s, doppler_hz, drsf))."""
+    from datetime import datetime, timezone
+    from . import _sicdxml, __version__
+    from .raw import hermite_orbit
+    from .io import local_to_ecf
+    meta, g = result['meta'], result['grid']
+    b = meta['burst']
+    img = np.asarray(result['image'])
+    L, N = img.shape
+    orb = hermite_orbit(*meta['orbit'])
+    times, ranges = np.asarray(g['times'], np.float64), np.asarray(g['ranges'], np.float64)
+    txt = np.asarray(meta['tx_time'], np.float64)
+    tref = float(min(times[0], txt[0])) - 1.0                   # SICD's collection start, GPS s
+    l0, s0 = L // 2, N // 2
+    li = np.unique(np.linspace(0, L - 1, 33).round().astype(int))
+    si = np.unique(np.linspace(0, N - 1, 41).round().astype(int))
+    pts = np.asarray(result['points'], np.float64) if result.get('points') is not None else \
+        zero_doppler_grid(meta, times, ranges)
+    P = pts[np.ix_(li, si)]
+    X = local_to_ecf(P, meta)
+    scp = local_to_ecf(pts[l0, s0], meta)
+    a_ca, v_ca = orb(times)
+    dt = float(g['dt'])
+    ss_r = C / (2.0 * float(g['fs']))
+    ss_c = float(np.linalg.norm(local_to_ecf(pts[min(l0 + 1, L - 1), s0], meta) - local_to_ecf(pts[max(l0 - 1, 0), s0], meta))
+                 / (min(l0 + 1, L - 1) - max(l0 - 1, 0)))
+    x, y = (si - s0) * ss_r, (li - l0) * ss_c
+    # center of aperture: the pulse at which the beam center crosses each point, at the echo's two-way mid time
+    band, aw, rw = s1.ESA_PROCESSING[b['name']]
+    beam = s1.tops_beam(meta, antenna_length=None, moving_receiver=False, doppler_shift=False)
+    pc, _ = _crossing(meta, beam, P.reshape(-1, 3), step=1)
+    k = np.clip(np.nan_to_num(pc, nan=0.5 * (len(txt) - 1)), 0, len(txt) - 1)
+    t_coa = (np.interp(k, np.arange(len(txt)), txt) + ranges[si][None, :].repeat(len(li), 0).ravel() / C).reshape(len(li), len(si))
+    a_coa, v_coa = orb(t_coa.ravel())
+    w = X.reshape(-1, 3) - a_coa
+    fd = ((2.0 * s1.F_CARRIER / C) * np.sum(v_coa * w, 1) / np.linalg.norm(w, axis=1)).reshape(len(li), len(si))
+    # Doppler rate scale factor: R(t)^2 = R_ca^2 + drsf |v_ca|^2 (t - t_ca)^2 through the center of aperture where
+    # that is far enough from closest approach, and through a second on either side elsewhere
+    r_ca = np.linalg.norm(X - a_ca[li][:, None, :], axis=-1)
+    v2 = np.sum(v_ca[li] ** 2, -1)[:, None]
+    tca = times[li][:, None]
+    side = [np.linalg.norm(X - orb(times[li] + d)[0][:, None, :], axis=-1) ** 2 for d in (-1.0, 1.0)]
+    drsf = (0.5 * (side[0] + side[1]) - r_ca ** 2) / v2
+    far = np.abs(t_coa - tca) > 0.3
+    r_coa2 = np.sum(w * w, 1).reshape(len(li), len(si))
+    drsf = np.where(far, (r_coa2 - r_ca ** 2) / (v2 * np.where(far, t_coa - tca, 1.0) ** 2), drsf)
+    # polynomials in the row coordinate (x, m of slant range) and the column coordinate (y, m along the track)
+    tcoa_p, e_t = _polyfit2(x, y, (t_coa - tref).T, 2, 3)
+    dop_p, e_f = _polyfit2(x, y, fd.T, 2, 3)
+    drsf_p, e_d = _polyfit2(x, y, drsf.T, 2, 2)
+    tsec = lambda t: t - tref
+    to = np.linspace(min(times[0], txt[0]) - 0.5, max(times[-1], txt[-1]) + 0.5, 64)
+    ao = orb(to)[0]
+    tc = 0.5 * (tsec(to[0]) + tsec(to[-1]))
+    shift = np.polynomial.Polynomial([-tc, 1.0])
+    arp = [np.polynomial.Polynomial(np.polynomial.Polynomial.fit(tsec(to) - tc, ao[:, i], 5).convert().coef)(shift).coef for i in range(3)]
+    u_row = (scp - a_ca[l0]) / np.linalg.norm(scp - a_ca[l0])
+    u_col = v_ca[l0] - (v_ca[l0] @ u_row) * u_row
+    u_col /= np.linalg.norm(u_col)
+    Br = abs(float(b['chirp_rate'])) * float(b['chirp_length'])
+    bw_r, bw_c = 2.0 * Br / C, band * dt / ss_c
+    wid = lambda a_: (0.8859 if a_ >= 1 else 0.8859 + (1.30 - 0.8859) * (1 - a_) / 0.46)     # 3 dB width times bandwidth, about
+    half = 0.5 / ss_c
+    leap = 16.0 if tref < 1119744016 else 17.0 if tref < 1167264017 else 18.0
+    utc = np.datetime64('1980-01-06T00:00:00', 'ns') + np.timedelta64(int(round((tref - leap) * 1e9)), 'ns')
+    pol = meta.get('polarization')
+    sm = _sicdxml.build_rgzero(dict(
+        collector=meta.get('collector') or 'UNKNOWN', core_name=f"{meta.get('core_name') or 'UNKNOWN'}_{b['name']}_{b['index']}",
+        mode='DYNAMIC STRIPMAP', application=f'FastSAR {__version__}',
+        created=datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ'), rows=N, cols=L, scp_pixel=(s0, l0), scp=scp,
+        start=str(np.datetime64(utc, 'us')) + 'Z', duration=float(tsec(to[-1])), arp=arp,
+        f0=float(s1.F_CARRIER - Br / 2), f1=float(s1.F_CARRIER + Br / 2), pol=f'{pol[0]}:{pol[1]}' if pol else 'UNKNOWN',
+        t0=float(tsec(txt[0])), t1=float(tsec(txt[-1])), t_coa=tcoa_p,
+        row=dict(u=u_row, ss=ss_r, wid=wid(rw) / bw_r, bw=bw_r, kctr=2.0 * s1.F_CARRIER / C, k1=-bw_r / 2, k2=bw_r / 2, dk=0.0,
+                 window=None if rw >= 1 else ('hamming', rw)),
+        col=dict(u=u_col, ss=ss_c, wid=wid(aw) / bw_c, bw=bw_c, kctr=0.0, k1=-half, k2=half, dk=dop_p * dt / ss_c,
+                 window=None if aw >= 1 else ('hamming', aw)),
+        r_ca=float(np.linalg.norm(scp - a_ca[l0])), t_ca=[float(tsec(times[l0])), dt / ss_c], drsf=drsf_p, doppler=dop_p,
+        freq_zero=float(s1.F_CARRIER), beam='SV' if result.get('radiometry') else 'NO',
+        beta=(1.0 / s1.DN_SCALE[b['name'][:2]] ** 2) if result.get('radiometry') == 'dn' else None))
+    return sm, img.T, dict(time_coa_s=e_t, doppler_hz=e_f, drsf=e_d)
+
+
+def write_slc(result, path, *, formats=('sicd',), meta=None, height=0.0):
+    """Write one burst of form_sentinel1(grid='slc') (an element of its list). 'sicd': path + '.nitf', a SICD on the
+    burst's grid of slant range by zero-Doppler time (slc_sicd; RGZERO with the INCA parameters and the TOPS Doppler
+    centroid as DeltaKCOAPoly). 'geotiff': path + '.tif', the complex image (complex64, lines down the rows, samples
+    across) with ground control points at the grid's points every 64 lines and 256 samples; needs rasterio. Always a
+    JSON sidecar (path + '.json': the grid's first zero-Doppler time (GPS s), line interval, first two-way slant
+    range time, sampling rate, the burst and its ID, the processing, the radiometry, and the deramp of slc_doppler).
+    meta: the burst's reader meta when the result does not carry it. -> list of the files written."""
     import json
-    from . import _deps
     from .io import ecf_to_geodetic, local_to_ecf
-    _deps.require('rasterio')
-    import rasterio
-    from rasterio.control import GroundControlPoint
     img = np.asarray(result['image'], np.complex64)
     g = result['grid']
-    gcps = []
-    if meta is not None:
+    meta = result.get('meta') if meta is None else meta
+    files = []
+    if 'sicd' in formats:
+        from . import _nitf, _sicdxml
+        sm, a, _ = slc_sicd(dict(result, meta=meta))
+        _nitf.write_sicd(path + '.nitf', a, sm.to_xml_bytes(), corners=sm.GeoData.ImageCorners.get_array(),
+                         spec=_sicdxml.specification(sm))
+        files.append(path + '.nitf')
+    if 'geotiff' in formats:
+        from . import _deps
+        _deps.require('rasterio')
+        import rasterio
+        import warnings
+        from rasterio.control import GroundControlPoint
         L, N = img.shape
         li = np.unique(np.r_[np.arange(0, L, 64), L - 1])
         si = np.unique(np.r_[np.arange(0, N, 256), N - 1])
-        pts = local_to_ecf(zero_doppler_grid(meta, g['times'][li], g['ranges'][si], height=height), meta)
-        lat, lon, h = ecf_to_geodetic(pts.reshape(-1, 3))
+        pl = (np.asarray(result['points'])[np.ix_(li, si)] if result.get('points') is not None else
+              zero_doppler_grid(meta, g['times'][li], g['ranges'][si], height=height))
+        lat, lon, h = ecf_to_geodetic(local_to_ecf(pl, meta).reshape(-1, 3))
         I, J = np.meshgrid(li, si, indexing='ij')
         gcps = [GroundControlPoint(row=float(i) + 0.5, col=float(j) + 0.5, x=float(x), y=float(y), z=float(z))
                 for i, j, x, y, z in zip(I.ravel(), J.ravel(), np.ravel(lon), np.ravel(lat), np.ravel(h))]
-    import warnings
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore', rasterio.errors.NotGeoreferencedWarning)     # located by its control points
-        with rasterio.open(path + '.tif', 'w', driver='GTiff', height=img.shape[0], width=img.shape[1], count=1, dtype='complex64',
-                           compress='deflate') as dst:
-            dst.write(img[None])
-            if gcps:
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', rasterio.errors.NotGeoreferencedWarning)     # located by its control points
+            with rasterio.open(path + '.tif', 'w', driver='GTiff', height=img.shape[0], width=img.shape[1], count=1,
+                               dtype='complex64', compress='deflate') as dst:
+                dst.write(img[None])
                 dst.gcps = (gcps, 'EPSG:4979')
+        files.append(path + '.tif')
     b = result['burst']
     side = dict(product='FastSAR Sentinel-1 TOPS SLC burst', subswath=b['name'], burst_index=b['index'], burst_id=g.get('burst_id'),
                 first_line_time_gps=float(g['times'][0]), line_interval=float(g['dt']), lines=int(img.shape[0]),
                 first_sample_two_way_time=float(g['taus'][0]), sampling_rate=float(g['fs']), samples=int(img.shape[1]),
                 phase_convention='ESA: pixel times exp(-j 4 pi R0 / lambda), R0 the slant range of its sample',
                 processing=dict(zip(('azimuth_band_hz', 'azimuth_window', 'range_window'), s1.ESA_PROCESSING[b['name']])),
+                radiometry=('ESA digital numbers: |DN|^2 = beta nought times %g^2' % s1.DN_SCALE[b['name'][:2]]
+                            if result.get('radiometry') == 'dn' else 'not calibrated'),
                 notes=result.get('notes'))
     if meta is not None:
         d = slc_doppler(meta, g, height=height)
@@ -742,4 +1067,4 @@ def write_slc(result, path, *, meta=None, height=0.0):
                               formula='phase(t, sample) = -pi kt (t - t_ref)^2 - 2 pi fdc (t - t_ref), kt and fdc linear between samples')
     with open(path + '.json', 'w') as fh:
         json.dump(side, fh, indent=1)
-    return [path + '.tif', path + '.json']
+    return files + [path + '.json']

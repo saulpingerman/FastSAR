@@ -619,7 +619,7 @@ def choose_buckets(counts, compile_cost, step=256):
 def form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), patch=(128, 128), crop=0,
                 beam=None, umax=1.0, awin=None, pulses=None, margin=None, guard=None, backend='cpu', T='auto',
                 levels='auto', target_db=-40.0, sub='auto', wtol_db=None, exact=False, info=None, precision='float32',
-                amask=False, weight=None, track=None, range_shift=None):
+                amask=False):
     """Complex image [nx, ny] (complex64) on the grid origin + i spx e1 + j spy e2 from the FX phase history fx
     (see echoes_to_fx and the module docstring) and the antenna positions ant [P, 3] of any track, formed patch by
     patch with ImageFormer on backend ('cpu', 'jax', 'cuda', 'tpu').
@@ -647,13 +647,7 @@ def form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
     or 32). levels: 'auto' takes up to 3, as many as the patch allows without padding. exact=True forms each patch by
     exact backprojection (fastsar.backproject, cpu) instead, to separate FFBP's error from the patching.
     info: a list to which a dict per patch is appended (center, pulse range, K, T, sub, levels, predicted error,
-    number of weight terms).
-    weight(idx, points) -> W [len(idx), m]: the aperture weight itself, in place of awin's W_a(u_p(x)/umax) (a weight
-    that is not a function of u alone, such as a steered beam's window divided by the antenna pattern: a step at the
-    band's edge is placed as under amask). track(center) -> antenna positions [P, 3] for the patch around center, in
-    place of ant (a receiver that moves with each patch's echo delay). range_shift(center) -> d (m): the patch's
-    echoes are taken d nearer than their geometric range, their carrier phase unchanged (a chirp's range-Doppler
-    coupling, constant over a patch)."""
+    number of weight terms)."""
     from scipy.interpolate import RectBivariateSpline
     from .api import ImageFormer, Collect, _backend, _check_history, _check_positions, _check_grid
     from .ffbp2 import make_plan, pulse_plan
@@ -681,9 +675,6 @@ def form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
     # the azimuth window in the final stage of a single FFBP; FASTSAR_WEIGHT_TERMS=1 and exact=True use the separable
     # terms, one FFBP (or exact backprojection) each
     in_kernel = not exact and os.environ.get('FASTSAR_WEIGHT_TERMS', '0') != '1'
-    if weight is not None:
-        awin, amask = 'given', True
-        wu = None
     stepped = amask and in_kernel and beam is not None and awin is not None      # a step in the final stage's weight
     out = np.zeros((nx, ny), np.complex64)
     npatch = -(-nx // mx) * -(-ny // my)
@@ -775,19 +766,12 @@ def form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
         lo, hi = span
         wt = None
         if beam is not None and awin is not None and not in_kernel:
-            wt = weight_terms(weight(slice(lo, hi), pts) if weight is not None else wu(beam(slice(lo, hi), pts)), wtol_db)
+            wt = weight_terms(wu(beam(slice(lo, hi), pts)), wtol_db)
         tm('beam span')
         for attempt in range(40):
             try:
-                S, a, f0, df = patch_history(fx, ant if track is None else track(c), c, pts, lo, hi, margin, guard, prof,
+                S, a, f0, df = patch_history(fx, ant, c, pts, lo, hi, margin, guard, prof,
                                              gate_len=padded_gate if backend in ('jax', 'tpu') and not exact else None)
-                if range_shift is not None:
-                    # the envelope taken d nearer, the carrier phase kept: a phase ramp over the band about its center
-                    dsh = float(range_shift(c))
-                    if dsh:
-                        kc = 0.5 * (S.shape[1] - 1)
-                        ramp = np.exp(-4j * np.pi * df * (np.arange(S.shape[1]) - kc) * dsh / C).astype(S.dtype)
-                        S = S * _xp(S).asarray(ramp)[None]
                 break
             except Exception as e:
                 # a CUDA gather on a prefetch thread while the former holds its peak, or CuPy's pool is fragmented
@@ -851,8 +835,6 @@ def form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
                     # the window at points q (relative to the patch center) for pulses pul of af (the nearest
                     # recorded pulse for one inserted at a gap)
                     k = np.clip(np.searchsorted(idx, pul), 0, len(idx) - 1)
-                    if weight is not None:
-                        return weight(lo + k, np.asarray(q) + c)
                     return wu(beam(lo + k, np.asarray(q) + c))
             former = ImageFormer(af, f0, df, S.shape[1], px * s1, py * s2, spx / s1, spy / s2, e1, e2, backend=backend, precision=precision,
                                  window=False, T=Tp, levels=nlev, aperture_weight=aw, padded=own)

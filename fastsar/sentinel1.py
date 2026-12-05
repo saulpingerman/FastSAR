@@ -420,6 +420,17 @@ CAL_TYPES = {8: 'tx', 9: 'rx', 10: 'epdn', 11: 'ta', 12: 'apdn'}
 # ionosphere map's delay removed, was -0.49 m with a pass-to-pass spread of 0.1 m, the same for both missions
 # within it. One value for every mission until passes of each say otherwise.
 RANGE_CALIBRATION = {'default': 3.27e-9}
+# The constant of tops.radiometry that takes FastSAR's normalized images to beta nought as ESA's SLCs and their
+# calibration annotations give it (|DN|^2 / betaNought^2), per mission: it carries what ESA's processor takes from the
+# internal calibration's power-gain product and from the absolute level of the mission's AUX_CAL elevation patterns.
+# Found on development bursts against ESA's SLCs of the same datatakes, in dB of power: S1A 185.50 and 185.69 (IW1,
+# IW2 VV, 2026-06, AUX_CAL V20190228 G20240327); S1D 203.98, 203.99, 204.09, 204.09, 204.19 (IW1 to IW3 VV of two
+# datatakes, 2026-11, AUX_CAL V20260715 G20260805); S1C 203.11 (EW1 HH, 2026-11, AUX_CAL V20250427 G20260604).
+# The subswaths of a mission agree to 0.2 dB. Other missions and unknown ones: 1 (relative radiometry only).
+BETA_CALIBRATION = {'S1A': 10.0 ** (185.60 / 20.0), 'S1C': 10.0 ** (203.11 / 20.0), 'S1D': 10.0 ** (204.07 / 20.0), 'default': 1.0}
+# ESA's SLC digital numbers: |DN|^2 = beta nought times this squared (the calibration annotation's dn vector; its
+# betaNought vector is this times the square root of the mission's absoluteCalibrationConstant)
+DN_SCALE = {'IW': 237.0, 'EW': 543.0}
 
 REPLICA_AB = {8: 1, 9: 1, 11: 1, 10: -1, 12: -1}
 REPLICA_CD = {8: 1, 9: 1, 10: -1}
@@ -433,13 +444,22 @@ def internal_delay(data, hdr, echo_packet, max_packets=64, mission=None):
     and 1D (mission 'S1C' or 'S1D'), which have no ta and apdn pulses and use signal type 11 for the tx isolation
     pulse, tx and rx less epdn; the packet data start at the nominal transmit time, so the peak time is the delay). Only calibration packets with the pulse
     length of the given echo packet, or all of them when none has it (in IW the calibration pulses are those of the
-    first subswath for every subswath), the tx type alone when the others are missing. -> (delay, packets used) or
+    first subswath for every subswath), and only those at the highest sampling rate among the calibration packets
+    (undecimated in every product seen); the tx type alone when the others are missing. -> (delay, packets used) or
     (None, 0)."""
     k = int(echo_packet)
     # the calibration pulses of the echoes' pulse length (their start frequency and ramp are those of the mode's first
     # sub-swath, so each packet's own values build its replica)
     combo = REPLICA_CD if str(mission).upper() in ('S1C', 'S1D') else REPLICA_AB
     cal = (hdr['error_flag'] == 0) & (hdr['baq_mode'] == 0) & (hdr['quads'] > 0) & np.isin(hdr['signal_type'], list(combo))
+    if cal.any():
+        # the calibration pulses at the highest sampling rate only: early Sentinel-1C products also carry pulses
+        # through each subswath's decimation filter (swath numbers 70 to 74 and 20 to 24), whose peaks sit up to
+        # 9 ns elsewhere; mixed in, they moved an EW1 estimate by 14 ns (2 m)
+        fs_all = np.array([sampling_frequency(c) for c in hdr['range_decimation'][cal]])
+        full = np.zeros(len(cal), bool)
+        full[np.nonzero(cal)[0][fs_all >= fs_all.max() * (1 - 1e-9)]] = True
+        cal = full
     same = cal & (np.abs(hdr['tx_pulse_length'] - hdr['tx_pulse_length'][k]) < 1e-9)
     if not same.any():
         same = cal
@@ -522,98 +542,6 @@ def tops_beam(meta, bandwidth=None, window=0.75, antenna_length=12.3, moving_rec
         # f_D = 2 |v| sin / lambda, so the envelope moves by -sin |v| f_c / K_r: m per unit of the look angle's sine
         out['range_shift'] = b['speed'] * F_CARRIER / float(meta['burst']['chirp_rate'])
     return out
-
-
-def mosaic_beam(beam, tx, rcv=None):
-    """The steered beam of tops_beam as NumPy functions for patches.form_mosaic: (u, w) with u(idx, points [m, 3]) ->
-    [len(idx), m] the pixels' place in the band of each pulse idx (|u| <= 1/2 inside: form_mosaic's beam with
-    umax=0.5) and w(idx, points) the weight backproject's beam applies (the window over the band, divided by the
-    antenna pattern, zero outside), tx and rcv [P, 3] the transmit and receive positions in the points' frame."""
-    d, s = np.asarray(beam['d'], np.float64), np.asarray(beam['s'], np.float64)
-    w0, w1 = beam['width'] if np.ndim(beam['width']) else (beam['width'], 0.0)
-    a, ant = float(beam.get('window', 1.0)), float(beam.get('antenna', 0.0) or 0.0)
-    edge = float(beam.get('edge', 0.0) or 0.0)
-    tx = np.asarray(tx, np.float64)
-    rcv = None if rcv is None else np.asarray(rcv, np.float64)
-
-    def geometry(idx, pts):
-        pts = np.asarray(pts, np.float64)
-        u1 = pts[None, :, :] - tx[idx][:, None, :]
-        r1 = np.linalg.norm(u1, axis=-1)
-        sn = (u1 * d[idx][:, None, :]).sum(-1) / r1
-        R = r1
-        if rcv is not None:
-            u2 = pts[None, :, :] - rcv[idx][:, None, :]
-            r2 = np.linalg.norm(u2, axis=-1)
-            sn = 0.5 * (sn + (u2 * d[idx][:, None, :]).sum(-1) / r2)
-            R = 0.5 * (r1 + r2)
-        return sn - s[idx][:, None], R
-
-    def u(idx, pts):
-        ds, R = geometry(idx, pts)
-        return ds / (w0 + w1 * R)
-
-    def w(idx, pts):
-        ds, R = geometry(idx, pts)
-        x = ds / (w0 + w1 * R)
-        if edge > 0:
-            au = np.abs(x) - (0.5 - edge)
-            out = np.where(np.abs(x) <= 0.5, np.where(au <= 0, 1.0, 0.5 * (1 + np.cos(np.pi * np.clip(au, 0, None) / edge))), 0.0)
-        else:
-            out = np.where(np.abs(x) <= 0.5, a + (1 - a) * np.cos(2 * np.pi * x), 0.0)
-        if ant > 0:
-            out = out / np.sinc(ant * ds) ** 2
-        return out
-    return u, w
-
-
-def mosaic_track(meta, moving_receiver=True):
-    """patches.form_mosaic's track for a burst read with meta=True: center [3] (local frame) -> equivalent monostatic
-    phase centers [P, 3]: the point midway between each pulse's transmitter and its receiver (at the time the
-    center's echo arrives with moving_receiver; the reader takes the receiver at the mid-swath delay, 1.5 m of track
-    from where it is at either end of an IW subswath), moved along the line of sight so that its distance to the
-    center is the mean of the two legs' (the bistatic range exceeds the midpoint's by b^2 / (8 R), 0.3 mm or 0.07 rad
-    at C band for the 44 m between transmitter and receiver of an IW pulse)."""
-    tx, rcv = np.asarray(meta['tx'], np.float64), np.asarray(meta['rcv'], np.float64)
-    vel, rdel = np.asarray(meta['receive']['vel'], np.float64), np.asarray(meta['receive']['delay'], np.float64)
-
-    def track(c):
-        c = np.asarray(c, np.float64)
-        r1 = np.linalg.norm(c - tx, axis=1)
-        rx = rcv
-        if moving_receiver:
-            dtau = (r1 + np.linalg.norm(c - rcv, axis=1)) / 299792458.0 - rdel
-            rx = rcv + vel * dtau[:, None]
-        mid = 0.5 * (tx + rx)
-        w = c - mid
-        rm = np.linalg.norm(w, axis=1)
-        delta = 0.5 * (r1 + np.linalg.norm(c - rx, axis=1)) - rm
-        return mid - (delta / rm)[:, None] * w
-    return track
-
-
-def mosaic_range_shift(meta, beam):
-    """patches.form_mosaic's range_shift for tops_beam's beam: center [3] -> the shift of the echoes' envelope (m) at
-    the center's band center (range_shift times the sine of the look angle where the steered beam crosses it), or 0
-    where the burst's beam does not cross it."""
-    if beam.get('range_shift') is None:
-        return None
-    u, _ = mosaic_beam(beam, meta['tx'], meta['rcv'])
-    tx, d = np.asarray(meta['tx'], np.float64), np.asarray(beam['d'], np.float64)
-    k = np.broadcast_to(np.asarray(beam['range_shift'], np.float64), (len(tx),))
-
-    def shift(c):
-        c = np.asarray(c, np.float64)
-        g = u(slice(None), c[None])[:, 0]
-        i = np.nonzero(np.diff(np.sign(g)))[0]
-        if len(i) == 0:
-            return 0.0
-        i = int(i[0])
-        f = g[i] / (g[i] - g[i + 1])
-        w = c - tx[i:i + 2]
-        sn = (w * d[i:i + 2]).sum(1) / np.linalg.norm(w, axis=1)
-        return float((k[i] * sn[0]) * (1 - f) + (k[i + 1] * sn[1]) * f)
-    return shift
 
 
 def _aux_xml(path, kind):

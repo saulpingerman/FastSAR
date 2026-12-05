@@ -469,6 +469,58 @@ def build(f):
     return derive(SICD(root))
 
 
+def build_rgzero(f):
+    """SICD 1.3.0 metadata of an image on a grid of slant range by zero-Doppler time (Grid.Type RGZERO, the RMA
+    block's INCA parameters), with its derived fields. f: dict(collector, core_name, mode, application, created,
+    rows, cols, scp_pixel, scp [3] (ECF), start, duration, arp [3, n], f0, f1, pol, t0, t1 as for build, and
+    t_coa [m, n] (the center of aperture time's polynomial in the row and column coordinates, m), row and col (each
+    dict(u, ss, wid, bw, kctr, k1, k2, dk (a number or a polynomial [m, n], cycles/m), window)), r_ca (the SCP's
+    range at closest approach, m), t_ca [n] (the time of closest approach against the column coordinate), drsf
+    [m, n] (the Doppler rate scale factor), doppler [m, n] (the Doppler centroid at the center of aperture, Hz),
+    freq_zero (Hz), beam ('NO' or 'SV': ImageBeamComp), beta (BetaZeroSFPoly's constant, or None))."""
+    def axis(tag, a):
+        w = a['window']
+        wt = ([el('WindowName', 'UNIFORM')] if w is None else
+              [el('WindowName', 'HAMMING'), el('Parameter', f"{float(w[1] if isinstance(w, tuple) else w):g}", name='COEFFICIENT')])
+        return el(tag, [el('UVectECF', np.asarray(a['u'], np.float64)), el('SS', float(a['ss'])),
+                        el('ImpRespWid', float(a['wid'])), el('Sgn', -1), el('ImpRespBW', float(a['bw'])),
+                        el('KCtr', float(a['kctr'])), el('DeltaK1', float(a['k1'])), el('DeltaK2', float(a['k2'])),
+                        poly('DeltaKCOAPoly', np.atleast_2d(np.asarray(a['dk'], np.float64))), el('WgtType', wt)])
+    pol = f['pol']
+    arp = np.asarray(f['arp'], np.float64)
+    blocks = [
+        el('CollectionInfo', [el('CollectorName', f['collector']), el('CoreName', f['core_name']),
+                              el('CollectType', 'MONOSTATIC'), el('RadarMode', [el('ModeType', f['mode'])]),
+                              el('Classification', 'UNCLASSIFIED')]),
+        el('ImageCreation', [el('Application', f['application']), el('DateTime', f['created'])]),
+        el('ImageData', [el('PixelType', 'RE32F_IM32F'), el('NumRows', int(f['rows'])), el('NumCols', int(f['cols'])),
+                         el('FirstRow', 0), el('FirstCol', 0),
+                         el('FullImage', [el('NumRows', int(f['rows'])), el('NumCols', int(f['cols']))]),
+                         el('SCPPixel', [el('Row', int(f['scp_pixel'][0])), el('Col', int(f['scp_pixel'][1]))])]),
+        el('GeoData', [el('EarthModel', 'WGS_84'), el('SCP', [el('ECF', np.asarray(f['scp'], np.float64))])]),
+        el('Grid', [el('ImagePlane', 'SLANT'), el('Type', 'RGZERO'), poly('TimeCOAPoly', np.atleast_2d(f['t_coa'])),
+                    axis('Row', f['row']), axis('Col', f['col'])]),
+        el('Timeline', [el('CollectStart', f['start']), el('CollectDuration', float(f['duration']))]),
+        el('Position', [el('ARPPoly', [poly(k, arp[i]) for i, k in enumerate('XYZ')])]),
+        el('RadarCollection', [el('TxFrequency', [el('Min', float(f['f0'])), el('Max', float(f['f1']))]),
+                               el('TxPolarization', pol[0] if pol != 'UNKNOWN' else 'OTHER'),
+                               el('RcvChannels', [el('ChanParameters', [el('TxRcvPolarization', pol)], index=1)],
+                                  size=1)]),
+        el('ImageFormation', [el('RcvChanProc', [el('NumChanProc', 1), el('ChanIndex', 1)]),
+                              el('TxRcvPolarizationProc', pol), el('TStartProc', float(f['t0'])),
+                              el('TEndProc', float(f['t1'])),
+                              el('TxFrequencyProc', [el('MinProc', float(f['f0'])), el('MaxProc', float(f['f1']))]),
+                              el('ImageFormAlgo', 'RMA'), el('STBeamComp', 'SV'), el('ImageBeamComp', f.get('beam', 'NO')),
+                              el('AzAutofocus', 'NO'), el('RgAutofocus', 'NO')])]
+    if f.get('beta') is not None:
+        blocks.append(el('Radiometric', [poly('BetaZeroSFPoly', [[float(f['beta'])]])]))
+    blocks.append(el('RMA', [el('RMAlgoType', 'RG_DOP'), el('ImageType', 'INCA'),
+                             el('INCA', [poly('TimeCAPoly', np.asarray(f['t_ca'], np.float64)), el('R_CA_SCP', float(f['r_ca'])),
+                                         el('FreqZero', float(f['freq_zero'])), poly('DRateSFPoly', np.atleast_2d(f['drsf'])),
+                                         poly('DopCentroidPoly', np.atleast_2d(f['doppler'])), el('DopCentroidCOA', 'true')])]))
+    return derive(SICD(el('SICD', blocks)))
+
+
 # ---------------------------------------------------------------------------------------------- projection
 class _Model:
     """What the projection needs of a SICD, read once: the grid, the polynomials, and the grid type's map from

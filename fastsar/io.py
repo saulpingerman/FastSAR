@@ -1483,18 +1483,29 @@ def read_sentinel1(path, polarization=None, meta=False, height=None, band_margin
     rcv_pos, rcv_vel = ephem(tx_time + rcv_delay)
     tau_ref = (np.linalg.norm(tx_pos - srp, axis=1) + np.linalg.norm(rcv_pos - srp, axis=1)) / C
     tau0 = tau0 - _tropo(troposphere, tx_pos, rcv_pos, srp, notes)
-    S = None
-    bad = 0
-    for p0 in range(0, P, block):
+    # the blocks of pulses side by side on the threads the process may use (decoding, the transforms and the phase
+    # ramp release the interpreter), each block's transforms on its share of them
+    from concurrent.futures import ThreadPoolExecutor
+    from .exact import _threads
+    starts = list(range(0, P, block))
+    pool_n = max(1, min(len(starts), _threads(), 8))
+    fft_n = max(1, _threads() // pool_n)
+
+    def one(p0):
         p1 = min(P, p0 + block)
         z, b = s1.decode_user_data(data, hdr, echo[p0:p1])
-        bad += b
         if z.shape[1] < n:
             z = np.pad(z, ((0, 0), (0, n - z.shape[1])))
-        blk, fmin, df = raw.fx_history(raw.range_compress(z, chirp), fs, s1.F_CARRIER, tau0[p0:p1], tau_ref[p0:p1], bw, band_margin)
-        if S is None:
-            S = np.empty((P, blk.shape[1]), np.complex64)
-        S[p0:p1] = blk
+        return (p0, p1, b) + raw.fx_history(raw.range_compress(z, chirp, workers=fft_n), fs, s1.F_CARRIER, tau0[p0:p1],
+                                            tau_ref[p0:p1], bw, band_margin, workers=fft_n)
+    S = None
+    bad = 0
+    with ThreadPoolExecutor(pool_n) as pool:
+        for p0, p1, b, blk, fmin, df in pool.map(one, starts):
+            bad += b
+            if S is None:
+                S = np.empty((P, blk.shape[1]), np.complex64)
+            S[p0:p1] = blk
     if bad:
         notes.append(f'{bad} packets whose user data ended before their last code (samples partial)')
     near_far = [raw.zero_doppler_points(tx_pos[[0, -1]], tx_vel[[0, -1]], r, 'right', height=height) for r in (r0[[0, -1]], r0[[0, -1]] + n_far * dr)]
@@ -1513,7 +1524,8 @@ def read_sentinel1(path, polarization=None, meta=False, height=None, band_margin
         t_mid = 0.5 * (binfo['t0'] + binfo['t1'])
         mode = binfo['name'][:2]
         info['burst'] = dict(swath=swath, name=binfo['name'], index=int(burst), echoes=binfo['n'], complete=binfo['complete'],
-                             chirp_rate=txprr, chirp_length=txpl, fs=fs, samples=n, t_first=binfo['t0'], t_last=binfo['t1'],
+                             chirp_rate=txprr, chirp_length=txpl, chirp_samples=len(chirp), fs=fs, samples=n,
+                             rx_gain_db=float(hdr['rx_gain_db'][k]), t_first=binfo['t0'], t_last=binfo['t1'],
                              t_mid=t_mid, window=(float((rank * pri + swst + s1.T_SUPPRESSED).min() - internal_delay),
                                                    float((rank * pri + swst + s1.T_SUPPRESSED).max() - internal_delay)),
                              internal_delay=float(internal_delay), anx=man['anx'], relative_orbit=man['relative_orbit'],
