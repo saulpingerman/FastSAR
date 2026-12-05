@@ -79,6 +79,22 @@
   `products.write_geotiff`), `looks`, `beam`, `profiles` (each beam's fitted range profile, leveling and measured
   azimuth beam center), `bursts`, `notes`, `meta`, `seconds`. `fastsar.scansar` also has `burst_power`,
   `footprint` and `pattern`.
+- `form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=None, grid='ground', spacing=(10.0, 5.0),
+  height=None, backend='auto', window=None, range_window=None, troposphere=None, annotation=None, quicklook=None,
+  keep_image=True, image=None, progress=None, aux_cal=None, aux_ins=None, overlap='select', strip=1024)`: the IW or
+  EW bursts of a Sentinel-1 Level-0 product by exact backprojection, on the `'cpu'` or `'cuda'` backend
+  ([dev/sentinel1-tops.md](dev/sentinel1-tops.md)). `grid='ground'`: every complete burst of every subswath on one
+  ground plane (`spacing` along and across the track, m), each pixel from the burst and subswath it lies most
+  centrally in (`overlap='sum'` adds overlapping bursts coherently); with ESA's `aux_cal` and `aux_ins` products
+  the image is in beta nought; `image=<path>` forms into a memory-mapped `.npy` file. Returns `image`, `origin`,
+  `e1`, `e2`, `spx`, `spy`, `meta`, `bursts`, `burst_ids`, `regions`, `timing`, `notes` (and `quicklook` when asked
+  for). `grid='slc'`: each burst on its SLC grid of zero-Doppler lines and slant-range samples, ESA's native grid
+  or that of an ESA SLC annotation (`annotation=`), with ESA's processing parameters; returns a list of dicts
+  (`image`, `grid`, `burst`, `points`, `meta`, `notes`). `fastsar.tops` also has `BurstFormer` (one burst prepared
+  for any part of a grid, its range profiles kept on the device), `ground_burst`, `slc_burst`, `native_grid`,
+  `zero_doppler_grid`, `grid_heights`, `radiometry`, `write_ground` and `write_slc` (SICD, GeoTIFF and JSON
+  sidecar); `fastsar.sentinel1` has `tops_beam(meta)` (the `beam` of `backproject` for a burst), `read_aux_cal`,
+  `read_aux_ins`, `burst_id` and the per-mission constants.
 - `form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spacing=None, channel=0, patch=1024,
   azimuth_fraction=0.8, extent=None, height=None, precision='float32', target_db=-40.0, info=None,
   autofocus=False, troposphere=None, reader_options=None, axes='track', aperture='auto', azimuth_window=None,
@@ -143,8 +159,11 @@
 - `MemoryWarning`: a `UserWarning` subclass issued when a former falls back to a slower path for lack of memory
   ([performance.md](performance.md#memory)). A TPU that cannot hold the history, or a GPU that cannot form one
   first-level child, raises `MemoryError`.
-- `backproject(S, ant, fmin, df, points, *, rcv=None, ref=None, backend='auto', upsample=8, window=True, chunk=256)`:
-  exact backprojection at points [..., 3]; `rcv` for bistatic, `ref` for per-pulse reference ranges.
+- `backproject(S, ant, fmin, df, points, *, rcv=None, ref=None, backend='auto', upsample=8, window=True, chunk=256,
+  beam=None)`: exact backprojection at points [..., 3]; `rcv` for bistatic, `ref` for per-pulse reference ranges.
+  `beam`: a per-pixel azimuth window for a steered or moving beam (a TOPS burst's: `sentinel1.tops_beam(meta)`), a
+  dict of each pulse's direction of flight `d` [P, 3] and beam-center sine `s` [P], the band of the sine `width`
+  and the window's coefficient `window`; each pulse then weighs a pixel by the pixel's place in its beam.
 - `plane_points(nx, ny, spx, spy, e1, e2, height=None)`: the `form_image` grid as points [nx, ny, 3].
   `available_backends()`: backends this machine runs, in `'auto'` order.
 
@@ -194,10 +213,14 @@ the CPU), `'auto'`. Precision: `'float32'`, `'float16'` (CUDA, JAX),
   the receiver's attenuation in the samples. Not yet run on a real file.
 - `read_collection` dispatches a CEOS product (a directory, a zip, or a data file beside its leader) by the mission
   its leader names: `read_ers`, `read_radarsat1` or `read_palsar`.
-- `read_sentinel1(path, polarization=None, meta=False, height=None, band_margin=1.0, block=512, pulses=None, swath=None, internal_delay=None, troposphere='model', reference_range=None, orbit=None)`:
+- `read_sentinel1(path, polarization=None, meta=False, height=None, band_margin=1.0, block=512, pulses=None,
+  swath=None, internal_delay=None, troposphere='model', reference_range=None, orbit=None, burst=None,
+  range_calibration=True)`:
   a Sentinel-1 Level-0 product (.SAFE directory, zip, or one measurement .dat file) as `read_cphd` returns a CPHD;
   `pulses=(first, last)` reads a part. `fastsar.sentinel1` holds the packet parser, the user-data decoder and the
-  orbit assembly. `orbit=` takes an ESA orbit file (`sentinel1.orbit_from_file`).
+  orbit assembly. `orbit=` takes an ESA orbit file (`sentinel1.orbit_from_file`). An IW or EW product is read
+  one burst at a time: `swath='IW2'`, `burst=k` (`sentinel1_bursts(path)` lists the bursts of each subswath);
+  `meta` then holds `burst` and `beam`, the beam center of each pulse. `fastsar.form_sentinel1` forms the product.
 - `troposphere_delay(tx, rcv, srp)`: two-way delay [P] (s) of a standard atmosphere at the scene reference point
   (Saastamoinen hydrostatic zenith delay, cosecant mapping); what `read_cphd(troposphere='model')` removes.
 - `sicd_points(sicd, rows, cols, meta, hae=None)`: local positions of SICD pixels on any grid type.
@@ -209,7 +232,8 @@ the CPU), `'auto'`. Precision: `'float32'`, `'float16'` (CUDA, JAX),
 - `rereference(S, fmin, df, dref)`: moves each pulse's reference point by `dref` m of range.
 - `range_window(toa1, toa2, df, P)`: the slant range a file's samples hold, as an offset [P] of each pulse's period
   c / (2 df) from its reference point's range (zeros: the period is taken about the reference point) and a note
-  where the delay window the file states is wider than the period. `band_on_grid(sc0, scss, fx1, fx2, K, S=None)`:
+  where the delay window the file states is wider than the period; `read_cphd` places a time-of-arrival file's
+  period on the delays its vectors hold instead. `band_on_grid(sc0, scss, fx1, fx2, K, S=None)`:
   the frequency of each pulse's first sample, moved where the band the file states (FX1 to FX2) does not lie on
   the grid SC0 gives it, and a note ([real-data.md](real-data.md#reading-cphd)).
 

@@ -3,28 +3,97 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The date of a version is the day it
 was published on PyPI.
 
-## [Unreleased]
+## [0.4.0] - unreleased
 
 ### Added
 
-- Time-of-arrival (TOA) CPHD, versions 1.0.1 and 1.1.0: `io.read_cphd`, `form_cphd`, `process_cphd` and
-  `quicklook` take a file whose `Global.DomainType` is `TOA` (signal formats CF8, CI4 and CI2, either `SGN`).
-  Each vector is transformed to the frequency domain as it is read, by the transform that the standard's phase
-  model fixes (NGA.STND.0068-1, sections 1.3, 4.2 and 4.5): the zero bin at `fx_C = (FX1 + FX2) / 2` of the
-  vector, the exponent of SGN's sign, the delay origin at the sample `SC0` puts at zero delay, the frequencies
-  outside `FX1 .. FX2` (the guard band) dropped. The standard gives no normalization; a TOA sample is taken as
-  the plain sum of the frequency samples, and `PTRef` and `PNRef`, which it defines per domain, are converted
-  accordingly ([docs/real-data.md](docs/real-data.md#reading-cphd)). A simulated collection written as an FX
-  file and as a TOA file gives the same history and the same images to float32 rounding (-124 to -143 dB) by
-  `form_cphd`, `process_cphd` and `quicklook` on the cpu, cuda and jax backends, and so does a Capella spotlight
-  rewritten in the TOA domain (-129 to -139 dB, cpu). The formers take the history the reader returns, so the
-  tpu backend needs nothing of its own; no TPU ran a TOA file. The transform is one FFT per pulse on the host's
-  threads in the pass that reads the file: a read takes about twice an FX file's (0.60 s against 0.29 s for
-  10,000 pulses of 36,450 samples on 12 threads). The CUDA quick look sends the file's own samples up and
-  transforms them on the GPU (a 2,048-pixel look of those pulses in 0.15 s, against 0.08 s from the FX file).
-  A quick look reads the pulses of its cut whole, since a band is cut from whole vectors. `samples=` counts in the frequencies kept, and `meta['domain']` says which domain the file is in. A
-  TOA file of CPHD 0.3, one sampled more coarsely than its band, and one with a compressed signal block are
-  refused. No public TOA file was found to check against (the open Capella, Umbra and ICEYE files are FX).
+- Sentinel-1 IW and EW (TOPS) from Level-0 ([docs/dev/sentinel1-tops.md](docs/dev/sentinel1-tops.md)).
+  `fastsar.form_sentinel1(path, grid='ground'|'slc')` forms every complete burst of every IW or EW subswath of a
+  Level-0 product by exact backprojection onto one ground plane, burst by burst (each pixel from the burst and
+  subswath it lies most centrally in, as ESA's deburst and merge; `overlap='sum'` adds overlapping bursts
+  coherently; `image=<path>` forms into a memory-mapped file), or each burst on its SLC grid, native by ESA's
+  definitions (`tops.native_grid`: lines on the burst cycle's grid from the ascending node, ESA's sampling rates) or
+  matching an ESA annotation, with ESA's processing (`tops.slc_burst`) and heights per pixel (a DEM function or the
+  annotation's geolocation grid; `tops.zero_doppler_grid`, `tops.grid_heights`).
+- `fastsar.tops.BurstFormer`: one TOPS burst prepared for exact backprojection on CPU or CUDA, the window, antenna
+  pattern, per-pixel receiver and Doppler range shift in the kernel, its range profiles computed once and kept on
+  the device, only the blocks of pixels asked for formed. A whole IW datatake (34 bursts, 1.4 gigapixels at 10 by
+  4 m) forms in about two minutes on a workstation GPU.
+- The burst reader: `io.sentinel1_bursts(path)` lists the bursts of each subswath; `io.read_sentinel1(path,
+  swath='IW2', burst=k)` reads one, its echoes after the first RANK packets, with the steering law fitted to the
+  packets' azimuth beam addresses (`sentinel1.fit_steering`, 0.008 degrees per address) and the residual Doppler
+  centroid estimated from the data (`sentinel1.doppler_centroid`); `meta['beam']` and `meta['receive']` carry the
+  beam center of each pulse and the receiver's motion. `sentinel1.bursts` segments a file's echo packets.
+- Sentinel-1 EW (EW1 to EW5) bursts. ESA's burst ID of each burst (`sentinel1.burst_id`, from the manifest's
+  ascending node time and relative orbit: `io.sentinel1_manifest`). `sentinel1.ESA_PROCESSING` (ESA's bands and
+  windows per subswath) and `sentinel1.SLC_GRID`.
+- `fastsar.backproject(..., beam=)`: a per-pixel azimuth window for a steered beam (a generalized Hamming window of
+  the pixel's place in each pulse's beam over a band of look angles that may grow with range, optionally divided by
+  a uniform aperture's two-way pattern), and receivers moved to each pixel's own echo delay; C++, CUDA and JAX.
+  `sentinel1.tops_beam(meta)` builds it with ESA's processing parameters.
+- `sentinel1.tops_beam(doppler_shift=True)`: the chirp's range-Doppler coupling as a per-pulse range shift in the
+  beam kernels (`beam['range_shift']`), and a raised-cosine edge for the beam window (`beam['edge']`); C++, CUDA, JAX.
+  The beam kernels skip the pulses whose beam misses a block of pixels (`FASTSAR_BEAM_GATE=0` turns it off); the
+  CUDA kernel loops over each block's span only. A single-precision C++ kernel by block of 256 points, vectorized
+  over the block (`bp._cpu_blocks`; 8 times the float64 kernel on an IW strip), is `BurstFormer`'s on the CPU.
+- Radiometry: `tops.radiometry` normalizes a burst's image to beta nought with ESA's AUX_CAL and AUX_INS
+  (`form_sentinel1(aux_cal=, aux_ins=)`): the elevation pattern, the range, the processing gain (chirp samples,
+  window samples, pulses in the band per pixel, the resolution cell) and the receiver gain, with one constant per
+  mission (`sentinel1.BETA_CALIBRATION`); ground images in beta nought, SLC bursts in ESA's digital numbers
+  (`sentinel1.DN_SCALE`). The pattern is read at the surface's look angle for a ground plane, and the roll is
+  AUX_INS's law plus `sentinel1.ROLL_OFFSET`. `sentinel1.read_aux_cal`, `read_aux_ins`, `range_gain` (ESA's own
+  correction).
+- Products: `tops.write_ground` (SICD, GeoTIFF, JSON sidecar; from a memory-mapped image in row blocks) and
+  `tops.write_slc` (a SICD of the burst, Grid.Type RGZERO with the INCA parameters, the TOPS Doppler centroid,
+  an IPP set and RadarCollection.Area, `tops.slc_sicd`; a complex GeoTIFF with ground control points; a JSON
+  sidecar with the grid and the deramp, `tops.slc_doppler`). `_sicdxml.build_rgzero`, `_sicdxml.hamming_width`.
+- `io.read_sentinel1(internal_delay=<SLC annotation>)` takes ESA's annotated internal delay
+  (`io.sentinel1_slc_delay`); `range_calibration=True` (the default) adds `sentinel1.RANGE_CALIBRATION` to the
+  echoes' delays in IW and EW bursts, a constant found against surveyed corner reflectors. The reader's blocks of
+  pulses run side by side on the threads the process may use.
+- `products.sicd_meta` writes Hamming weights (`window=('hamming', a)`) with their impulse response width.
+- `sim.write_sentinel1_tops`: an IW Level-0 look-alike with bursts of several subswaths, stepped beam addresses and
+  echoes weighted by the steered pattern; `sim.write_sentinel1(bursts=, aba=, gain=)` and `sim.raw_echoes(gain=)`.
+- `fastsar.form_scansar(path, spacing=50.0, ...)` and `fastsar.scansar`: ALOS PALSAR ScanSAR (WB1, WB2) from level
+  1.0 raw data. Every burst is formed by exact backprojection (`fastsar.backproject`, any backend) directly on a
+  north-up map grid at the ellipsoid, a constant height or a DEM; the looks of a beam are combined with the
+  azimuth antenna pattern, the beams flattened by fitted range profiles and joined. `io.palsar_bursts(path)` lists
+  the bursts (beam, lines, PRF, the lines at a burst's start that echo the previous beam's pulses) and
+  `io.read_palsar(path, burst=k)` returns one as a collection
+  ([docs/real-data.md](docs/real-data.md#alos-palsar-scansar)).
+- `io.read_ers`: ERS-1 and ERS-2 SAR raw data in CEOS format, as ESA's facilities and as ASF's level 0 frames
+  carry it: the image format counter (missing lines stay zero on the pulse train), sampling window start and PRI
+  codes (window changes), the on-board time counter against the leader's clock pair, the leader's state vectors, a
+  Doppler centroid from the echoes for the reference points
+  ([docs/real-data.md](docs/real-data.md#ers-1-and-ers-2-raw-ceos)).
+- `io.read_radarsat1` (experimental: not yet run on a real file): RADARSAT-1 raw signal data in CEOS format for the
+  single-beam modes: the auxiliary data of every line (beam, ADC rate, PRF, window, time, attenuation), the replica
+  on every eighth line (stripped; the chirp rate fitted to it), attenuation compensated, missing lines, inertial
+  state vectors turned by the hour angle, the orbit integrated between sparse vectors. Written from the format
+  documents and tested on look-alikes of them ([docs/real-data.md](docs/real-data.md#radarsat-1-raw-ceos)). ScanSAR
+  is refused.
+- `io.read_collection` (and so `form_cphd`) dispatches a CEOS product by the mission its leader names.
+- `sim.write_palsar_scansar`, `sim.write_ers`, `sim.write_radarsat1`: look-alikes for the tests.
+  `raw.zero_doppler_points(squint=)`, `raw.propagate_orbit`, `raw.broadside_doppler`, `raw.fit_chirp`.
+- Time-of-arrival (TOA) CPHD, versions 1.0.1 and 1.1.0: `io.read_cphd`, `form_cphd`, `process_cphd` and `quicklook`
+  take a file whose `Global.DomainType` is `TOA` (signal formats CF8, CI4 and CI2, either `SGN`). Each vector is
+  transformed to the frequency domain as it is read, by the transform that the standard's phase model fixes
+  (NGA.STND.0068-1, sections 1.3, 4.2 and 4.5): the zero bin at `fx_C = (FX1 + FX2) / 2` of the vector, the exponent
+  of SGN's sign, the delay origin at the sample `SC0` puts at zero delay, the frequencies outside `FX1 .. FX2` (the
+  guard band) dropped. The standard gives no normalization; a TOA sample is taken as the plain sum of the frequency
+  samples, and `PTRef` and `PNRef`, which it defines per domain, are converted accordingly
+  ([docs/real-data.md](docs/real-data.md#reading-cphd)). A simulated collection written as an FX file and as a TOA
+  file gives the same history and the same images to float32 rounding (-124 to -143 dB) by `form_cphd`,
+  `process_cphd` and `quicklook` on the cpu, cuda and jax backends, and so does a Capella spotlight rewritten in the
+  TOA domain (-129 to -139 dB, cpu). The formers take the history the reader returns, so the tpu backend needs
+  nothing of its own; no TPU ran a TOA file. The transform is one FFT per pulse on the host's threads in the pass
+  that reads the file: a read takes about twice an FX file's (0.60 s against 0.29 s for 10,000 pulses of 36,450
+  samples on 12 threads). The CUDA quick look sends the file's own samples up and transforms them on the GPU (a
+  2,048-pixel look of those pulses in 0.15 s, against 0.08 s from the FX file). A quick look reads the pulses of its
+  cut whole, since a band is cut from whole vectors. `samples=` counts in the frequencies kept, and `meta['domain']`
+  says which domain the file is in. A TOA file of CPHD 0.3, one sampled more coarsely than its band, and one with a
+  compressed signal block are refused. Checked against files of FastSAR's own writer only: no public TOA file exists
+  (the open Capella, Umbra and ICEYE files are all FX).
 - `fastsar.toa`: `to_fx` (TOA vectors as a NumPy, CuPy or JAX array to frequency samples on the array's device),
   `from_fx` and `grid`. `sim.write_cphd(..., domain='TOA', sample_format='CF8' | 'CI4' | 'CI2', sgn=-1 | 1)`
   writes a simulated collection in either domain, integer formats with `AmpSF`; the TOA files pass sarkit's
@@ -44,73 +113,6 @@ was published on PyPI.
   as the scene, and those pixels stay 0. The scene center point, the axes and (with the same spacing) the slant
   grid are those of the product without fill; a note gives the ground formed and what stays 0. Off by default
   ([docs/product-options.md](docs/product-options.md#filling-the-slant-rectangle)).
-- `fastsar.form_scansar(path, spacing=50.0, ...)` and `fastsar.scansar`: ALOS PALSAR ScanSAR (WB1, WB2) from level
-  1.0 raw data. Every burst is formed by exact backprojection (`fastsar.backproject`, any backend) directly on a
-  north-up map grid at the ellipsoid, a constant height or a DEM; the looks of a beam are combined with the
-  azimuth antenna pattern, the beams flattened by fitted range profiles and joined. `io.palsar_bursts(path)` lists
-  the bursts (beam, lines, PRF, the lines at a burst's start that echo the previous beam's pulses) and
-  `io.read_palsar(path, burst=k)` returns one as a collection
-  ([docs/real-data.md](docs/real-data.md#alos-palsar-scansar)).
-- `io.read_ers`: ERS-1 and ERS-2 SAR raw data in CEOS format, as ESA's facilities and as ASF's level 0 frames
-  carry it: the image format counter (missing lines stay zero on the pulse train), sampling window start and PRI
-  codes (window changes), the on-board time counter against the leader's clock pair, the leader's state vectors, a
-  Doppler centroid from the echoes for the reference points
-  ([docs/real-data.md](docs/real-data.md#ers-1-and-ers-2-raw-ceos)).
-- `io.read_radarsat1`: RADARSAT-1 raw signal data in CEOS format for the single-beam modes: the auxiliary data of
-  every line (beam, ADC rate, PRF, window, time, attenuation), the replica on every eighth line (stripped; the
-  chirp rate fitted to it), attenuation compensated, missing lines, inertial state vectors turned by the hour
-  angle, the orbit integrated between sparse vectors. Tested on look-alikes only; no real file was at hand
-  ([docs/real-data.md](docs/real-data.md#radarsat-1-raw-ceos)). ScanSAR is refused.
-- `io.read_collection` (and so `form_cphd`) dispatches a CEOS product by the mission its leader names.
-- `sim.write_palsar_scansar`, `sim.write_ers`, `sim.write_radarsat1`: look-alikes for the tests.
-  `raw.zero_doppler_points(squint=)`, `raw.propagate_orbit`, `raw.broadside_doppler`, `raw.fit_chirp`.
-- Sentinel-1 IW (TOPS) Level-0, one burst at a time ([docs/dev/sentinel1-tops.md](docs/dev/sentinel1-tops.md)):
-  `io.sentinel1_bursts(path)` lists the bursts of each subswath; `io.read_sentinel1(path, swath='IW2', burst=k)`
-  reads one, its echoes after the first RANK packets, with the steering law fitted to the packets' azimuth beam
-  addresses (`sentinel1.fit_steering`, 0.008 degrees per address) and the residual Doppler centroid estimated from
-  the data (`sentinel1.doppler_centroid`); `meta['beam']` and `meta['receive']` carry the beam center of each pulse
-  and the receiver's motion. `sentinel1.bursts` segments a file's echo packets.
-- `fastsar.backproject(..., beam=)`: a per-pixel azimuth window for a steered beam (a generalized Hamming window of
-  the pixel's place in each pulse's beam over a band of look angles that may grow with range, optionally divided by
-  a uniform aperture's two-way pattern), and receivers moved to each pixel's own echo delay; C++, CUDA and JAX.
-  `sentinel1.tops_beam(meta)` builds it with ESA's processing parameters.
-- `sim.write_sentinel1_tops`: an IW Level-0 look-alike with bursts of several subswaths, stepped beam addresses and
-  echoes weighted by the steered pattern; `sim.write_sentinel1(bursts=, aba=, gain=)` and `sim.raw_echoes(gain=)`.
-- `fastsar.form_sentinel1(path, grid='ground'|'slc')`: every complete burst of every IW or EW subswath of a
-  Level-0 product formed by exact backprojection onto one ground plane, burst by burst (each pixel from the burst
-  and subswath it lies most centrally in, as ESA's deburst and merge; `overlap='sum'` adds overlapping bursts
-  coherently; `image=<path>` forms into a memory-mapped file), or each burst on its SLC grid, native by ESA's
-  definitions (`tops.native_grid`: lines on the burst cycle's grid from the ascending node, ESA's sampling rates) or
-  matching an ESA annotation, with ESA's processing (`tops.slc_burst`) and heights per pixel (a DEM function or the
-  annotation's geolocation grid; `tops.zero_doppler_grid`, `tops.grid_heights`).
-- `fastsar.tops.BurstFormer`: one TOPS burst prepared for exact backprojection on CPU or CUDA, the window, antenna
-  pattern, per-pixel receiver and Doppler range shift in the kernel, its range profiles computed once and kept on
-  the device, only the blocks of pixels asked for formed. A whole IW datatake (34 bursts, 1.4 gigapixels at 10 by
-  4 m) forms in about two minutes on a workstation GPU.
-- Radiometry: `tops.radiometry` normalizes a burst's image to beta nought with ESA's AUX_CAL and AUX_INS
-  (`form_sentinel1(aux_cal=, aux_ins=)`): the elevation pattern, the range, the processing gain (chirp samples,
-  window samples, pulses in the band per pixel, the resolution cell) and the receiver gain, with one constant per
-  mission (`sentinel1.BETA_CALIBRATION`); ground images in beta nought, SLC bursts in ESA's digital numbers
-  (`sentinel1.DN_SCALE`). The pattern is read at the surface's look angle for a ground plane, and the roll is
-  AUX_INS's law plus `sentinel1.ROLL_OFFSET`. `sentinel1.read_aux_cal`, `read_aux_ins`, `range_gain` (ESA's own
-  correction).
-- Products: `tops.write_ground` (SICD, GeoTIFF, JSON sidecar; from a memory-mapped image in row blocks) and
-  `tops.write_slc` (a SICD of the burst, Grid.Type RGZERO with the INCA parameters, the TOPS Doppler centroid,
-  an IPP set and RadarCollection.Area, `tops.slc_sicd`; a complex GeoTIFF with ground control points; a JSON
-  sidecar with the grid and the deramp, `tops.slc_doppler`). `_sicdxml.build_rgzero`, `_sicdxml.hamming_width`.
-- Sentinel-1 EW (EW1 to EW5) bursts. ESA's burst ID of each burst (`sentinel1.burst_id`, from the manifest's
-  ascending node time and relative orbit: `io.sentinel1_manifest`). `sentinel1.ESA_PROCESSING` (ESA's bands and
-  windows per subswath) and `sentinel1.SLC_GRID`.
-- `sentinel1.tops_beam(doppler_shift=True)`: the chirp's range-Doppler coupling as a per-pulse range shift in the
-  beam kernels (`beam['range_shift']`), and a raised-cosine edge for the beam window (`beam['edge']`); C++, CUDA, JAX.
-  The beam kernels skip the pulses whose beam misses a block of pixels (`FASTSAR_BEAM_GATE=0` turns it off); the
-  CUDA kernel loops over each block's span only. A single-precision C++ kernel by block of 256 points, vectorized
-  over the block (`bp._cpu_blocks`; 8 times the float64 kernel on an IW strip), is `BurstFormer`'s on the CPU.
-- `io.read_sentinel1(internal_delay=<SLC annotation>)` takes ESA's annotated internal delay
-  (`io.sentinel1_slc_delay`); `range_calibration=True` (the default) adds `sentinel1.RANGE_CALIBRATION` to the
-  echoes' delays in IW and EW bursts, a constant found against surveyed corner reflectors. The reader's blocks of
-  pulses run side by side on the threads the process may use.
-- `products.sicd_meta` writes Hamming weights (`window=('hamming', a)`) with their impulse response width.
 
 ### Changed
 
@@ -122,49 +124,21 @@ was published on PyPI.
   2.18 and 9.3 s), and a process's first call on the device compiles for 18 to 29 s. On a GPU host a history below
   `quick.AUTO_CUDA_SAMPLES` (5e5 samples; `quick.AUTO_CUDA_FIRST_SAMPLES`, 1e8, before the process's first CUDA
   polar format) forms on the host's cores. `backend='tpu'` and `backend='cuda'` form on the device as before.
-- A SIDD's notes on device memory name the intermediate image of the last resampling "the intermediate image of
-  the projection to the product's grid" (it was "of the ground projection").
 - The Sentinel-1 carrier is ESA's 5.405000454334350 GHz (was 5.405 GHz).
 - The Sentinel-1 internal delay uses only the calibration pulses at the highest sampling rate: early Sentinel-1C
   products also carry calibration pulses through each subswath's decimation filter, which moved an EW1 estimate by
   14 ns (2 m of range).
-- `bp.range_compress` uses scipy's FFT for NumPy input, threaded as OMP_NUM_THREADS and the CPU affinity allow.
-- `sim.write_sentinel1` in burst modes delays the echoes by the calibration packets' delay less
-  `sentinel1.RANGE_CALIBRATION`, as the reader models the instrument.
 - The internal delay of Sentinel-1C and 1D combines the tx, rx and epdn calibration pulses (they have no ta and apdn
   pulses, and signal type 11 is their tx isolation pulse); calibration pulses of another pulse length are used when
   none has the echoes' (IW). `read_sentinel1` refuses an IW subswath without `burst=`.
+- `sim.write_sentinel1` in burst modes delays the echoes by the calibration packets' delay less
+  `sentinel1.RANGE_CALIBRATION`, as the reader models the instrument.
+- `bp.range_compress` uses scipy's FFT for NumPy input, threaded as OMP_NUM_THREADS and the CPU affinity allow.
+- A SIDD's notes on device memory name the intermediate image of the last resampling "the intermediate image of
+  the projection to the product's grid" (it was "of the ground projection").
 
 ### Fixed
 
-- The cpu backend's pulse filter in factorized backprojection left the last taps of the first input rows out of
-  its first output row wherever the filter's halo is shorter than the filter (an index divided with rounding
-  toward zero, not down), which holds at every level of the Panama plan, and out of the first output row of every
-  block of the first level in pulse blocks (the path taken when memory is short). The cpu backend's images change
-  by -119 dB on the Panama record and by -88 to -95 dB on small simulated scenes; the first level in pulse blocks
-  now gives the unblocked image bit for bit, at any block size, where it differed by -72 to -93 dB. The cuda, jax
-  and tpu backends filter by direct sums and were not concerned.
-- 0.3.0's polar-format program (`FASTSAR_PFA_PROGRAM=jax`) chooses its kernels and its upload by the device its
-  arrays land on, JAX's default device as it stands, and not by JAX's default backend: a process that started JAX
-  on a GPU and then made the CPU JAX's default device handed arrays on the CPU to the CUDA gather, and CuPy raised
-  a `TypeError` (a known issue of 0.3.1; `tests/test_pfa_paths.py::test_program_choice` failed so on GPU
-  instances).
-- `tests/test_quicklook.py::test_cuda_gives_the_device_back` failed in the full suite on an L4, an A100 and an
-  H100 (a known issue of 0.3.1). It put its limit on CuPy's default pool, and CuPy counts against a limit every
-  byte a pool holds: after the tests before it, that pool holds free parts of blocks which long-lived arrays have
-  split and which it cannot give back (6.5 MB in 29 parts at that point of the suite on an RTX PRO 6000, where the
-  plan needs 7.3 MB), so the formation ran out of the pool; and the competing transform the test set up needed no
-  work area on the A100. The test now runs in a memory pool of its own, finds on the GPU at hand the least room,
-  from 1.08 times the need in steps of 4%, in which a formation keeps every array on the device and runs, and
-  makes the competing plan from a length that asks for a work area there, at a batch whose work area exceeds what
-  that room leaves beside the need.
-- `sim.simulate` asks of the NUFFT a tolerance no smaller than the number of frequency samples times machine
-  epsilon, which is what the rounding of a transform's phases allows. finufft 2.6.0 refuses a tolerance it cannot
-  reach (below 0.35 times that) where finufft 2.5 returned less than was asked: the default 1e-12 on a collection
-  of 24,000 samples raised `RuntimeError: FINUFFT eps tolerance too small to achieve` (2.5.1 returned 2e-12 there),
-  which stopped `tests/test_api.py::test_range_gate` on a fresh install of the test packages. Against the direct
-  sum the history of such a collection is as before (2.6e-11 with either release, the sum's own rounding), and
-  collections of up to 4,500 samples keep 1e-12.
 - ICEYE's CPHD files were read on a frequency grid 572 MHz too high, and their images were in focus at the scene
   reference point alone. ICEYE's dwell files of 2026 state an SC0 (the frequency of each pulse's first sample)
   with which the band they state (FX1 to FX2, 9.2 to 10.4 GHz) does not lie on the sample grid: FX1 falls 4,400
@@ -185,20 +159,23 @@ was published on PyPI.
   coherence is 0.63, and FastSAR's own phase gradient autofocus on one chip of bright returns, applied to all 25,
   leaves 0.36 rad rms against the vendor's image, the same coherence, and 0.07 m in azimuth
   ([docs/real-data.md](docs/real-data.md#iceye-dwell-spotlight)).
-- `form_cphd` and `process_cphd` repeated a scene beyond the slant range a file's samples hold. Frequency samples
-  df apart hold one period c / (2 df) of slant range and are periodic beyond it, and a mosaic's range gates read
-  the period again for a patch that lies past it. A 2022 Capella dynamic stripmap's file holds 1,311 m of the
-  2,387 m of slant range its vendor imaged (the compressed echo cut to 6,561 samples about the scene reference
-  point), and FastSAR's image showed that 1,311 m twice over the rest of the vendor's footprint, out of focus, where
-  the README said "correct near the center only". `read_cphd` now gives the period each pulse's samples hold
-  (`meta['range_window']` and `meta['range_period']`, about the scene reference point: `io.range_window`), a mosaic's gates take each pulse's
-  bins inside its period and zeros for the others, a gate longer than the period is laid among zeros on a finer
-  frequency grid, and `form_cphd` leaves the pixels beyond the window zero, with a note and the product's
-  `range_window` entry (the period, and the fraction of the grid inside it); a spotlight formed over more than its
-  period is cut the same way. Collections whose grids lie inside their period, every other collection of the
-  documentation, form as before. The delay window a file states (TOA1 to TOA2) does not place the period (Umbra,
-  Capella and ICEYE fill those fields three ways); `read_cphd`'s warning for a stated window wider than the period
-  now says what is done about it. `backproject` and `form_image` take the samples as periodic, as before.
+- `form_cphd` and `process_cphd` repeated a scene beyond the slant range a file's samples hold. Frequency samples df
+  apart hold one period c / (2 df) of slant range and are periodic beyond it, and a mosaic's range gates read the
+  period again for a patch that lies past it. A 2022 Capella dynamic stripmap's file holds 1,311 m of the 2,387 m of
+  slant range its vendor imaged (the compressed echo cut to 6,561 samples about the scene reference point), and
+  FastSAR's image showed that 1,311 m twice over the rest of the vendor's footprint, out of focus, where the README
+  said "correct near the center only". `read_cphd` now gives the period each pulse's samples hold
+  (`meta['range_window']` and `meta['range_period']`, about the scene reference point: `io.range_window`), a
+  mosaic's gates take each pulse's bins inside its period and zeros for the others, a gate longer than the period is
+  laid among zeros on a finer frequency grid, and `form_cphd` leaves the pixels beyond the window zero, with a note
+  and the product's `range_window` entry (the period, and the fraction of the grid inside it); a spotlight formed
+  over more than its period is cut the same way, and `process_cphd` keeps those pixels empty through its stages on
+  either plane (the autofocus, the resampling to the slant plane, apodization, a SIDD's projection). Collections
+  whose grids lie inside their period, every other collection of the documentation, form as before. The delay window
+  a file states (TOA1 to TOA2) does not place the period (Umbra, Capella and ICEYE fill those fields three ways);
+  `read_cphd`'s warning for a stated window wider than the period now says what is done about it. A time-of-arrival
+  file's vectors are the delays they hold, so its period is placed where their first sample (`SC0`) puts it, about
+  the reference point or not. `backproject` and `form_image` take the samples as periodic, as before.
 - `process_cphd(sicd=)` with a vendor's SICD whose centers of aperture do not move along the track of a moving
   beam, on a range and zero-Doppler grid that states a Doppler centroid of zero there, forms the vendor's band
   about each pixel's zero-Doppler time; it fell back on the beam's center. The 2022 Capella dynamic stripmap's
@@ -210,18 +187,73 @@ was published on PyPI.
   its range weighting are coherent with its image at 0.78 to 0.89. FastSAR's image lies 0.79 m in slant range and
   0.5 to 0.8 m along the track from the vendor's
   ([docs/real-data.md](docs/real-data.md#capella-dynamic-stripmap-of-2022)).
+- The cpu backend's pulse filter in factorized backprojection left the last taps of the first input rows out of
+  its first output row wherever the filter's halo is shorter than the filter (an index divided with rounding
+  toward zero, not down), which holds at every level of the Panama plan, and out of the first output row of every
+  block of the first level in pulse blocks (the path taken when memory is short). The cpu backend's images change
+  by -119 dB on the Panama record and by -88 to -95 dB on small simulated scenes; the first level in pulse blocks
+  now gives the unblocked image bit for bit, at any block size, where it differed by -72 to -93 dB. The cuda, jax
+  and tpu backends filter by direct sums and were not concerned.
+- `fastsar.backproject` on CUDA and JAX: a grid of points [n0, n1, 3] is grouped into tiles of its own indices
+  (256 points, about square in metres) instead of Morton order, whose blocks could straddle the curve's jumps and
+  hold points kilometres apart in float32 offsets; on an IW burst's grid (38 million points over 21 by 60 km) the
+  CUDA image went from -52 dB of float64 backprojection (blocks at -28 dB) to -65 dB, and twice as fast.
+- 0.3.0's polar-format program (`FASTSAR_PFA_PROGRAM=jax`) chooses its kernels and its upload by the device its
+  arrays land on, JAX's default device as it stands, and not by JAX's default backend: a process that started JAX
+  on a GPU and then made the CPU JAX's default device handed arrays on the CPU to the CUDA gather, and CuPy raised
+  a `TypeError` (a known issue of 0.3.1; `tests/test_pfa_paths.py::test_program_choice` failed so on GPU
+  instances).
+- `tests/test_quicklook.py::test_cuda_gives_the_device_back`, which failed in the full suite on an L4, an A100 and
+  an H100 (a known issue of 0.3.1), was at fault and not the library: it put its limit on CuPy's default memory
+  pool, which after the tests before it holds free parts of blocks it cannot give back, and the transform it set up
+  to compete for memory needed no work area on the A100. It now runs in a pool of its own, measures the room a
+  formation needs on the GPU at hand, and competes with a transform that asks for a work area there.
+- `sim.simulate` asks of the NUFFT a tolerance no smaller than the number of frequency samples times machine
+  epsilon, which is what the rounding of a transform's phases allows. finufft 2.6.0 refuses a tolerance it cannot
+  reach (below 0.35 times that) where finufft 2.5 returned less than was asked: the default 1e-12 on a collection
+  of 24,000 samples raised `RuntimeError: FINUFFT eps tolerance too small to achieve` (2.5.1 returned 2e-12 there),
+  which stopped `tests/test_api.py::test_range_gate` on a fresh install of the test packages. Against the direct
+  sum the history of such a collection is as before (2.6e-11 with either release, the sum's own rounding), and
+  collections of up to 4,500 samples keep 1e-12.
 - `products.sicd_meta` with a reader that counts pulse times in GPS seconds (Sentinel-1, start 'GPS <s> s'): times
   from that start and the start in UTC; the absolute times had made the aperture polynomial degenerate.
 - `products.sicd_meta` on a grid whose second axis lies to the right of its first (e1 x e2 down, such as a ground
   plane with e2 away from a right-looking radar): the columns now run so that row x column is up, the image the view
   from above and its corners clockwise; they had run the other way.
 
-- `sim.simulate` asks the NUFFT for a tolerance no smaller than the number of samples times machine epsilon
-  (finufft 2.6.0 refuses 1e-12 at 24,000 samples).
-- `fastsar.backproject` on CUDA and JAX: a grid of points [n0, n1, 3] is grouped into tiles of its own indices
-  (256 points, about square in metres) instead of Morton order, whose blocks could straddle the curve's jumps and
-  hold points kilometres apart in float32 offsets; on an IW burst's grid (38 million points over 21 by 60 km) the
-  CUDA image went from -52 dB of float64 backprojection (blocks at -28 dB) to -65 dB, and twice as fast.
+### Known issues
+
+- `io.read_radarsat1` has not been run on a real file. The attenuation code above 31, the electronic delay, the
+  meaning of a line's time stamp and the pulse intervals an echo spans rest on the format documents and on two
+  public readers that disagree on some of them.
+- Time-of-arrival CPHD is checked against files of FastSAR's own writer only. The standard gives no normalization
+  for the transform between the domains, so another producer's file may give an image scaled by a constant, and no
+  TPU has run a TOA file.
+- Sentinel-1 IW and EW form on the `cpu` and `cuda` backends only (`tops.BurstFormer`); the `jax` and `tpu` backends
+  have no burst former. In beta-nought mosaics the steps across subswath seams are within 0.4 dB on the Sentinel-1D
+  datatakes measured (0.16 dB under ESA's azimuth window), 1.1 dB between IW1 and IW2 on a Sentinel-1A datatake and
+  0.7 dB between EW1 and EW2 on a Sentinel-1C one.
+- `quicklook` plans a file whose band does not lie on its sample grid (ICEYE's) on SC0 as the file states it, and so
+  cuts the wrong samples or stops with an error; `form_cphd` and `process_cphd` read such a file on the corrected
+  grid.
+- ICEYE files need the modeled troposphere (`troposphere='model'`: 6.0 m of ground range from the vendor's image
+  without it) and an autofocus (point responses 2.2 times as wide in azimuth as the vendor's without one);
+  `form_cphd` applies neither unless asked. A difference of 3.3 parts in 10,000 between the ground-range scales of
+  the two images is unexplained.
+- The image of the 2022 Capella dynamic stripmap lies 0.79 m in slant range and 0.5 to 0.8 m along the track from
+  the vendor's, both unexplained. A SICD or SIDD of a collection whose samples do not hold its whole grid states no
+  `ValidData` polygon for the part they hold; the pixels beyond it are 0.
+- The quality areas of `process_cphd` (`area` other than `'tasked'`) take TOA1 and TOA2 as the delay window of
+  full-bandwidth echoes, which on ICEYE's files leaves the near half of the scene outside it and on the 2022 Capella
+  file the whole scene.
+- ALOS PALSAR ScanSAR: on the one scene checked the mosaic lies 13 m farther from the radar than the terrain in the
+  median (29 m in the nearest beam), cause not established. The mosaic is flattened by fitted range profiles and is
+  not radiometrically calibrated; `form_scansar` was not timed on a GPU, and the `jax` backend compiles again for
+  each burst's pixel count.
+- ERS: the one frame checked against the terrain lies 12 m ahead along the track and 13 m toward the radar. The
+  geolocation of ASF's flavor of the format is not measured.
+- The thresholds of `backend='auto'` were measured on FX files. A TOA file's read transforms the whole vectors of
+  the pulses it cuts, which the thresholds do not count.
 
 ## [0.3.1] - 2026-11-15
 

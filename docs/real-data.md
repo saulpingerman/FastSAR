@@ -33,8 +33,9 @@ the ellipsoid normal, with its origin at the (mid-aperture) scene reference poin
   than the file's samples reach. The delay window a file states (TOA1 to TOA2) does not place the period:
   Umbra's files and Capella's spotlights state a window about the reference point, ICEYE's one that starts at
   it, a Capella stripmap's drifts past it, and the images of all of them lie about the reference point. A stated
-  window wider than the period is reported with a warning. `backproject` and `form_image` take the samples as
-  periodic
+  window wider than the period is reported with a warning. A time-of-arrival file's vectors are the delays they
+  hold, so its period lies where `SC0` puts their first sample, about the reference point or not. `backproject`
+  and `form_image` take the samples as periodic
 - the band's place on the sample grid: where a file's SC0 does not put the band it states (FX1 to FX2) on its
   samples, the grid is taken with the stated band's middle on the middle sample, with a warning
   (`io.band_on_grid`; ICEYE's files, [below](#iceye-dwell-spotlight))
@@ -401,8 +402,9 @@ lie SWST plus the latch offset, about 123 µs or 0.8 m of track, before the phys
 an azimuth bias of about 2 m in Level-1 stripmap products of that era and 0.15 m when they processed the Level-0 data
 themselves. The reader keeps the physical convention. A 15 s stripmap file
 (28,065 echo packets of 25,670 samples) decodes at about 35 million samples per second on one core; 1,500 pulses
-read in 4 s and form a 6 by 20 km patch in 8 s on 8 cores. Stripmap (S1 to S6) and wave products; IW and EW bursts
-are not split yet.
+read in 4 s and form a 6 by 20 km patch in 8 s on 8 cores. Stripmap (S1 to S6) and wave products are read whole;
+an IW or EW product is read one burst at a time (`burst=`, `io.sentinel1_bursts`) and formed by
+`fastsar.form_sentinel1` ([dev/sentinel1-tops.md](dev/sentinel1-tops.md)).
 
 The internal time delay (about 0.43 µs two way, 65 m in range) is what ESA's processor estimates from the calibration
 packets of each datatake and annotates in Level-1 products as `internalTimeDelay`. `sentinel1.internal_delay` makes

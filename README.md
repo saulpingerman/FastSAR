@@ -6,7 +6,8 @@
 FastSAR forms synthetic aperture radar (SAR) images on x86 and ARM CPUs, Nvidia GPUs and Google Cloud TPUs from
 Python. It reads CPHD files (versions 1.0 and 1.1 in the frequency and time-of-arrival domains, 0.3 in the
 frequency domain) and NISAR, Sentinel-1, ALOS PALSAR, ERS and RADARSAT-1 raw data, forms spotlight,
-stripmap and sliding spotlight images by factorized backprojection, and provides autofocus, terrain-informed
+stripmap and sliding spotlight images by factorized backprojection and Sentinel-1 IW and EW and ALOS PALSAR
+ScanSAR scenes burst by burst by exact backprojection, and provides autofocus, terrain-informed
 focusing, radiometric calibration, products of several collections of one scene, interferometry, geolocation,
 map GeoTIFFs and SICD and SIDD output.
 
@@ -152,7 +153,8 @@ time of each stage.
 | Umbra CPHD | spotlight | three open-data collections on the vendor's grid |
 | ICEYE CPHD | dwell spotlight | a 28 GB dwell checked against the vendor's SICD on 52 chips over its 5 km scene: within 0.3 m at the center, coherence 0.63 after autofocus, which these files need |
 | NISAR L0B (RRSD) | stripmap | `io.read_nisar`; corner reflectors placed against the survey and JPL's RSLC |
-| Sentinel-1 Level-0 | stripmap, wave | `io.read_sentinel1`; IW and EW bursts not split |
+| Sentinel-1 Level-0 | stripmap, wave | `io.read_sentinel1` |
+| Sentinel-1 Level-0 | IW, EW (TOPS) | `form_sentinel1`: bursts by exact backprojection on one ground plane or on ESA's SLC grid (CPU and GPU); bursts of Sentinel-1A, 1C and 1D datatakes checked against ESA's SLCs (coherence 0.95 to 0.98) and surveyed corner reflectors (within 0.6 m) |
 | ALOS PALSAR level 1.0 | stripmap (FBS, FBD) | `io.read_palsar` |
 | ALOS PALSAR level 1.0 | ScanSAR (WB1, WB2) | `form_scansar`: bursts by exact backprojection on a map grid; a WB1 scene checked against JAXA's level 1.5 image and the terrain |
 | ERS-1/2 raw (CEOS) | stripmap | `io.read_ers`: ESA's and ASF's files; an ERS-2 frame checked against the terrain |

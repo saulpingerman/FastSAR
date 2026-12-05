@@ -1,7 +1,7 @@
 """SAR image formation on x86 and ARM CPUs, Nvidia GPUs and Cloud TPUs: factorized backprojection with a kernel for each
 (C++/OpenMP, CUDA, Pallas) for spotlight, stripmap, sliding spotlight and burst collections, exact backprojection,
 polar format, and the chain from a CPHD file to geolocated products. Start with form_cphd or form_image."""
-__version__ = '0.3.1'
+__version__ = '0.4.0'
 
 import os as _os
 
@@ -24,6 +24,6 @@ from . import sentinel1, tops  # noqa: F401
 from .tops import form_sentinel1  # noqa: F401
 from .memory import MemoryWarning  # noqa: F401
 
-__all__ = ['form_image', 'available_backends', 'ImageFormer', 'ExactFormer', 'form_cphd', 'form_scansar', 'process_cphd', 'process_stack', 'quicklook', 'backproject', 'plane_points',
-           'MemoryWarning', 'io', 'autofocus', 'stripmap', 'burst', 'patches', 'quality', 'products', 'sim', 'planes', 'weighting', 'remap', 'sidd',
-           'resample', 'rgiqe', 'moving', 'terrain', 'stack', 'quick', 'toa', 'scansar']
+__all__ = ['form_image', 'available_backends', 'ImageFormer', 'ExactFormer', 'form_cphd', 'form_scansar', 'form_sentinel1', 'process_cphd', 'process_stack', 'quicklook',
+           'backproject', 'plane_points', 'MemoryWarning', 'io', 'autofocus', 'stripmap', 'burst', 'patches', 'quality', 'products', 'sim', 'planes', 'weighting',
+           'remap', 'sidd', 'resample', 'rgiqe', 'moving', 'terrain', 'stack', 'quick', 'toa', 'scansar', 'sentinel1', 'tops']

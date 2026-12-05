@@ -81,8 +81,12 @@ module names to select, `-v` for every test's output) and, as before, fails when
 | `test_cphd.py` | read_cphd and form_cphd on simulated collections (stand-in CPHD reader) |
 | `test_planning.py` | bucket planning, memory models, TPU out-of-memory retry, program cache |
 | `test_accuracy.py` | tile-size and oversampling errors against exact backprojection |
-| `test_raw.py` | raw-data range compression, a NISAR L0B look-alike read by `read_nisar` and formed by `form_cphd` |
+| `test_raw.py` | raw-data range compression; NISAR, ALOS PALSAR (stripmap and ScanSAR), Sentinel-1 stripmap, ERS and RADARSAT-1 look-alikes read by their readers and formed |
 | `test_sentinel1.py` | Sentinel-1 Level-0 packet decoder against the specification's worked examples, header parser, orbit record |
+| `test_sentinel1_tops.py` | Sentinel-1 IW and EW bursts: steering, the beam window of exact backprojection on every backend, the burst former, radiometry, SLC and ground products |
+| `test_toa.py` | time-of-arrival CPHD: the transform between the domains, the reader on every signal format, images of one collection as an FX and as a TOA file |
+| `test_range_window.py` | the slant range a file's samples hold: the reader's window, mosaics and spotlights formed beyond it |
+| `test_combined.py` | features that meet in one call: a TOA file under the range window, slant-plane products beyond it, `backend='auto'` on a TOA file, a ScanSAR burst under the beam window |
 | `test_metal.py` | Metal `ExactFormer` against the CPU kernel (Apple GPUs; skipped elsewhere) |
 
 `test_ffbp_cpu.py`, `test_ffbp_cuda.py` and the three `test_pallas_*.py` modules compare each error with a limit
