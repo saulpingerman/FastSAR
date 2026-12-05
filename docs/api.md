@@ -84,7 +84,7 @@
   keep_image=True, image=None, progress=None, aux_cal=None, aux_ins=None, overlap='select', strip=1024, dem=None,
   aux_pp1=None, nadir=None, noise=False)`: the IW or
   EW bursts of a Sentinel-1 Level-0 product by exact backprojection, on the `'cpu'` or `'cuda'` backend
-  ([dev/sentinel1-tops.md](dev/sentinel1-tops.md)). `grid='ground'`: every complete burst of every subswath on one
+  ([sentinel1.md](sentinel1.md)). `grid='ground'`: every complete burst of every subswath on one
   ground plane (`spacing` along and across the track, m), each pixel from the burst and subswath it lies most
   centrally in (`overlap='sum'` adds overlapping bursts coherently); with ESA's `aux_cal` and `aux_ins` products
   the image is in beta nought (`aux_pp1` adds ESA's gain of each beam, `dem` the surface for the elevation

@@ -7,7 +7,7 @@ was published on PyPI.
 
 ### Added
 
-- Sentinel-1 IW and EW (TOPS) from Level-0 ([docs/dev/sentinel1-tops.md](docs/dev/sentinel1-tops.md)).
+- Sentinel-1 IW and EW (TOPS) from Level-0 ([docs/sentinel1.md](docs/sentinel1.md)).
   `fastsar.form_sentinel1(path, grid='ground'|'slc')` forms every complete burst of every IW or EW subswath of a
   Level-0 product by exact backprojection onto one ground plane, burst by burst (each pixel from the burst and
   subswath it lies most centrally in, as ESA's deburst and merge; `overlap='sum'` adds overlapping bursts
@@ -256,10 +256,11 @@ was published on PyPI.
   for the transform between the domains, so another producer's file may give an image scaled by a constant, and no
   TPU has run a TOA file.
 - Sentinel-1 IW and EW form on the `cpu` and `cuda` backends only (`tops.BurstFormer`); the `jax` and `tpu` backends
-  have no burst former. In beta-nought mosaics the steps across subswath seams are within 0.35 dB on the three IW
-  datatakes measured (0.2 dB under ESA's windows, `window='esa'`) and up to 0.64 dB on an EW datatake over sea ice
-  (0.5 dB under ESA's windows; ESA's own SLCs step by up to 0.36 dB there). Most of it is the receiver's noise at
-  the edges of the unweighted azimuth band.
+  have no burst former. In beta-nought mosaics the median steps across subswath seams are within 0.30 dB on four IW
+  datatakes and up to 0.51 dB on three EW datatakes, unweighted (0.23 and 0.44 dB under ESA's windows,
+  `window='esa'`). Most of it is the receiver's noise at the edges of the unweighted azimuth band: with the noise
+  floor subtracted (`noise=True`) 19 of the 22 seams are within 0.2 dB, the largest 0.48 dB between IW2 and IW3 of a
+  Sentinel-1A datatake, where ESA's own SLCs step by 0.33 dB.
 - ICEYE files need the modeled troposphere (`troposphere='model'`: 6.0 m of ground range from the vendor's image
   without it) and an autofocus (point responses 2.2 times as wide in azimuth as the vendor's without one);
   `form_cphd` applies neither unless asked. A difference of 3.3 parts in 10,000 between the ground-range scales of

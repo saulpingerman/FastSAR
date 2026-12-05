@@ -404,7 +404,7 @@ themselves. The reader keeps the physical convention. A 15 s stripmap file
 (28,065 echo packets of 25,670 samples) decodes at about 35 million samples per second on one core; 1,500 pulses
 read in 4 s and form a 6 by 20 km patch in 8 s on 8 cores. Stripmap (S1 to S6) and wave products are read whole;
 an IW or EW product is read one burst at a time (`burst=`, `io.sentinel1_bursts`) and formed by
-`fastsar.form_sentinel1` ([dev/sentinel1-tops.md](dev/sentinel1-tops.md)).
+`fastsar.form_sentinel1` ([sentinel1.md](sentinel1.md)).
 
 The internal time delay (about 0.43 µs two way, 65 m in range) is what ESA's processor estimates from the calibration
 packets of each datatake and annotates in Level-1 products as `internalTimeDelay`. `sentinel1.internal_delay` makes
