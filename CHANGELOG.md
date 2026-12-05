@@ -3,6 +3,31 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The date of a version is the day it
 was published on PyPI.
 
+## [Unreleased]
+
+### Added
+
+- `process_cphd(product='sidd', plane='slant')`: a SIDD on the slant plane. The slant image (apodized by default,
+  detected at twice Nyquist) is resampled with the cubic kernel to square pixels of the slant plane, 0.7 of its
+  finer resolution by default (`planes.regrid`), and laid out with slant range down the rows, seen from above.
+  `sidd.write_sidd` now writes slant-plane products (it refused them): the plane projection's product plane is the
+  slant plane, its reference point the scene center point's pixel, the image corners and the valid-data polygon
+  the ground points the pixels show at the scene center point's height, the shadow direction that of SIDD Volume
+  1's shadow vector, which leans from slant range where the slant plane is tilted. On the CPU, a GPU or a JAX
+  device, as the other stages ([docs/product-options.md](docs/product-options.md#the-slant-plane-sidd)).
+- `process_cphd(..., fill=True)` for a slant-plane product: the ground image is formed over the footprint of the
+  whole slant rectangle (`planes.footprint`), so that the rectangle's corners, which a squinted collection leaves
+  at 0, hold image, out to the extents the collection's pulse and frequency sampling leave unambiguous about the
+  scene center (`planes.unambiguous`); beyond them the image repeats the scene's azimuth ambiguities, as bright
+  as the scene, and those pixels stay 0. The scene center point, the axes and (with the same spacing) the slant
+  grid are those of the product without fill; a note gives the ground formed and what stays 0. Off by default
+  ([docs/product-options.md](docs/product-options.md#filling-the-slant-rectangle)).
+
+### Changed
+
+- A SIDD's notes on device memory name the intermediate image of the last resampling "the intermediate image of
+  the projection to the product's grid" (it was "of the ground projection").
+
 ## [0.3.1] - 2026-11-15
 
 The README and the docs carry the 0.3.1 release records: the three Umbra collections on the six devices,

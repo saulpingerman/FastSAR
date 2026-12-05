@@ -10,6 +10,8 @@ import fastsar
 fastsar.process_cphd('scene_CPHD.cphd', 'scene_SICD.nitf')                    # complex image, ground plane, unweighted
 fastsar.process_cphd('scene_CPHD.cphd', 'scene_SICD.nitf', plane='slant')     # complex image, slant plane
 fastsar.process_cphd('scene_CPHD.cphd', 'scene_SIDD.nitf', product='sidd')    # detected image, ground plane
+fastsar.process_cphd('scene_CPHD.cphd', 'slant_SIDD.nitf', product='sidd', plane='slant')   # detected, slant plane
+fastsar.process_cphd('scene_CPHD.cphd', 'slant.nitf', plane='slant', fill=True)   # slant SICD, corners filled
 out = fastsar.process_cphd('scene_CPHD.cphd', product='sidd', area='black', remap='density')   # nothing written
 ```
 
@@ -35,8 +37,12 @@ The options and their defaults:
 - `product`: `'sicd'` (complex image, the default) or `'sidd'` (detected, remapped 8-bit image).
 - `area`: `'tasked'` (default), `'tasked_quality'`, an RNIIRS value, or `'black'` (out to where terrain of
   `black_sigma0_db`, -10 dB by default, sinks into the noise and the ambiguities).
-- `plane`: `'ground'` (the default) or `'slant'` (a spotlight SICD only). One SICD is on the slant plane without
-  being asked: the apodized one of a spotlight (`weighting='sva'`), because its apodization runs there.
+- `plane`: `'ground'` (the default) or `'slant'` (a spotlight SICD or SIDD). One SICD is on the slant plane
+  without being asked: the apodized one of a spotlight (`weighting='sva'`), because its apodization runs there.
+  A slant-plane SIDD has square pixels of the slant plane ([below](#the-slant-plane-sidd)).
+- `fill`: for a slant-plane product, `True` forms the ground over the whole footprint of the slant rectangle, so
+  that its corners hold image where the collection images the ground without ambiguity. The default, `False`,
+  leaves the pixels outside the area's ground at 0 ([Filling the slant rectangle](#filling-the-slant-rectangle)).
 - `autofocus`: `'quadratic'` (default), `'pga'`, `'spatially_variant'`, `'spatially_variant_pga'` or `False`. A
   moving beam takes `'quadratic'` and `'spatially_variant'`.
 - `weighting`: `'uniform'`, `'taylor'` or `'sva'`. The default is no weighting (`'uniform'`) for a SICD, so that
@@ -68,9 +74,10 @@ These hold for a spotlight and for a moving-beam collection. FastSAR 0.2.0 wrote
 weighting by default; `process_cphd(cphd, output, plane='slant', weighting='taylor')` is that product.
 
 A spotlight SICD with `weighting='sva'` and no `plane` comes out on the slant plane, with a note in the product
-that says so. Some combinations are refused with a `ValueError` before the image is formed: a SIDD on the slant
-plane, a spotlight SICD with `'sva'` and an explicit `plane='ground'` (apodization runs on the slant plane), and a
-`spacing` with `'sva'` for a SICD (apodization fixes the spacing at twice Nyquist). Without an `output`
+that says so. Some combinations are refused with a `ValueError` before the image is formed: a spotlight SICD with
+`'sva'` and an explicit `plane='ground'` (apodization runs on the slant plane), a `spacing` with `'sva'` for a
+SICD (apodization fixes the spacing at twice Nyquist), and `fill=True` for a product on the ground plane (whose
+rectangle is the area itself). Without an `output`
 nothing is written, and the image of a spotlight SIDD product is returned as the detected amplitude;
 `sidd.to_display(out, out['remap'])` gives its display values.
 
@@ -79,8 +86,8 @@ The weightings, autofocus and the quality areas apply to it in the forms that
 [Moving-beam collections](#moving-beam-collections) describes, with the defaults of the table. Three things
 differ from a spotlight:
 
-- The slant plane is for spotlight collections: `plane='slant'` on a moving beam raises a `ValueError`. Its
-  apodized products are on the ground grid, the SICD included.
+- The slant plane is for spotlight collections: `plane='slant'` or `fill=True` on a moving beam raises a
+  `ValueError`. Its apodized products are on the ground grid, the SICD included.
 - Apodization needs a spectrum that is a rectangle on the grid's axes, which a squint or a wide swath can rule
   out. Where it is ruled out and `weighting` was not given, the SIDD is Taylor weighted and a note in the product
   says why; `weighting='sva'` given by name raises a `ValueError` with the same reason.
@@ -155,6 +162,39 @@ run, in seconds:
 | Ground SIDD, 50 Mpx | 13.0 | 1.42 | 1.32 | 0.22 | 16.0 |
 
 The first run of each product, which compiles, takes 103 and 84 s.
+
+### The new stages on each device
+
+The slant-plane SIDD adds one stage, the resampling of the detected slant image to square pixels of its plane
+(`regrid`), in place of the ground SIDD's projection to the ground (`to_ground`); `fill=True` adds ground to the
+formation and to the stages that run on the ground image. Seconds on the North Dakota Umbra collection (8.7 GB CPHD
+file), second run, from the file in the page cache: on 48 CPU cores of a workstation shared with other jobs (its
+load average between 53 and 90 throughout, so the CPU times are indicative), with the stages after formation on
+JAX on those cores (formation on the CPU), and on an Nvidia RTX PRO 6000.
+
+| Product | Device | Form | To the slant plane | Regrid / to ground | Write | Total |
+|---|---|---|---|---|---|---|
+| Slant SICD, 51 Mpx (59% zeros) | 48 CPU cores | 19.7 | 2.27 | | 0.18 | 24.1 |
+| | RTX PRO 6000 | 2.29 | 0.074 | | 0.25 | 4.6 |
+| Slant SICD, `fill=True` (37% zeros) | 48 CPU cores | 21.7 | 2.80 | | 0.18 | 27.1 |
+| | JAX on the CPU | | 2.90 | | 0.30 | |
+| | RTX PRO 6000 | 2.53 | 0.081 | | 0.22 | 4.8 |
+| Slant SIDD, 366 Mpx | 48 CPU cores | 21.0 | 6.97 | 5.34 | 3.64 | 41.0 |
+| | JAX on the CPU | | 5.15 | 3.03 | 4.93 | |
+| | RTX PRO 6000 | 2.27 | 0.16 | 0.030 | 1.68 | 5.2 |
+| Slant SIDD, `fill=True` | 48 CPU cores | 19.5 | 6.24 | 4.81 | 3.41 | 36.5 |
+| | JAX on the CPU | | 6.07 | 4.30 | 4.21 | |
+| | RTX PRO 6000 | 3.46 | 0.17 | 0.029 | 1.28 | 6.0 |
+| Ground SIDD, 91 Mpx | 48 CPU cores | 20.0 | 5.04 | 1.46 | 0.71 | 30.0 |
+| | JAX on the CPU | | 6.26 | 2.22 | | |
+| | RTX PRO 6000 | 2.65 | 0.17 | 0.081 | 0.38 | 4.8 |
+
+The slant SIDD's regrid writes four times the pixels of the ground SIDD's projection (366 against 91 Mpx, the
+square pixel following the slant plane's finer resolution), and its write is the remap and the file of those
+pixels. On a Capella spotlight squinted 30 degrees (9.2 GB file, 48 CPU cores, the same load), `fill=True` takes
+the slant SICD from 31% zeros to none: formation 39.2 to 74.3 s for 1.9 times the ground, the resampling to the
+slant plane 12.0 to 15.7 s, the total 53 to 100 s. That collection's slant SIDD has 670 Mpx: regrid 13.6 s, against
+7.0 s for the ground SIDD's projection to 429 Mpx.
 
 ## Planes
 
@@ -252,6 +292,51 @@ positions, for reasons that are not errors of either.
 
 `process_cphd(..., sicd=)` takes the vendor's footprint; the product is the rectangle that bounds it on FastSAR's
 own axes.
+
+### Filling the slant rectangle
+
+A slant-plane product covers the rectangle of the slant plane that bounds the area. On the ground, a line across
+the line of sight keeps its range and so lies along the slant azimuth, but a line along the line of sight crosses
+the slant plane's range lines at an angle when the collection is squinted. The area is then a sheared
+parallelogram in the slant plane, and the corners of its bounding rectangle show ground outside the area, which
+was not formed: those pixels are 0. On the Umbra collection over North Dakota (squint 14 degrees, grazing angle 71
+degrees, slant plane twisted 55 degrees about the line of sight) they are 59% of the rectangle; on an Umbra
+collection with a squint of 12 degrees at a grazing angle of 31 degrees, 8.5%.
+
+`fill=True` forms the ground image over the footprint of the whole rectangle (`planes.footprint`: the ground
+rectangle on the same axes that holds every ground point the rectangle's pixels show, plus a pixel), keeping the
+scene center point, the axes and the area's definition of the product without fill. With the same spacing the
+slant grid is the same, and on the pixels the default product holds the two images agree to the former's
+accuracy: -58.6 dB of the peak at most and -50.9 dB rms on the North Dakota collection (without autofocus, which
+estimates on the larger image), -46 to -50 dB at most on the simulated collections of `tests/test_process.py`.
+Left to itself the spacing follows the band over the larger ground, at most a few per cent finer. The autofocus
+estimate is made on the larger image: on the North Dakota collection twelve bright points of the two products
+(each with its own spacing) lie within 0.4 pixel of each other and peak within 0.55 dB; on a Capella collection
+squinted 30 degrees, the quadratic estimate that the image of the area alone left unapplied (its parts
+disagreed) was applied on the filled one.
+
+The fill stops where the image would no longer be the ground's. Backprojection evaluates the history it samples at
+any point; past half the extent that the pulse spacing leaves unambiguous across the line of sight
+(`planes.unambiguous`, c / (2 f d(u.e1)) for the pulse-to-pulse change of the look direction), what it finds
+there is the scene's azimuth ambiguity, as bright as the scene, defocused by the second-order difference of the two
+range histories. Formed without that limit, the North Dakota corners were as bright as the scene (median
+amplitude 1.06 and 1.73 times its median on the two sides), and their smoothed log amplitude correlated with the
+scene moved by one ambiguity spacing (4,541 m along the slant azimuth, 7,854 m across the line of sight on the
+ground) at 0.66 and 0.49, against 0.06 to 0.18 for other displacements. In `tests/test_planes.py` a simulated
+collection repeats each target at the predicted spacing to within 1.5%, at 0.2 of its peak (6 km range; the
+repeat is sharper at orbital ranges). For a beam centered on the scene, half that extent is also where the
+ambiguities of the brighter center outshine the ground itself. The frequency step sets the same limit along the
+line of sight, rarely reached. The pixels past these limits stay 0, and a note in the product gives the ground
+formed and what stayed 0. On the North Dakota collection the extent across the line of sight is 7,854 m
+(computed from the 99th percentile of the steps: two dropped pulses of 5,202 make steps twice the others), so
+fill forms 1.66 times the area's ground and leaves 37% of the rectangle at 0, in two corners where the image
+would be the scene's ambiguities; formed to the rectangle's whole footprint it would have been 4.0 times the
+area. With `area='black'` (or another quality area) the area's own limit, which counts the ambiguities by the
+antenna pattern, applies as well.
+
+The cost is the formation of the larger ground image and the longer lines of the first pass of the resampling;
+[the times are below](#the-new-stages-on-each-device). The default stays without fill: the product of the area
+alone, and the cheaper one.
 
 ## Processed area by image quality
 
@@ -1543,7 +1628,8 @@ default. A uint8 image is taken as display values already.
 
 `write_sidd(path, out, *, remap='nrl', remap_args=None, valid=None, shadows_down=True, version=3,
 product_name=None, classification='UNCLASSIFIED', sicd=None)` writes those pixels as a MONO8I SIDD
-and returns the SIDD metadata (a light object over the XML, `fastsar._siddxml.SIDD`). It accepts ground-plane products only. The metadata are:
+and returns the SIDD metadata (a light object over the XML, `fastsar._siddxml.SIDD`). It takes products on the
+ground plane and on the slant plane ([below](#the-slant-plane-sidd)). The metadata are:
 
 - Measurement: a plane projection (reference point at the center pixel, sample spacings, row and column unit
   vectors in ECF), the aperture position polynomial and one center-of-aperture time, so the SIDD's own projection
@@ -1568,3 +1654,57 @@ projection of the measured peaks falls within 0.1 pixel of the true target posit
 target pattern appears with range down the rows and unmirrored for either look direction, and sarkit's
 consistency check (Python 3.11 or later) reports no errors for SIDD 3.0, SIDD 2.0, a masked product and an
 embedded SICD.
+
+### The slant-plane SIDD
+
+`process_cphd(cphd, output, product='sidd', plane='slant')` writes the detected image on the slant plane. The
+chain is the ground SIDD's up to the detection: the slant image at twice Nyquist, apodized unless another
+weighting is asked for, and detected. The last step resamples it with the cubic kernel to square pixels of the
+slant plane itself (`planes.regrid`: the same axes and scene center point, one pass along azimuth and one along
+range, positions linear in the pixel index), where the ground SIDD projects it to the ground. The pixel is 0.7 of
+the finer resolution of the slant plane, or `spacing` (one number). The layout rule is the one above about the
+slant plane's upward normal: slant range down the rows, the view from above. `fill=True` fills the corners of
+the rectangle as for the SICD ([Filling the slant rectangle](#filling-the-slant-rectangle)).
+
+The metadata describe the slant plane with the same plane projection (SIDD Volume 1's planar gridded display,
+whose product plane may be any plane; the schema's ProductPlane holds its row and column unit vectors):
+
+- Measurement: the product plane is the slant plane. The reference point is the scene center point's pixel, the
+  one point of the slant plane that lies on the ground (the others lie above or below it), with the time of its
+  center of aperture; the SIDD's own projection of a pixel is then that of the slant-plane SICD of the same
+  collection.
+- GeoData: the image corners and the valid-data polygon are the ground points the pixels show, projected to the
+  scene center point's height, as the schema states for ImageCorners. On a ground plane those are the plane's own
+  points; on a slant plane they are not.
+- Display: the shadow direction is that of Volume 1's shadow vector in the product plane. On the slant plane the
+  shadows lean from slant range by an angle that grows with the plane's tilt: 7.8 degrees on the simulated
+  collection squinted by 20 degrees, 68 degrees on the North Dakota collection (whose slant plane is twisted 55
+  degrees). Beyond one degree the field says ARBITRARY and the angle is in ExploitationFeatures.
+- ExploitationFeatures: Volume 1's angles for the product plane, as for the ground. The layover there is the
+  displacement of a point raised along the product plane's normal, which on the slant plane is 0 (magnitude 0,
+  and the angle, which a vector of no length lacks, written as 0).
+
+Measured:
+
+- `tests/test_sidd.py`, the simulated collection flown both ways (broadside): sarpy's projection of the
+  measured peaks of the slant SIDD falls within 0.1 pixel of the targets (HAE projection), the targets project to
+  the peaks within 0.1 pixel, the corners match sarpy's projection of the outer pixel corners to 5 cm, every
+  angle of ExploitationFeatures equals sarkit's Volume 1 calculation for the same plane to 1e-6 degree, and
+  sarkit's consistency check reports no errors for SIDD 3.0 and 2.0.
+- `tests/test_process.py`, the squinted collection on a curved track, both look sides: each target is the
+  brightest pixel where sarpy's projection of the SIDD puts it; a grid of SIDD pixels projected to the ground by
+  sarpy and back into the slant SICD of the same collection lands on the SICD pixel of the same slant coordinates
+  to 1e-3 pixel; the shadow leans 7.8 degrees (ARBITRARY).
+- The North Dakota collection (`process_cphd` on 48 cores): 81 SIDD pixels through sarpy to the ground and into
+  the slant SICD land on the same slant coordinates to 7e-8 SICD pixel; the corners match the SIDD's own
+  projection to 0.04 mm; twelve bright points of the slant SICD, projected to the ground and into the SIDD, lie
+  0.4 pixel (median) from the brightest pixel of the 8-bit image there, 1.8 at most (0.17 m pixels). sarkit's
+  consistency check reports no errors and two warnings. It compares the corners with the plane's own points,
+  which on a slant plane inclined 80 degrees lie up to kilometers from the ground they show; and it compares the
+  layover angle, the direction of a vector of length 0 on the slant plane, which it draws from rounding residue
+  and FastSAR states as 0 (every other angle agrees to the fourth decimal).
+
+The square pixel follows the finer resolution, which on a slant plane can be much finer than the other: the
+aperture `process_cphd` chooses gives square resolution on the ground, and at a grazing angle of 71 degrees that
+is 0.25 m in slant range against 0.86 m in azimuth. The North Dakota slant SIDD has 366 Mpx of 0.17 m (9,323 by
+39,220), its ground SIDD 91 Mpx of 0.52 m; `spacing` sets a coarser pixel.
