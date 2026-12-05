@@ -156,6 +156,9 @@ time of each stage.
 | TOA-domain CPHD | | not supported |
 | Simulated echoes | stripmap, ScanSAR, TOPS, any track | `fastsar.stripmap`, `burst`, `patches` |
 
+Known issue: ICEYE CPHD files are imaged with the band off the sample grid in 0.3.1 and earlier, so their images
+are in focus only near the scene center; this is fixed in the next release.
+
 | | CPU (`cpu`) | Nvidia GPU (`cuda`) | Cloud TPU (`tpu`) | Any JAX device (`jax`) |
 |---|---|---|---|---|
 | Factorized backprojection | C++ (OpenMP on Linux): AVX-512 or AVX2 on x86-64, NEON on ARM | CUDA via CuPy | Pallas | JAX program |
