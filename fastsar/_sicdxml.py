@@ -486,7 +486,8 @@ def build_rgzero(f):
     dict(u, ss, wid, bw, kctr, k1, k2, dk (a number or a polynomial [m, n], cycles/m), window)), r_ca (the SCP's
     range at closest approach, m), t_ca [n] (the time of closest approach against the column coordinate), drsf
     [m, n] (the Doppler rate scale factor), doppler [m, n] (the Doppler centroid at the center of aperture, Hz),
-    freq_zero (Hz), beam ('NO' or 'SV': ImageBeamComp), beta (BetaZeroSFPoly's constant, or None))."""
+    freq_zero (Hz), beam ('NO' or 'SV': ImageBeamComp), beta (BetaZeroSFPoly's constant, or None), ipp (start, end, pulses:
+    one set of pulses uniformly spaced from start to one interval before end, or None))."""
     def axis(tag, a):
         w = a['window']
         wt = ([el('WindowName', 'UNIFORM')] if w is None else
@@ -509,7 +510,11 @@ def build_rgzero(f):
         el('GeoData', [el('EarthModel', 'WGS_84'), el('SCP', [el('ECF', np.asarray(f['scp'], np.float64))])]),
         el('Grid', [el('ImagePlane', 'SLANT'), el('Type', 'RGZERO'), poly('TimeCOAPoly', np.atleast_2d(f['t_coa'])),
                     axis('Row', f['row']), axis('Col', f['col'])]),
-        el('Timeline', [el('CollectStart', f['start']), el('CollectDuration', float(f['duration']))]),
+        el('Timeline', [el('CollectStart', f['start']), el('CollectDuration', float(f['duration']))] + (
+            [] if f.get('ipp') is None else [el('IPP', [el('Set', [
+                el('TStart', float(f['ipp'][0])), el('TEnd', float(f['ipp'][1])), el('IPPStart', 0), el('IPPEnd', int(f['ipp'][2]) - 1),
+                poly('IPPPoly', [-float(f['ipp'][0]) * f['ipp'][2] / (f['ipp'][1] - f['ipp'][0]),
+                                 f['ipp'][2] / (f['ipp'][1] - f['ipp'][0])])], index=1)], size=1)])),
         el('Position', [el('ARPPoly', [poly(k, arp[i]) for i, k in enumerate('XYZ')])]),
         el('RadarCollection', [el('TxFrequency', [el('Min', float(f['f0'])), el('Max', float(f['f1']))]),
                                el('TxPolarization', pol[0] if pol != 'UNKNOWN' else 'OTHER'),
@@ -527,7 +532,15 @@ def build_rgzero(f):
                              el('INCA', [poly('TimeCAPoly', np.asarray(f['t_ca'], np.float64)), el('R_CA_SCP', float(f['r_ca'])),
                                          el('FreqZero', float(f['freq_zero'])), poly('DRateSFPoly', np.atleast_2d(f['drsf'])),
                                          poly('DopCentroidPoly', np.atleast_2d(f['doppler'])), el('DopCentroidCOA', 'true')])]))
-    return derive(SICD(el('SICD', blocks)))
+    sm = derive(SICD(el('SICD', blocks)))
+    # RadarCollection.Area: the image's corners with the scene center's height (optional in the standard; sarpy's
+    # validity check wants it)
+    hae = float(_geodetic(np.asarray(f['scp'], np.float64))[2])
+    acp = []
+    for i, (lat, lon) in enumerate(np.asarray(sm.GeoData.ImageCorners.get_array(), np.float64)):
+        acp.append(el('ACP', [el('Lat', float(lat)), el('Lon', float(lon)), el('HAE', hae)], index=i + 1))
+    sm.element.find('RadarCollection').append(el('Area', [el('Corner', acp)]))
+    return SICD(sm.element)
 
 
 # ---------------------------------------------------------------------------------------------- projection

@@ -409,8 +409,8 @@ def native_grid(meta, height=0.0, spacing=None):
 
 def annotation_grid(annotation, burst):
     """The SLC grid of burst k of an ESA IW or EW SLC annotation file: dict(times [L] GPS s, taus [N], ranges [N],
-    dt, fs, burst_id, heights (the geolocation grid's points over the burst: lines, samples, heights; grid_heights
-    makes the pixels' heights of them))."""
+    dt, fs, burst_id, terrain_height (the height ESA focused the burst at, m), heights (the geolocation grid's points
+    over the burst: lines, samples, heights; grid_heights makes the pixels' heights of them))."""
     import xml.etree.ElementTree as ET
     from .io import gps_seconds
     r = ET.parse(annotation).getroot()
@@ -427,8 +427,13 @@ def annotation_grid(annotation, burst):
     gl = np.array([float(p.find('line').text) for p in gp]) - int(burst) * L
     gs = np.array([float(p.find('pixel').text) for p in gp])
     gh = np.array([float(p.find('height').text) for p in gp])
-    return dict(times=gps_seconds(b.find('azimuthTime').text) + np.arange(L) * dt, taus=taus, ranges=C * taus / 2, dt=dt, fs=fs,
-                burst_id=int(bid.text) if bid is not None else None, heights=(gl, gs, gh))
+    times = gps_seconds(b.find('azimuthTime').text) + np.arange(L) * dt
+    # the terrain height ESA focused the burst at (one per azimuth block), at the burst's middle
+    th = r.findall('generalAnnotation/terrainHeightList/terrainHeight')
+    terrain = (float(np.interp(times[L // 2], [gps_seconds(e.find('azimuthTime').text) for e in th],
+                               [float(e.find('value').text) for e in th])) if th else float(np.median(gh)))
+    return dict(times=times, taus=taus, ranges=C * taus / 2, dt=dt, fs=fs,
+                burst_id=int(bid.text) if bid is not None else None, heights=(gl, gs, gh), terrain_height=terrain)
 
 
 def grid_heights(g):
@@ -491,7 +496,7 @@ def _ground_speed(meta, height=0.0):
     return float(np.linalg.norm(p[1] - p[0]))
 
 
-def radiometry(meta, pts, aux_cal, aux_ins, *, bandwidth=None, window=None, range_window=None, maps=None):
+def radiometry(meta, pts, aux_cal, aux_ins, *, bandwidth=None, window=None, range_window=None, maps=None, height=None):
     """The factor [M] (complex64) that takes a burst's backprojected image (BurstFormer, slc_burst with the same
     bandwidth and windows) at points [M, 3] (local frame) to beta nought: |image factor|^2 is the radar brightness,
     as |DN|^2 / A_beta^2 of ESA's SLC with its calibration annotation's betaNought. The image of a point is the sum
@@ -505,12 +510,13 @@ def radiometry(meta, pts, aux_cal, aux_ins, *, bandwidth=None, window=None, rang
         K (R / 800 km)^2 exp(-j arg g) / sqrt|g| / (g_rx L n N_az) sqrt(B_az / v_g  2 B_r / c / (<W_a^2> <W_r^2>)),
 
     K = sentinel1.BETA_CALIBRATION of the mission (one number for all subswaths and modes, found against ESA's
-    SLCs). Zero where the burst's pulses never hold the point."""
+    SLCs). height: the surface's height for the elevation pattern's angle where the points are not on the surface
+    (a ground plane's; sentinel1.range_gain). Zero where the burst's pulses never hold the point."""
     b = meta['burst']
     pts = np.asarray(pts, np.float64).reshape(-1, 3)
     B = float(s1.AZIMUTH_BANDWIDTH[b['name']] if bandwidth is None else bandwidth)
     m = _maps(meta, pts, B) if maps is None else maps
-    el = s1.range_gain(meta, pts, aux_cal, aux_ins, meta.get('polarization', 'VV'), spreading=False)
+    el = s1.range_gain(meta, pts, aux_cal, aux_ins, meta.get('polarization', 'VV'), spreading=False, height=height)
     aw, rw = _hamming(window), 1.0 if range_window is None else float(range_window)
     w2 = (aw ** 2 + (1 - aw) ** 2 / 2) * (rw ** 2 + (1 - rw) ** 2 / 2)
     Br = abs(float(b['chirp_rate'])) * float(b['chirp_length'])
@@ -580,7 +586,7 @@ def _reframe(col, meta, frame):
 
 
 def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=None, grid='ground', spacing=(10.0, 5.0),
-                   height=None, backend='auto', window=None, troposphere=None, annotation=None, quicklook=None,
+                   height=None, backend='auto', window=None, range_window=None, troposphere=None, annotation=None, quicklook=None,
                    keep_image=True, image=None, progress=None, aux_cal=None, aux_ins=None, overlap='select', strip=1024):
     """Sentinel-1 IW or EW bursts from a Level-0 product (path as io.read_sentinel1) formed by exact backprojection
     (BurstFormer; 'cpu' or 'cuda').
@@ -588,16 +594,19 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
     grid 'slc': each burst on its SLC grid of zero-Doppler lines and slant-range samples (native_grid, by ESA's
     definitions; or the matching burst of an ESA SLC annotation file given as annotation=, matched by sensing time),
     with ESA's processing of the subswath (slc_burst) -> list of dict(image, grid, burst, notes, meta, points). The
-    pixels lie at `height`: a number, a function dem(lat, lon) (products.read_dem's), or None for the annotation's
-    geolocation-grid heights (0 on the native grid). An SLC pixel's phase depends on where on its zero-Doppler circle
-    it is taken, so the heights are part of the product's definition, as they are of ESA's.
+    pixels lie at `height`: a number, a function dem(lat, lon) (products.read_dem's), 'grid' for the annotation's
+    geolocation-grid heights per pixel, or None for the one terrain height ESA focused the burst at (0 on the native
+    grid). Where on its zero-Doppler circle a pixel is taken changes its phase a little under a steered beam (the
+    orbit's curvature over the squint: about 0.1 rad per 150 m at a burst's edge); one height per burst is what
+    ESA's SLCs have.
 
     grid 'ground': the bursts on one ground plane (e1 along the track, e2 across it away from the radar, at
     `height` (a number, default 0), spacing (along, across) m) over their union. Each pixel comes from the burst and subswath it lies most
     centrally in (scores: ESA's deburst and merge at the middle of overlaps, per pixel; overlap='sum' instead adds
     every burst whose whole processed band covers the pixel, coherently). The bursts are formed one after the other,
     each over the pixels it supplies, in strips of `strip` lines along the track; window: the azimuth window over
-    ESA's processed band (None: unweighted; ('hamming', 0.75) ESA's). With aux_cal and aux_ins (ESA's AUX_CAL and
+    ESA's processed band (None: unweighted; ('hamming', 0.75) ESA's), range_window a Hamming coefficient for the
+    range band (None: unweighted). With aux_cal and aux_ins (ESA's AUX_CAL and
     AUX_INS products) the image is in beta nought (radiometry), seamless across bursts and subswaths; without them it
     keeps each subswath's own gain, and the notes say so.
     -> dict(image [nx, ny] complex64 (None with keep_image=False; with image=<path> a memory map of that .npy file,
@@ -636,7 +645,7 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
             t1 = time.perf_counter()
             if annotation is not None:
                 g = _annotation_match(annotation, meta)
-                hts = grid_heights(g) if height is None else height
+                hts = g['terrain_height'] if height is None else grid_heights(g) if isinstance(height, str) else height
             else:
                 g = native_grid(meta, height=0.0 if (height is None or callable(height)) else float(np.nanmedian(height)))
                 hts = 0.0 if height is None else height
@@ -706,7 +715,8 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
         sc = np.where(np.isfinite(sc), sc, 10.0).astype(np.float32).reshape(len(gi), len(gj))
         gain = None
         if aux_cal is not None:
-            gain = radiometry(m, pts, aux_cal, aux_ins, bandwidth=band, window=window, maps=mp).reshape(len(gi), len(gj))
+            gain = radiometry(m, pts, aux_cal, aux_ins, bandwidth=band, window=window, range_window=range_window,
+                              maps=mp, height=height).reshape(len(gi), len(gj))
         cm.append(dict(i0=i0, i1=i1, j0=j0, j1=j1, gi=int(gi[0]), gj=int(gj[0]), score=xp.asarray(sc),
                        gain=None if gain is None else xp.asarray(gain)))
     timing['maps'] += time.perf_counter() - t0
@@ -723,7 +733,7 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
         c = cm[k]
         tb = time.perf_counter()
         former = BurstFormer(cols[k], metas[k], backend=backend, bandwidth=s1.ESA_PROCESSING[metas[k]['burst']['name']][0],
-                             window=window)
+                             window=window, range_window=range_window)
         nbrs = [j for j in range(len(cm)) if j != k and cm[j]['i0'] < c['i1'] and cm[j]['i1'] > c['i0']
                 and cm[j]['j0'] < c['j1'] and cm[j]['j1'] > c['j0']]
         npix = 0
@@ -925,7 +935,8 @@ def slc_sicd(result):
     aperture time of a pixel is when the steered beam center crosses it (TimeCOAPoly), its Doppler centroid then the
     column's spectral center (DopCentroidPoly, DeltaKCOAPoly: the TOPS ramp, far beyond the line rate), and the
     Doppler rate scale factor comes from the orbit's range history about each pixel, so SICD's own projection
-    returns the grid's points. The aperture reference is the orbit the grid was laid on (meta['orbit']).
+    returns the grid's points. Times count from the burst's first pulse (the zero-Doppler times of a TOPS burst's
+    lines reach before it and after its last pulse). The aperture reference is the orbit the grid was laid on (meta['orbit']).
     -> (metadata, array, the polynomials' largest misfits: dict(time_coa_s, doppler_hz, drsf))."""
     from datetime import datetime, timezone
     from . import _sicdxml, __version__
@@ -938,7 +949,8 @@ def slc_sicd(result):
     orb = hermite_orbit(*meta['orbit'])
     times, ranges = np.asarray(g['times'], np.float64), np.asarray(g['ranges'], np.float64)
     txt = np.asarray(meta['tx_time'], np.float64)
-    tref = float(min(times[0], txt[0])) - 1.0                   # SICD's collection start, GPS s
+    tref = float(txt[0])                                        # SICD's collection start: the first pulse, GPS s
+    dur = float(txt[-1] - txt[0] + np.median(np.diff(txt)))     # to one pulse interval after the last
     l0, s0 = L // 2, N // 2
     li = np.unique(np.linspace(0, L - 1, 33).round().astype(int))
     si = np.unique(np.linspace(0, N - 1, 41).round().astype(int))
@@ -996,15 +1008,16 @@ def slc_sicd(result):
         collector=meta.get('collector') or 'UNKNOWN', core_name=f"{meta.get('core_name') or 'UNKNOWN'}_{b['name']}_{b['index']}",
         mode='DYNAMIC STRIPMAP', application=f'FastSAR {__version__}',
         created=datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ'), rows=N, cols=L, scp_pixel=(s0, l0), scp=scp,
-        start=str(np.datetime64(utc, 'us')) + 'Z', duration=float(tsec(to[-1])), arp=arp,
+        start=str(np.datetime64(utc, 'us')) + 'Z', duration=dur, arp=arp,
         f0=float(s1.F_CARRIER - Br / 2), f1=float(s1.F_CARRIER + Br / 2), pol=f'{pol[0]}:{pol[1]}' if pol else 'UNKNOWN',
-        t0=float(tsec(txt[0])), t1=float(tsec(txt[-1])), t_coa=tcoa_p,
+        t0=0.0, t1=dur, t_coa=tcoa_p,
         row=dict(u=u_row, ss=ss_r, wid=wid(rw) / bw_r, bw=bw_r, kctr=2.0 * s1.F_CARRIER / C, k1=-bw_r / 2, k2=bw_r / 2, dk=0.0,
                  window=None if rw >= 1 else ('hamming', rw)),
         col=dict(u=u_col, ss=ss_c, wid=wid(aw) / bw_c, bw=bw_c, kctr=0.0, k1=-half, k2=half, dk=dop_p * dt / ss_c,
                  window=None if aw >= 1 else ('hamming', aw)),
         r_ca=float(np.linalg.norm(scp - a_ca[l0])), t_ca=[float(tsec(times[l0])), dt / ss_c], drsf=drsf_p, doppler=dop_p,
         freq_zero=float(s1.F_CARRIER), beam='SV' if result.get('radiometry') else 'NO',
+        ipp=(0.0, dur, len(txt)),
         beta=(1.0 / s1.DN_SCALE[b['name'][:2]] ** 2) if result.get('radiometry') == 'dn' else None))
     return sm, img.T, dict(time_coa_s=e_t, doppler_hz=e_f, drsf=e_d)
 

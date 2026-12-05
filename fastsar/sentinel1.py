@@ -428,6 +428,11 @@ RANGE_CALIBRATION = {'default': 3.27e-9}
 # datatakes, 2026-11, AUX_CAL V20260715 G20260805); S1C 203.11 (EW1 HH, 2026-11, AUX_CAL V20250427 G20260604).
 # The subswaths of a mission agree to 0.2 dB. Other missions and unknown ones: 1 (relative radiometry only).
 BETA_CALIBRATION = {'S1A': 10.0 ** (185.60 / 20.0), 'S1C': 10.0 ** (203.11 / 20.0), 'S1D': 10.0 ** (204.07 / 20.0), 'default': 1.0}
+# Degrees added to the roll of AUX_INS's steering law before the elevation pattern is read (range_gain): the angle
+# into the pattern that ESA's annotations give (elevation angle less roll, from the measured attitude) less ours
+# (look angle from nadir less the law's roll). Sentinel-1A flies 0.027 degrees off the law (two subswaths of a 2026
+# datatake: 0.0272, 0.0277), which tilts each subswath's gain by half a dB; Sentinel-1C and 1D are within 0.006.
+ROLL_OFFSET = {'S1A': 0.027}
 # ESA's SLC digital numbers: |DN|^2 = beta nought times this squared (the calibration annotation's dn vector; its
 # betaNought vector is this times the square root of the mission's absoluteCalibrationConstant)
 DN_SCALE = {'IW': 237.0, 'EW': 543.0}
@@ -590,12 +595,16 @@ def read_aux_ins(path):
                 delta_t_suppr=g('deltaTSuppr'))
 
 
-def range_gain(meta, points, aux_cal, aux_ins, polarisation, reference_range=800e3, spreading=True):
+def range_gain(meta, points, aux_cal, aux_ins, polarisation, reference_range=800e3, spreading=True, height=None):
     """ESA's range-dependent gain correction at points [..., 3] (local frame) of a burst (Level 1 Detailed Algorithm
     Definition, 6.1.2, 9.5, 9.6): the reciprocal of the complex elevation antenna pattern with the square root taken
     of its modulus only, the pattern (aux_cal: read_aux_cal's dict or a path) at the look angle from nadir at the
     burst's middle pulse less the roll (aux_ins: read_aux_ins's dict or a path; the roll from the platform's height),
-    and with spreading the range spreading loss (R / reference_range)^(3/2) in amplitude. -> complex [...]."""
+    and with spreading the range spreading loss (R / reference_range)^(3/2) in amplitude. -> complex [...].
+    height: the look angle is that of each point itself (None: points on the terrain, an SLC grid's), or of the
+    surface at that height above the ellipsoid at the point's range (points of a ground plane, which leaves the
+    Earth's surface by a kilometre 110 km from where it touches: the echo at a range comes from the surface there,
+    and 100 m of height move the angle into the pattern by 0.011 degrees, 0.1 dB at a subswath's edge)."""
     from .io import local_to_ecf, ecf_to_geodetic
     cal = read_aux_cal(aux_cal) if not isinstance(aux_cal, dict) else aux_cal
     ins = read_aux_ins(aux_ins) if not isinstance(aux_ins, dict) else aux_ins
@@ -607,13 +616,23 @@ def range_gain(meta, points, aux_cal, aux_ins, polarisation, reference_range=800
     a = local_to_ecf(0.5 * (np.asarray(meta['tx'][P // 2]) + np.asarray(meta['rcv'][P // 2])), meta)
     lat, lon, h = ecf_to_geodetic(a)
     ref, href, sens = ins['roll']
-    roll = ref - sens * (h - href)
+    roll = ref - sens * (h - href) + ROLL_OFFSET.get(str(meta.get('collector', '')).upper(), 0.0)
     la, lo = np.radians(lat), np.radians(lon)
     up = np.array([np.cos(la) * np.cos(lo), np.cos(la) * np.sin(lo), np.sin(la)])
     X = local_to_ecf(np.asarray(points, np.float64), meta)
     w = X - a
     R = np.linalg.norm(w, axis=-1)
-    look = np.degrees(np.arccos(np.clip(-(w @ up) / R, -1, 1)))
+    if height is None:
+        look = np.degrees(np.arccos(np.clip(-(w @ up) / R, -1, 1)))
+    else:
+        # the look angle against range for the surface at that height, in the zero-Doppler plane of the middle pulse
+        from .raw import hermite_orbit, zero_doppler_points
+        t = float(np.asarray(meta['tx_time'], np.float64)[P // 2])
+        vel = hermite_orbit(*meta['orbit'])(np.array([t]))[1]
+        rk = np.linspace(float(np.min(R)) - 10.0, float(np.max(R)) + 10.0, 65)
+        Xk = zero_doppler_points(np.repeat(a[None], len(rk), 0), np.repeat(vel, len(rk), 0), rk, 'right', height=float(height))
+        wk = Xk - a
+        look = np.interp(R, rk, np.degrees(np.arccos(np.clip(-(wk @ up) / np.linalg.norm(wk, axis=1), -1, 1))))
     gpat = np.interp(look - roll, ang, val.real) + 1j * np.interp(look - roll, ang, val.imag)
     corr = np.exp(-1j * np.angle(gpat)) / np.sqrt(np.abs(gpat))
     if spreading:
