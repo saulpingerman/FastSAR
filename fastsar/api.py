@@ -873,6 +873,7 @@ def _pfa(S, col, nx, ny, spx, spy, e1, e2, guard=300.0, window=True, support='un
             events[b] = cp.cuda.Event(); events[b].record(stream)
         stream.synchronize()
         del bufs
+        cp.cuda.Device().synchronize()                                   # CuPy's work done before JAX reads it
         Sd = jax.dlpack.from_dlpack(hist)
     else:
         Sd = jax.device_put(S, dev)
@@ -882,5 +883,5 @@ def _pfa(S, col, nx, ny, spx, spy, e1, e2, guard=300.0, window=True, support='un
         return _to_host(out)                                             # through pinned memory, as ImageFormer returns
     if any(d.platform == 'gpu' for d in getattr(out, 'devices', lambda: ())()):    # by the image's own device: a
         import cupy as cp                                                        # process that moved JAX to its CPU
-        return _to_host(cp.from_dlpack(out))                                     # still reports the GPU as default
+        return _to_host(cp.from_dlpack(out.block_until_ready()))                 # still reports the GPU as default
     return np.asarray(out)

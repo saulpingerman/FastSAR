@@ -246,6 +246,13 @@ was published on PyPI.
 - `products.sicd_meta` on a grid whose second axis lies to the right of its first (e1 x e2 down, such as a ground
   plane with e2 away from a right-looking radar): the columns now run so that row x column is up, the image the view
   from above and its corners clockwise; they had run the other way.
+- 0.3.0's polar-format program (`FASTSAR_PFA_PROGRAM=jax`) on a GPU that other processes used at the same time
+  could stop with `CUDA_ERROR_ILLEGAL_ADDRESS`, after which nothing more ran on the GPU in that process (and a
+  test suite in one process lost every later GPU test). It hands arrays between JAX and CuPy by DLPack, and the
+  exchange alone did not order the two libraries' work there; every hand-off now waits for its producer.
+  `tests/test_pfa_paths.py` beside two other copies of itself: 9 of 12 runs failed with 0.3.1, 3 of 12 before
+  this change, none of 24 after it; it never failed on a GPU of its own. The default polar format does not use
+  that program.
 
 ### Known issues
 
@@ -279,11 +286,6 @@ was published on PyPI.
   geolocation of ASF's flavor of the format is not measured.
 - The thresholds of `backend='auto'` were measured on FX files. A TOA file's read transforms the whole vectors of
   the pulses it cuts, which the thresholds do not count.
-- On a GPU that other processes use at the same time, 0.3.0's polar-format program (`FASTSAR_PFA_PROGRAM=jax`) can
-  stop with `CUDA_ERROR_ILLEGAL_ADDRESS`, after which nothing more runs on the GPU in that process:
-  `tests/test_pfa_paths.py` did so in 3 of 12 runs beside two other copies of itself (9 of 12 with 0.3.1), in none
-  of 8 runs on a GPU of its own, and in none of 12 beside two others with blocking kernel launches
-  (`CUDA_LAUNCH_BLOCKING=1`). The cause is not found. The default polar format does not use that program.
 
 ## [0.3.1] - 2026-11-15
 

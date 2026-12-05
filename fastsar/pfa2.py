@@ -642,8 +642,11 @@ def _make_pfa(geo, nx, ny, spx, spy, resample, mm_dtype, precision, orient, offs
         def spectrum(S_re, S_im, W, alpha, eps_r, shift, eps_a):
             # blocks of pulses, then blocks of wavenumber columns, so that the temporaries of one block are freed
             # before the next (the whole array at once needed 40 GB on a 213,000-pulse spotlight)
+            # every hand-off between JAX and CuPy waits for the producer to finish: the DLPack exchange alone did
+            # not order the two libraries' work on a GPU that other processes shared (illegal addresses in 3 of 12
+            # runs of tests/test_pfa_paths.py beside two other copies, none in 24 with these waits)
             Pp = alpha.shape[0]
-            st_r = cp.from_dlpack(1.0 + eps_r); a0 = cp.from_dlpack(alpha)
+            st_r = cp.from_dlpack((1.0 + eps_r).block_until_ready()); a0 = cp.from_dlpack(alpha.block_until_ready())
             A = cp.empty((Pp, nkr), cp.complex64)
             for r in range(0, Pp, rows):
                 Wb = W[r:r + rows] if resample == 'dense' else (W[0][r:r + rows], W[1][r:r + rows])
@@ -654,11 +657,12 @@ def _make_pfa(geo, nx, ny, spx, spy, resample, mm_dtype, precision, orient, offs
                 k_rows((-(-nkr // 128), nb), (128,), (cxp, np.int32(nb), np.int32(K), a0[r:r + rows], st_r[r:r + rows], np.int32(nkr), d_tab, A[r:r + rows]))
                 cp.cuda.get_current_stream().synchronize()
                 del cxp, x
-            st_a = cp.from_dlpack(1.0 + eps_a); s0 = cp.from_dlpack(shift)
+            st_a = cp.from_dlpack((1.0 + eps_a).block_until_ready()); s0 = cp.from_dlpack(shift.block_until_ready())
             B = cp.empty((nkr, nka), cp.complex64)
             cols = 1024
             for c in range(0, nkr, cols):
                 Ab = cp.ascontiguousarray(A[:, c:c + cols])
+                cp.cuda.Device().synchronize()
                 Aw = columns_windowed(jax.dlpack.from_dlpack(Ab), ext_a[c:c + cols])
                 Aw.block_until_ready()
                 del Ab
@@ -668,6 +672,7 @@ def _make_pfa(geo, nx, ny, spx, spy, resample, mm_dtype, precision, orient, offs
                 cp.cuda.get_current_stream().synchronize()
                 del cA, Aw
             del A
+            cp.cuda.Device().synchronize()
             return jax.dlpack.from_dlpack(B)                                                    # [nkr, nka]
 
     @jax.jit
@@ -803,7 +808,8 @@ def _make_pfa(geo, nx, ny, spx, spy, resample, mm_dtype, precision, orient, offs
             b = spectrum_jit(S_re, S_im, W, alpha, eps_r, shift, eps_a)                         # [nkr, nka]
             F1 = range_stage(b)
             del b
-            sc = cp.ones((1,), cp.float32) if scale is None else cp.from_dlpack(jnp.reshape(scale, (1,)).astype(jnp.float32))
+            sc = cp.ones((1,), cp.float32) if scale is None else cp.from_dlpack(
+                jnp.reshape(scale, (1,)).astype(jnp.float32).block_until_ready())         # (the hand-offs wait: spectrum)
             out = cp.empty((h, w), cp.complex64)
             for (rb0, n), jb in blocks:
                 base = azimuth_base(F1, rb0)
