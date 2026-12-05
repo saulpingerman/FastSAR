@@ -60,6 +60,9 @@ was published on PyPI.
 
 - `products.sicd_meta` with a reader that counts pulse times in GPS seconds (Sentinel-1, start 'GPS <s> s'): times
   from that start and the start in UTC; the absolute times had made the aperture polynomial degenerate.
+- `products.sicd_meta` on a grid whose second axis lies to the right of its first (e1 x e2 down, such as a ground
+  plane with e2 away from a right-looking radar): the columns now run so that row x column is up, the image the view
+  from above and its corners clockwise; they had run the other way.
 
 - `sim.simulate` retries finufft with a looser tolerance when finufft 2.6 refuses the requested one.
 - `fastsar.backproject` on CUDA and JAX: a grid of points [n0, n1, 3] is grouped into tiles of its own indices

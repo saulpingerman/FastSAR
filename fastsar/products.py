@@ -261,14 +261,19 @@ def sicd_meta(out):
     look = scp_l - ant[m]
     rows_e2 = abs(look @ e2) >= abs(look @ e1)
     srow = 1 if look @ (e2 if rows_e2 else e1) > 0 else -1
+    # e1 x e2 up for most grids; a grid whose second axis points to the right of the first (a ground plane with e2
+    # away from a right-looking radar) has it down, and the columns run the other way
+    sup = 1 if np.cross(e1, e2)[2] >= 0 else -1
     if rows_e2:
-        a = img.T[:, ::-1] if srow > 0 else img.T[::-1]
-        urow, ucol = srow * e2 @ R, -srow * e1 @ R
-        scp_pixel = (j0, nx - 1 - i0) if srow > 0 else (ny - 1 - j0, i0)
+        scol = -srow * sup                                      # columns along scol e1
+        a = img.T[::srow, ::scol]
+        urow, ucol = srow * e2 @ R, scol * e1 @ R
+        scp_pixel = (j0 if srow > 0 else ny - 1 - j0, i0 if scol > 0 else nx - 1 - i0)
     else:
-        a = img if srow > 0 else img[::-1, ::-1]
-        urow, ucol = srow * e1 @ R, srow * e2 @ R
-        scp_pixel = (i0, j0) if srow > 0 else (nx - 1 - i0, ny - 1 - j0)
+        scol = srow * sup                                       # columns along scol e2
+        a = img[::srow, ::scol]
+        urow, ucol = srow * e1 @ R, scol * e2 @ R
+        scp_pixel = (i0 if srow > 0 else nx - 1 - i0, j0 if scol > 0 else ny - 1 - j0)
     scp = local_to_ecf(scp_l, meta)
     # aperture position against time
     deg = int(min(5, len(t) - 1))
@@ -290,7 +295,7 @@ def sicd_meta(out):
     along = {1: (out['spx'], out['bandwidth'][0], win[0], None if sup is None else sup[0]),
              2: (out['spy'], out['bandwidth'][1], win[1], None if sup is None else sup[1])}
     (ss_r, bw_r, w_r, lim_r), (ss_c, bw_c, w_c, lim_c) = (along[2], along[1]) if rows_e2 else (along[1], along[2])
-    lim_r, lim_c = flip(lim_r, srow), flip(lim_c, -srow if rows_e2 else srow)
+    lim_r, lim_c = flip(lim_r, srow), flip(lim_c, scol)
 
     def axis(u, ss, bw, kctr, w, lim):
         """One direction's parameters, tied together as SICD defines them: the band's center in the sampled image

@@ -178,7 +178,10 @@ amplitude on a north-up map, and a JSON sidecar (bursts, burst IDs, the tiles' c
 sidecar holding the grid and the deramp: the azimuth spectrum's center of each pixel from geometry (`tops.slc_doppler`:
 the Doppler where the steered beam center crosses it) and per sample its straight-line fit in zero-Doppler time, in
 the form of ESA's deramp function (kt and fdc about the burst's middle line). A SICD of the SLC (RGZERO grid with
-the varying DeltaKCOA) is not written yet.
+the varying DeltaKCOA) is not written yet. The SLC grid's points lie at one height (`height=`). On one development
+burst that left a smooth phase of about a radian against ESA's SLC, which the annotation's geolocation-grid heights
+per pixel removed (other bursts agreed at one height); heights per pixel (a DEM, or the annotation's grid when one
+is given) are to come.
 
 **Elevation pattern and range spreading loss.** With ESA's AUX_CAL and AUX_INS products given
 (`form_sentinel1(aux_cal=, aux_ins=)`, or `slc_burst` and `ground_burst`), each pixel is multiplied by ESA's range
