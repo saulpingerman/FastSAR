@@ -286,6 +286,12 @@ was published on PyPI.
   geolocation of ASF's flavor of the format is not measured.
 - The thresholds of `backend='auto'` were measured on FX files. A TOA file's read transforms the whole vectors of
   the pulses it cuts, which the thresholds do not count.
+- The `cuda` backend of factorized backprojection refuses a history whose plan leaves more than about 200
+  frequency samples per final tile, since its final stage's tables must fit in the GPU's shared memory (99 KB per
+  block on an L4 and an RTX PRO 6000): short cuts of wide-band collections, such as fewer than about 20,000 pulses
+  of a Capella spotlight of 29,161 samples per pulse, where the plan decimates the samples little. The message
+  names `backend='cpu'` or `'jax'`, which form such histories; whole collections are not affected. 0.3.1 has the
+  same limit.
 
 ## [0.3.1] - 2026-11-15
 
