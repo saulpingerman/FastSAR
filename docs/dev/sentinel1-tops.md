@@ -169,7 +169,10 @@ of all subswaths) is formed onto one ground grid, and each pixel takes the pulse
 the center of its band (ESA's deburst cuts overlaps at their middle; the same rule, per pixel). Summing overlapping
 bursts coherently is an option: it widens the band in overlaps but makes the impulse response vary across the image.
 The grid is FastSAR's default ground plane (along and across track, at a height or on a DEM), written as SICD and
-GeoTIFF like the other modes; per-subswath radiometry needs the elevation pattern (below).
+GeoTIFF like the other modes; seamless radiometry across subswaths needs the elevation pattern (below) and a
+normalization of each subswath's processing gain (bandwidth, pulses in the band, window) and instrument gain (receive
+gain, AUX_CAL's absolute calibration constant), which is not done yet: with the pattern applied, burst seams are
+within a few tenths of a dB and subswath seams are not.
 
 As built (milestone 2): `tops.write_ground(out, path)` writes the ground image as SICD (Grid.Type PLANE, one center
 of aperture time for the image: SICD's projection is exact on the plane and approximate off it), a GeoTIFF of the
