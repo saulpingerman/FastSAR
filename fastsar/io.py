@@ -534,7 +534,86 @@ def _assemble(S, tx, rcv, srp, f0, df, notes, sicd, meta, info, first=0, keep=No
     info = dict(info, tx=(tx - origin) @ R.T, rcv=(rcv - origin) @ R.T, ref=cur_ref, fixed_ref=fixed_ref,
                 R=R, origin=origin, srp=s0, srp_pulses=(srp - origin) @ R.T,
                 sicd_transpose=None if sicd is None else grid['transpose'], notes=notes)
+    if info.get('range_window') is not None:    # a reader's offsets from the range of each pulse's own reference point
+        info['range_window'] = ref + np.asarray(info['range_window'], np.float64)
     return out, info
+
+
+def band_on_grid(sc0, scss, fx1, fx2, K, S=None):
+    """The frequency of each pulse's first sample, where the file's own does not hold its band. A CPHD file gives
+    each pulse a sample grid (SC0 + k SCSS for k = 0 .. K - 1) and the band of the transmitted waveform kept on it
+    (FX1 to FX2), which by the standard lies on the grid. ICEYE's files (dwell collections of 2026) state an SC0
+    with which it does not: FX1 falls 4,400 samples before the first one, and the samples hold a band of the stated
+    width in the middle of the array, 572 MHz below where SC0 puts it. Formed with SC0 as stated, an image is in
+    focus at the scene reference point alone: the range of a scatterer comes from the phase's slope over the
+    samples, which SC0 does not enter, and its cross-range from the phase itself, in proportion to the frequency,
+    so a scatterer off the reference point is sought 6% from where its range walk is.
+    Where a pulse's stated band leaves its grid by more than a sample and a thousandth of the samples, the grid is
+    taken with the band's middle, (FX1 + FX2) / 2, on the middle sample K // 2. S [P, K] (the samples, when the
+    whole grid was read): the band they hold is measured (the half-power edges of the mean spectrum of up to 64
+    pulses), and where its middle is more than 1% of K from the middle sample, the grid is taken with the stated
+    band's middle on the measured one instead; samples whose band is not of the stated width (within a tenth)
+    leave SC0 as the file has it, with a warning that says so.
+    -> (SC0 [P], a note or None)."""
+    sc0, scss, fx1, fx2 = (np.asarray(v, np.float64) for v in (sc0, scss, fx1, fx2))
+    lo, hi = (fx1 - sc0) / scss, (fx2 - sc0) / scss
+    fin = np.isfinite(lo) & np.isfinite(hi)
+    tol = 1.0 + 1e-3 * K
+    if not fin.any() or not np.any((lo[fin] < -tol) | (hi[fin] > K - 1 + tol)):
+        return sc0, None
+    k = int(np.flatnonzero(fin)[0])
+    stated = (f'the band the file states (FX1 to FX2: {fx1[k] / 1e9:.5f} to {fx2[k] / 1e9:.5f} GHz) does not lie on its '
+              f'sample grid as SC0 gives it ({sc0[k] / 1e9:.5f} GHz for the first of {K} samples {scss[k] / 1e3:.3f} kHz apart: '
+              f'FX1 at sample {lo[k]:.0f}, FX2 at sample {hi[k]:.0f})')
+    mid, where = float(K // 2), 'the middle sample'
+    if S is not None and S.shape[1] == K:
+        idx = np.unique(np.linspace(0, len(S) - 1, min(len(S), 64)).astype(np.int64))
+        p = np.zeros(K)
+        for i in idx:
+            p += np.abs(S[i]).astype(np.float64) ** 2
+        w = max(1, K // 512)
+        p = np.convolve(p, np.ones(w) / w, 'same')
+        if p.max() > 0:
+            on = np.flatnonzero(p > 0.5 * np.median(p[p > 0.5 * p.max()]))
+            held = (on[-1] - on[0]) * float(np.median(scss[fin]))
+            want = float(np.median((fx2 - fx1)[fin]))
+            if abs(held / want - 1) > 0.1:
+                return sc0, (f'{stated}, and the samples hold a band {held / 1e6:.0f} MHz wide, not the {want / 1e6:.0f} MHz '
+                             'stated: the grid is left as the file gives it, and an image formed on it is in focus at '
+                             'the scene reference point alone if the band lies elsewhere')
+            if abs(0.5 * (on[0] + on[-1]) - K // 2) > 0.01 * K:
+                mid = 0.5 * (on[0] + on[-1])
+                where = f'sample {mid:.0f}, the middle of the band the samples hold'
+    new = np.where(fin, 0.5 * (fx1 + fx2) - mid * scss, sc0)
+    return new, (f'{stated}: the samples hold a band of that width about {where}, and the grid is taken with the stated '
+                 f"band's middle there (first sample {new[k] / 1e9:.5f} GHz)")
+
+
+def range_window(toa1, toa2, df, P):
+    """The slant range the frequency samples of each pulse hold. Samples df apart are periodic in range with the
+    period c / (2 df): they hold one period of slant range and do not say which, and an echo from beyond it would
+    read as one inside it. The period is taken about each pulse's scene reference point. The delay window a file
+    states (TOA1 to TOA2 [P], seconds about the reference point's delay, or None) does not place it: producers fill
+    those fields differently (a window about the reference point in Umbra's files and Capella's spotlights, one
+    that starts at the reference point in ICEYE's, one that drifts past it over a Capella stripmap), while the
+    images of all of them lie about the reference point. A stated window wider than the period is reported: the
+    file's samples cannot hold it. A 2022 Capella dynamic stripmap states 4.2 to 7.1 km beyond the reference point
+    for samples that hold 1.3 km, and its image agrees with the vendor's over the 1.3 km about the reference points
+    and no farther.
+    -> (offset [P] of each pulse's period's center from the range of its reference point (m, one way; zeros), a
+    note or None)."""
+    Ru = C / (2 * df)
+    if toa1 is None or toa2 is None:
+        return np.zeros(P), None
+    r1, r2 = 0.5 * C * np.asarray(toa1, np.float64), 0.5 * C * np.asarray(toa2, np.float64)
+    span = np.where(np.isfinite(r1) & np.isfinite(r2), r2 - r1, -np.inf)
+    k = int(np.argmax(span))
+    if not span[k] > 1.001 * Ru:
+        return np.zeros(P), None
+    return np.zeros(P), (f'the delay window the file states (TOA1 to TOA2: {r1[k]:.0f} to {r2[k]:.0f} m of slant range from '
+                         f'the scene reference point) is wider than the {Ru:.0f} m its frequency spacing holds '
+                         f'(c / (2 df)): the samples are taken to hold the {Ru:.0f} m about each pulse\'s reference '
+                         'point, and form_cphd leaves an image empty beyond it')
 
 
 def read_cphd(cphd, sicd=None, channel=0, meta=False, regrid_tol=1e-3, drop_flagged=False, troposphere=None, phase_sign=None,
@@ -544,7 +623,10 @@ def read_cphd(cphd, sicd=None, channel=0, meta=False, regrid_tol=1e-3, drop_flag
     function's corrections, m), fixed_ref (False when the scene reference point moves and the image needs
     backproject with ref), R (local axes as ECF rows), origin and srp (ECF, m), srp_pulses [P, 3] (each pulse's
     scene reference point, local frame, positions interpolated where the file lacks them), tx_time and rcv_time
-    [P] (s), pulses (the (first, last + 1) kept of the file's), channel_index, sicd_transpose (with a SICD: whether
+    [P] (s), range_window [P] and range_period (the one-way slant range about which each pulse's samples hold one
+    period c / (2 df), and that period in m: the function range_window below; form_cphd leaves pixels beyond it
+    empty, while backproject and form_image take the samples as periodic),
+    pulses (the (first, last + 1) kept of the file's), channel_index, sicd_transpose (with a SICD: whether
     its rows run along range), the channel's polarization and identifier, the collector, core name and radar mode,
     the file's CPHD version, and notes on what was done to the data. Reads CPHD 1.0.x, 1.1.0 and 0.3 (frequency
     domain); a 0.3 file's channels are identified by index or polarization, and its TropoSRP field, whose units 0.3
@@ -820,6 +902,16 @@ def _read_cphd(cphd, sicd, channel, meta, regrid_tol, drop_flagged, troposphere,
         notes.append(f'{int(flagged.sum())} pulses flagged SIGNAL=0 (not normal): ' + ('zeroed' if drop_flagged else 'kept'))
     if troposphere not in (None, True, False, 'model'):
         raise ValueError(f"troposphere must be None, True, False or 'model', not {troposphere!r}")
+    if not v03:
+        fx1, fx2 = pv('FX1'), pv('FX2')
+        if fx1 is not None and fx2 is not None:
+            whole = isinstance(S, np.ndarray) and not (sel and (ka, kb) != (0, Kfile))
+            sc0, gnote = band_on_grid(sc0, scss, np.asarray(fx1, np.float64)[lo:hi], np.asarray(fx2, np.float64)[lo:hi],
+                                      Kfile, S if whole else None)
+            if gnote:
+                import warnings
+                warnings.warn(gnote)
+                notes.append(gnote)
     td = pv('TDTropoSRP') if troposphere is not False and not v03 else None
     td = None if td is None else np.asarray(td, np.float64)[lo:hi]
     if v03 and troposphere is not False:
@@ -852,14 +944,14 @@ def _read_cphd(cphd, sicd, channel, meta, regrid_tol, drop_flagged, troposphere,
         notes.append(f'removed {what} at the SRP (mean {td.mean() * 1e9:.2f} ns, span {np.ptp(td) * 1e9:.3f} ns)')
     f0, df = float(np.median(sc0)), float(np.median(scss))
     t1, t2 = pv('TOA1'), pv('TOA2')
-    if t1 is not None and t2 is not None:
-        span = float(np.nanmax(np.asarray(t2, np.float64)[lo:hi] - np.asarray(t1, np.float64)[lo:hi])) * C / 2
-        if span > C / (2 * df) * 1.001:
-            import warnings
-            msg = (f'valid delay window (TOA1 to TOA2) of {span:.0f} m exceeds the unambiguous range c/(2 df) = '
-                   f'{C / (2 * df):.0f} m: the samples are not a plain frequency-domain phase history and images will alias')
-            warnings.warn(msg)
-            notes.append(msg)
+    woff, wnote = range_window(None if t1 is None else np.asarray(t1, np.float64)[lo:hi],
+                               None if t2 is None else np.asarray(t2, np.float64)[lo:hi], df, P)
+    if td is not None and np.any(td):           # the delay removed above moved every echo c td / 2 nearer
+        woff = woff - 0.5 * C * td
+    if wnote:
+        import warnings
+        warnings.warn(wnote)
+        notes.append(wnote)
     # u - k is linear in k for each pulse, so its largest magnitude is at the first or the last sample
     a_, b_ = (f0 - sc0) / scss, df / scss - 1.0
     shift = float(np.maximum(np.abs(a_), np.abs(a_ + (Kfile - 1) * b_)).max())
@@ -878,6 +970,7 @@ def _read_cphd(cphd, sicd, channel, meta, regrid_tol, drop_flagged, troposphere,
         notes.append(f'resampled per-pulse frequency grids (largest offset {shift:.3g} samples)')
     cpath = 'CollectionInfo' if v03 else 'CollectionID'
     info = dict(tx_time=pv('TxTime')[lo:hi], rcv_time=pv('RcvTime')[lo:hi], pulses=(pa + lo, pa + hi),
+                range_window=woff, range_period=C / (2 * df),
                 polarization=pols[channel], channel=ids[channel], channel_index=channel,
                 mode=_mode_type(r, m, notes), cphd_version=str(getattr(r, 'cphd_version', '') or '') or None,
                 start=_opt(m, 'Global.CollectStart' if v03 else 'Global.Timeline.CollectionStart', _start),
