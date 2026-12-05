@@ -14,6 +14,11 @@ was published on PyPI.
   by -119 dB on the Panama record and by -88 to -95 dB on small simulated scenes; the first level in pulse blocks
   now gives the unblocked image bit for bit, at any block size, where it differed by -72 to -93 dB. The cuda, jax
   and tpu backends filter by direct sums and were not concerned.
+- 0.3.0's polar-format program (`FASTSAR_PFA_PROGRAM=jax`) chooses its kernels and its upload by the device its
+  arrays land on, JAX's default device as it stands, and not by JAX's default backend: a process that started JAX
+  on a GPU and then made the CPU JAX's default device handed arrays on the CPU to the CUDA gather, and CuPy raised
+  a `TypeError` (a known issue of 0.3.1; `tests/test_pfa_paths.py::test_program_choice` failed so on GPU
+  instances).
 
 ## [0.3.1] - 2026-11-15
 

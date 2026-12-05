@@ -773,25 +773,29 @@ def _pfa(S, col, nx, ny, spx, spy, e1, e2, guard=300.0, window=True, support='un
     gather form. The frequency samples are weighted by f_c / f_k so that polar format applies the same spectral
     weighting as backprojection (the polar Jacobian). The compiled program and its geometry arrays are kept per
     collection geometry (the last four), so repeated images of one geometry compile once; the window, the weighting
-    and the scaling run on the device."""
+    and the scaling run on the device. The device is JAX's default device as it stands (pfa2._device), and the
+    program, its kernels (C++ on a CPU device, CUDA on a GPU) and the upload follow it: a process that made its CPU
+    the default after JAX started on a GPU forms on the CPU."""
     import hashlib, sys
     from . import pfa2
     import jax
     import jax.numpy as jnp
     P, K = S.shape
+    dev = pfa2._device()
+    gpu = dev.platform == 'gpu'
     key = (P, K, float(col.fmin), float(col.df), nx, ny, float(spx), float(spy), tuple(e1), tuple(e2), float(guard), bool(window), support,
-           hashlib.sha1(np.ascontiguousarray(col.ant).tobytes()).hexdigest())
+           hashlib.sha1(np.ascontiguousarray(col.ant).tobytes()).hexdigest(), dev)
     with _PFA_LOCK:
         prog = _PFA_PROGRAMS.get(key)
     if prog is None:
         geo = pfa2.geometry(col, nx, ny, spx, spy, e1=e1, e2=e2, guard=guard, support=support)
         dist = pfa2.distortion(col, nx, ny, spx, spy, e1, e2)
-        fn = pfa2.make_pfa(geo, nx, ny, spx, spy, 'taps', None, jax.lax.Precision.HIGHEST, dist=dist)
-        arrs = pfa2.arrays(geo, P, 'taps')
+        fn = pfa2.make_pfa(geo, nx, ny, spx, spy, 'taps', None, jax.lax.Precision.HIGHEST, dist=dist, device=dev)
+        arrs = pfa2.arrays(geo, P, 'taps', device=dev)
         f_k = col.fmin + np.arange(K) * col.df
         wp, wk = _window(P, K) if window else (np.ones(P), np.ones(K))
-        wkf = jnp.asarray((wk * (col.fmin + (K // 2) * col.df) / f_k).astype(np.float32))
-        wpd = jnp.asarray(np.asarray(wp, np.float32))
+        wkf = jax.device_put((wk * (col.fmin + (K // 2) * col.df) / f_k).astype(np.float32), dev)
+        wpd = jax.device_put(np.asarray(wp, np.float32), dev)
 
         @jax.jit
         def prep(Sd):
@@ -806,12 +810,12 @@ def _pfa(S, col, nx, ny, spx, spy, e1, e2, guard=300.0, window=True, support='un
                 _PFA_PROGRAMS.pop(next(iter(_PFA_PROGRAMS)))
             _PFA_PROGRAMS[key] = prog
     fn, (W, alpha, eps_r, shift, eps_a), prep = prog
-    if 'cupy' in sys.modules and jax.default_backend() == 'gpu':
+    if 'cupy' in sys.modules and gpu:
         _mem.cuda_release()                   # blocks and FFT plans CuPy cached are not JAX's to use
     S = np.asarray(S, np.complex64)
-    if jax.default_backend() == 'gpu':
+    if gpu:
         import cupy as cp                                                # upload in row blocks through two pinned
-        dev = cp.empty(S.shape, cp.complex64)                            # staging buffers (several times faster than
+        hist = cp.empty(S.shape, cp.complex64)                           # staging buffers (several times faster than
         rows = max(1, (256 << 20) // max(S.shape[1] * 8, 1))             # JAX's copy from pageable memory, and
         bufs = [_mem._pinned(rows * S.shape[1] * 8) for _ in range(2)]   # without a second host copy of the history)
         stream = cp.cuda.Stream(non_blocking=True)
@@ -822,13 +826,13 @@ def _pfa(S, col, nx, ny, spx, spy, e1, e2, guard=300.0, window=True, support='un
                 events[b].synchronize()
             hb = np.frombuffer(bufs[b], np.complex64, rows * S.shape[1]).reshape(rows, S.shape[1])[:p1 - p0]
             np.copyto(hb, S[p0:p1])
-            dev[p0:p1].set(hb, stream=stream)
+            hist[p0:p1].set(hb, stream=stream)
             events[b] = cp.cuda.Event(); events[b].record(stream)
         stream.synchronize()
         del bufs
-        Sd = jax.dlpack.from_dlpack(dev)
+        Sd = jax.dlpack.from_dlpack(hist)
     else:
-        Sd = jax.device_put(S)
+        Sd = jax.device_put(S, dev)
     re, im, scale = prep(Sd)
     out = fn(re, im, W, alpha, eps_r, shift, eps_a, scale)               # scaled on the device
     if type(out).__module__.startswith('cupy'):                          # the CUDA gather wrote a CuPy image
