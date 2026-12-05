@@ -451,15 +451,17 @@ _TOA_BLOCK = 8            # megabytes of delay samples (complex64) a worker of _
 def _toa_read(r, channel, direct, tg, pa, P, ka, K, conj, S):
     """The vectors pa .. pa + P - 1 of a time-of-arrival channel into S [P, K] complex64 as the frequency samples
     ka .. ka + K - 1 of the grid tg (_toa_grid), less the phase of the delay of sample 0, which is the caller's
-    ramp (fastsar.toa has the transform and its source in the standard). In blocks of pulses on all cores, each
-    worker with its own few megabytes: the file's samples through the memory map to complex64 (byte order, AmpSF
+    ramp (fastsar.toa has the transform and its source in the standard). In blocks of pulses on the host's threads
+    (quick._workers: the CPUs the process may use, OMP_NUM_THREADS, a control group's quota), each worker with its
+    own few megabytes: the file's samples through the memory map to complex64 (byte order, AmpSF
     with the transform's 1 / N, the conjugation of a file with SGN = +1, zeros for samples that are not finite),
     one transform per vector, and the band's bins into S; a block stays in a core's cache from the file to S, and
     the whole vectors are never held. (Blocks of 256 MB with each of the three passes on all cores in turn took
     twice as long on a 2.9 GB file.) direct: _cphd1_samples' map and scales, or None (a reader without a map: its
     read_chip). -> (empty [P] uint8, 1 for a vector that holds nothing; the bytes read from the file)."""
+    import queue
     import scipy.fft as sf
-    from .patches import _ncpu, _rows_with
+    from .quick import _blocks, _workers
     N = int(tg['N'])
     m0 = tg['first'] + ka - N // 2                  # the first transform bin kept, the zero bin (fx_C) at 0
     nneg = int(min(max(-m0, 0), K))                 # the kept bins below the zero bin lie at the transform's end
@@ -469,7 +471,8 @@ def _toa_read(r, channel, direct, tg, pa, P, ka, K, conj, S):
         sig, amp = direct
         isz, isfloat = sig.dtype.itemsize, sig.dtype.kind == 'f'
         scale = np.full(P, 1.0 / N, np.float32) if amp is None else (np.asarray(amp, np.float64) / N).astype(np.float32)
-    rows = int(max(1, min((_TOA_BLOCK << 20) // (8 * N), -(-P // (2 * _ncpu())))))
+    workers = _workers()
+    rows = int(max(1, min((_TOA_BLOCK << 20) // (8 * N), -(-P // (2 * workers)))))
 
     def blk(sl, b):
         n = sl.stop - sl.start
@@ -492,7 +495,17 @@ def _toa_read(r, channel, direct, tg, pa, P, ka, K, conj, S):
             out[:, :nneg] = F[:, N + m0:N + m0 + nneg]
         if nneg < K:
             out[:, nneg:] = F[:, max(m0, 0):m0 + K]
-    _rows_with(blk, P, lambda: np.empty((rows, N), np.complex64), chunk=rows)
+    scratch = queue.SimpleQueue()                   # made here: what a worker thread allocates stays in its arena
+    for _ in range(min(workers, -(-P // rows))):
+        scratch.put(np.empty((rows, N), np.complex64))
+
+    def run(sl):
+        b = scratch.get()
+        try:
+            blk(sl, b)
+        finally:
+            scratch.put(b)
+    _blocks(run, P, rows)
     return empty, int(P) * N * 2 * isz
 
 
