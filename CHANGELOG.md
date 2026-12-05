@@ -18,7 +18,7 @@ was published on PyPI.
   written as an FX file and as a TOA file gives the same history and the same images to float32 rounding (-124 to
   -143 dB) by `form_cphd`, `process_cphd` and `quicklook`, and so does a Capella spotlight rewritten in the TOA
   domain (-129 to -139 dB). The transform is one FFT per pulse on all cores in the pass that reads the file (a
-  read takes two to four times an FX file's); the CUDA quick look transforms the file's own samples on the GPU.
+  read takes about twice an FX file's: 0.60 s against 0.29 s for 10,000 pulses of 36,450 samples on 12 threads); the CUDA quick look transforms the file's own samples on the GPU.
   A quick look reads the pulses of its cut whole, since a band is cut from whole vectors. `samples=`
   counts in the frequencies kept, and `meta['domain']` says which domain the file is in. A TOA file of CPHD 0.3,
   one sampled more coarsely than its band, and one with a compressed signal block are refused. No public TOA
