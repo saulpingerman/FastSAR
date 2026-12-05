@@ -57,7 +57,7 @@ was published on PyPI.
     and polarisation relative to its mode (`sentinel1.beam_gain`) and ESA's choice of nadir;
   - for an azimuth band or window other than ESA's, what the antenna's azimuth pattern (AUX_CAL's) lets through
     beyond the uniform aperture's that the kernel divides by.
-- `form_sentinel1(window='esa', range_window='esa')`: ESA's Hamming window of each subswath on the ground image
+- `form_sentinel1(window='esa', range_hamming='esa')`: ESA's Hamming window of each subswath on the ground image
   (the default stays unweighted).
 - `form_sentinel1(noise=True)`: the receiver's noise in the image on the quicklook's looks (`noise_quicklook`; the
   noise-equivalent beta nought when calibrated), from each burst's noise-only packets and the gains of its

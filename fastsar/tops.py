@@ -40,7 +40,7 @@ def _on_threads(fn, n, chunk, align=1, offset=0):
         list(pool.map(lambda ab: fn(*ab), pieces))
 
 
-def _range_window(S, coefficient):
+def _range_hamming(S, coefficient):
     """S [P, K] weighted by a generalized Hamming window over the band (coefficient a; None: unweighted)."""
     if coefficient is None:
         return np.asarray(S, np.complex64)
@@ -67,11 +67,11 @@ class BurstFormer:
     device for 'cuda') until release(). Both devices work in single precision by block of 256 pixels (block centers
     and their terms per pulse in float64, the pixels' offsets in float32; about -65 dB of float64);
     precision='float64' on 'cpu' is backproject's reference kernel. plane() forms any part of a plane grid; window: the azimuth window (None a
-    rectangle, FastSAR's unweighted product; ('hamming', 0.75) ESA's); range_window a Hamming coefficient for the
+    rectangle, FastSAR's unweighted product; ('hamming', 0.75) ESA's); range_hamming a Hamming coefficient for the
     range band (None: unweighted); bandwidth the processed Doppler band (Hz; default ESA's for the subswath)."""
     CHUNK = 256
 
-    def __init__(self, col, meta, *, backend='auto', bandwidth=None, window=None, range_window=None, antenna_length=12.3,
+    def __init__(self, col, meta, *, backend='auto', bandwidth=None, window=None, range_hamming=None, antenna_length=12.3,
                  moving_receiver=True, doppler_shift=True, upsample=8, precision='float32'):
         from . import bp
         from .api import _backend
@@ -85,7 +85,7 @@ class BurstFormer:
         self.P = P
         self.beam = bp._beam(s1.tops_beam(meta, bandwidth=bandwidth, window=_hamming(window), antenna_length=antenna_length,
                                           moving_receiver=moving_receiver, doppler_shift=doppler_shift), P)
-        self.S = _range_window(col['S'], range_window)
+        self.S = _range_hamming(col['S'], range_hamming)
         self.tx = np.ascontiguousarray(meta['tx'], np.float64)
         self.rcv = np.ascontiguousarray(meta['rcv'], np.float64)
         self.ref = np.ascontiguousarray(meta['ref'], np.float64)
@@ -244,19 +244,19 @@ class BurstFormer:
         return ore.reshape(nb, 256), oim.reshape(nb, 256)
 
 
-def ground_burst(col, meta, origin, nx, ny, spx, spy, e1, e2, *, backend='auto', window=None, range_window=None,
+def ground_burst(col, meta, origin, nx, ny, spx, spy, e1, e2, *, backend='auto', window=None, range_hamming=None,
                  bandwidth=None, antenna_length=12.3, moving_receiver=True, doppler_shift=True):
     """One burst (io.read_sentinel1(..., burst=k, meta=True)) on the ground grid origin + i spx e1 + j spy e2 (local
     frame, e1 along the track) by exact backprojection (BurstFormer, whose keywords these are) -> image [nx, ny]
     complex64."""
-    f = BurstFormer(col, meta, backend=backend, bandwidth=bandwidth, window=window, range_window=range_window,
+    f = BurstFormer(col, meta, backend=backend, bandwidth=bandwidth, window=window, range_hamming=range_hamming,
                     antenna_length=antenna_length, moving_receiver=moving_receiver, doppler_shift=doppler_shift)
     img = f.plane(origin, nx, ny, spx, spy, e1, e2)
     f.release()
     return img.get() if hasattr(img, 'get') else img
 
 
-def slc_burst(col, meta, points, *, ranges=None, backend='auto', bandwidth=None, window=0.75, range_window=0.75,
+def slc_burst(col, meta, points, *, ranges=None, backend='auto', bandwidth=None, window=0.75, range_hamming=0.75,
               antenna_length=12.3, moving_receiver=True, doppler_shift=True, wavelength=None, aux_cal=None, aux_ins=None,
               aux_pp1=None, nadir=None):
     """One burst by exact backprojection on the points [..., 3] (local frame) of an SLC grid of zero-Doppler lines
@@ -273,7 +273,7 @@ def slc_burst(col, meta, points, *, ranges=None, backend='auto', bandwidth=None,
     from .bp import backproject
     beam = s1.tops_beam(meta, bandwidth=bandwidth, window=window, antenna_length=antenna_length,
                         moving_receiver=moving_receiver, doppler_shift=doppler_shift)
-    S = _range_window(col['S'], range_window)
+    S = _range_hamming(col['S'], range_hamming)
     pts = np.asarray(points, np.float64)
     img = backproject(S, meta['tx'], col['fmin'], col['df'], pts, rcv=meta['rcv'], ref=meta['ref'], backend=backend,
                       window=False, beam=beam)
@@ -281,7 +281,7 @@ def slc_burst(col, meta, points, *, ranges=None, backend='auto', bandwidth=None,
     R0 = _zero_doppler_range(meta, pts) if ranges is None else np.asarray(ranges, np.float64)
     img = img * np.exp(-4j * np.pi * R0 / lam)
     img = img * ((s1.DN_SCALE[meta['burst']['name'][:2]] if aux_cal is not None else 1.0) *
-                 _radiometry_map(meta, pts, aux_cal, aux_ins, bandwidth=bandwidth, window=window, range_window=range_window,
+                 _radiometry_map(meta, pts, aux_cal, aux_ins, bandwidth=bandwidth, window=window, range_hamming=range_hamming,
                                  aux_pp1=aux_pp1, nadir=nadir))
     return img.astype(np.complex64)
 
@@ -565,7 +565,7 @@ def _band_gain(meta, pattern, bandwidth, a, R, antenna_length=12.3):
     return np.interp(R, rr, out) if len(rr) > 1 else np.full(R.shape, out[0])
 
 
-def radiometry(meta, pts, aux_cal=None, aux_ins=None, *, bandwidth=None, window=None, range_window=None, maps=None, height=None,
+def radiometry(meta, pts, aux_cal=None, aux_ins=None, *, bandwidth=None, window=None, range_hamming=None, maps=None, height=None,
                aux_pp1=None, nadir=None):
     """The factor [M] (complex64) that takes a burst's backprojected image (BurstFormer, slc_burst with the same
     bandwidth and windows) at points [M, 3] (local frame) to beta nought: |image factor|^2 is the radar brightness,
@@ -607,7 +607,7 @@ def radiometry(meta, pts, aux_cal=None, aux_ins=None, *, bandwidth=None, window=
         az = aux_cal.get(('azimuth', b['name'], pol))
     el = s1.range_gain(meta, pts, aux_cal, aux_ins, pol, spreading=False, height=height, nadir=nadir)
     el = el / np.sqrt(s1.element_gain(m['psi'], None if az is None else az.get('element')))
-    aw, rw = _hamming(window), 1.0 if range_window is None else float(range_window)
+    aw, rw = _hamming(window), 1.0 if range_hamming is None else float(range_hamming)
     if az is not None and az.get('array') is not None and b['name'] in s1.ESA_PROCESSING:
         # the kernel divides the band by a uniform aperture's pattern, and the antenna's is a little wider: the
         # constants were found under ESA's band and window, so a different band or window takes the difference
@@ -623,7 +623,7 @@ def radiometry(meta, pts, aux_cal=None, aux_ins=None, *, bandwidth=None, window=
     return np.where(np.isfinite(f), f, 0).astype(np.complex64)
 
 
-def noise_floor(meta, maps, factor, *, bandwidth=None, window=None, range_window=None, antenna_length=12.3):
+def noise_floor(meta, maps, factor, *, bandwidth=None, window=None, range_hamming=None, antenna_length=12.3):
     """The receiver's noise in a burst's image, as mean power per pixel after `factor` (radiometry's, at the points
     of `maps`; in beta nought with the AUX files: the noise-equivalent beta nought), [M] float32. The burst's own
     noise-only windows give the power of a raw sample (meta['burst']['noise_power'], the first RANK packets); a
@@ -637,7 +637,7 @@ def noise_floor(meta, maps, factor, *, bandwidth=None, window=None, range_window
     B = float(s1.AZIMUTH_BANDWIDTH[b['name']] if bandwidth is None else bandwidth)
     spec = np.asarray(b['noise_spectrum'], np.float64)
     K = len(spec)
-    wr = np.ones(K) if range_window is None else float(range_window) - (1 - float(range_window)) * np.cos(2 * np.pi * np.arange(K) / (K - 1))
+    wr = np.ones(K) if range_hamming is None else float(range_hamming) - (1 - float(range_hamming)) * np.cos(2 * np.pi * np.arange(K) / (K - 1))
     profile = float(b['noise_power']) * float(b['samples']) * float(np.sum(spec * wr ** 2))
     a = _hamming(window)
     c0, c1 = meta['beam']['band']
@@ -722,7 +722,7 @@ def _reframe(col, meta, frame):
 
 
 def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=None, grid='ground', spacing=(10.0, 5.0),
-                   height=None, backend='auto', window=None, range_window=None, troposphere=None, annotation=None, quicklook=None,
+                   height=None, backend='auto', window=None, range_hamming=None, troposphere=None, annotation=None, quicklook=None,
                    keep_image=True, image=None, progress=None, aux_cal=None, aux_ins=None, overlap='select', strip=1024,
                    dem=None, aux_pp1=None, nadir=None, noise=False):
     """Sentinel-1 IW or EW bursts from a Level-0 product (path as io.read_sentinel1) formed by exact backprojection
@@ -743,7 +743,7 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
     every burst whose whole processed band covers the pixel, coherently). The bursts are formed one after the other,
     each over the pixels it supplies, in strips of `strip` lines along the track; window: the azimuth window over
     ESA's processed band (None: unweighted; 'esa': ESA's Hamming window of each subswath, sentinel1.ESA_PROCESSING;
-    ('hamming', a) one coefficient for all), range_window a Hamming coefficient for the range band (None:
+    ('hamming', a) one coefficient for all), range_hamming a Hamming coefficient for the range band (None:
     unweighted; 'esa' each subswath's). With aux_cal and aux_ins (ESA's AUX_CAL and AUX_INS products) the image is
     in beta nought (radiometry), seamless across bursts and subswaths, and the receiver's gain variation is taken
     out of the raw samples (io.read_sentinel1's aux_ins); with aux_pp1 too (ESA's AUX_PP1) each beam takes ESA's
@@ -777,7 +777,7 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
         aux_pp1 = s1.read_aux_pp1(aux_pp1)
     # the windows of a burst: ESA's of its subswath, or the ones given
     win = lambda name: ('hamming', s1.ESA_PROCESSING[name][1]) if isinstance(window, str) and window == 'esa' else window
-    rwin = lambda name: s1.ESA_PROCESSING[name][2] if isinstance(range_window, str) and range_window == 'esa' else range_window
+    rwin = lambda name: s1.ESA_PROCESSING[name][2] if isinstance(range_hamming, str) and range_hamming == 'esa' else range_hamming
     import time
     from . import io
     from .api import _backend
@@ -812,7 +812,7 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
             pts = zero_doppler_grid(meta, g['times'], g['ranges'], height=hts)
             t2 = time.perf_counter()
             band, aw, rw = s1.ESA_PROCESSING[b['name']]
-            img = slc_burst(col, meta, pts, ranges=g['ranges'], backend=backend, bandwidth=band, window=aw, range_window=rw,
+            img = slc_burst(col, meta, pts, ranges=g['ranges'], backend=backend, bandwidth=band, window=aw, range_hamming=rw,
                             aux_cal=aux_cal, aux_ins=aux_ins, aux_pp1=aux_pp1, nadir=nadir)
             t3 = time.perf_counter()
             results.append(dict(image=img, grid=g, burst=meta['burst'], notes=meta['notes'], meta=meta, points=pts,
@@ -887,12 +887,12 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
         sc = np.maximum(mp['az'], mp['rg'])
         sc = np.where(np.isfinite(sc), sc, 10.0).astype(np.float32).reshape(len(gi), len(gj))
         gain = radiometry(m, pts, aux_cal, aux_ins, bandwidth=band, window=win(m['burst']['name']),
-                          range_window=rwin(m['burst']['name']), maps=mp, aux_pp1=aux_pp1, nadir=nadir,
+                          range_hamming=rwin(m['burst']['name']), maps=mp, aux_pp1=aux_pp1, nadir=nadir,
                           height=height if dem is None else dem).reshape(len(gi), len(gj))
         nz = None
         if noise:
             nz = noise_floor(m, mp, gain.ravel(), bandwidth=band, window=win(m['burst']['name']),
-                             range_window=rwin(m['burst']['name']))
+                             range_hamming=rwin(m['burst']['name']))
             nz = None if nz is None else nz.reshape(len(gi), len(gj))
         return dict(i0=i0, i1=i1, j0=j0, j1=j1, gi=int(gi[0]), gj=int(gj[0]), score=sc, gain=gain, noise=nz)
     with ThreadPoolExecutor(host_threads) as pool:        # the bursts' maps side by side on the host, then to the device
@@ -918,7 +918,7 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
         tb = time.perf_counter()
         name_k = metas[k]['burst']['name']
         former = BurstFormer(cols[k], metas[k], backend=backend, bandwidth=s1.ESA_PROCESSING[name_k][0],
-                             window=win(name_k), range_window=rwin(name_k))
+                             window=win(name_k), range_hamming=rwin(name_k))
         nbrs = [j for j in range(len(cm)) if j != k and cm[j]['i0'] < c['i1'] and cm[j]['i1'] > c['i0']
                 and cm[j]['j0'] < c['j1'] and cm[j]['j1'] > c['j0']]
         npix = 0
@@ -1304,7 +1304,7 @@ def write_slc(result, path, *, formats=('sicd',), meta=None, height=0.0):
                 first_line_time_gps=float(g['times'][0]), line_interval=float(g['dt']), lines=int(img.shape[0]),
                 first_sample_two_way_time=float(g['taus'][0]), sampling_rate=float(g['fs']), samples=int(img.shape[1]),
                 phase_convention='ESA: pixel times exp(-j 4 pi R0 / lambda), R0 the slant range of its sample',
-                processing=dict(zip(('azimuth_band_hz', 'azimuth_window', 'range_window'), s1.ESA_PROCESSING[b['name']])),
+                processing=dict(zip(('azimuth_band_hz', 'azimuth_hamming', 'range_hamming'), s1.ESA_PROCESSING[b['name']])),
                 radiometry=('ESA digital numbers: |DN|^2 = beta nought times %g^2' % s1.DN_SCALE[b['name'][:2]]
                             if result.get('radiometry') == 'dn' else 'not calibrated'),
                 notes=result.get('notes'))

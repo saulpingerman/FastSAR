@@ -713,9 +713,9 @@ def test_noise_floor(tops, monkeypatch, tmp_path):
     ok = (mp['az'] < 0.9) & (mp['rg'] < 0.9)
     assert ok.sum() > 3000
     for window, rw in ((None, None), (('hamming', 0.75), 0.75)):
-        f = ftops.BurstFormer(coln, meta, backend='cpu', bandwidth=BAND, window=window, range_window=rw)
+        f = ftops.BurstFormer(coln, meta, backend='cpu', bandwidth=BAND, window=window, range_hamming=rw)
         got = np.abs(f.plane(origin, nx, ny, spx, spy, e1, e2).ravel()[ok]) ** 2
-        want = ftops.noise_floor(m2, mp, np.ones(len(pts)), bandwidth=BAND, window=window, range_window=rw)[ok]
+        want = ftops.noise_floor(m2, mp, np.ones(len(pts)), bandwidth=BAND, window=window, range_hamming=rw)[ok]
         assert got.mean() == pytest.approx(want.mean(), rel=0.06), window
     assert ftops.noise_floor(dict(meta, burst=dict(meta['burst'], noise_power=None)), mp, np.ones(len(pts)), bandwidth=BAND) is None
     with pytest.raises(ValueError, match='quicklook'):

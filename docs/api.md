@@ -80,7 +80,7 @@
   azimuth beam center), `bursts`, `notes`, `meta`, `seconds`. `fastsar.scansar` also has `burst_power`,
   `footprint` and `pattern`.
 - `form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=None, grid='ground', spacing=(10.0, 5.0),
-  height=None, backend='auto', window=None, range_window=None, troposphere=None, annotation=None, quicklook=None,
+  height=None, backend='auto', window=None, range_hamming=None, troposphere=None, annotation=None, quicklook=None,
   keep_image=True, image=None, progress=None, aux_cal=None, aux_ins=None, overlap='select', strip=1024, dem=None,
   aux_pp1=None, nadir=None, noise=False)`: the IW or
   EW bursts of a Sentinel-1 Level-0 product by exact backprojection, on the `'cpu'` or `'cuda'` backend
@@ -88,7 +88,7 @@
   ground plane (`spacing` along and across the track, m), each pixel from the burst and subswath it lies most
   centrally in (`overlap='sum'` adds overlapping bursts coherently); with ESA's `aux_cal` and `aux_ins` products
   the image is in beta nought (`aux_pp1` adds ESA's gain of each beam, `dem` the surface for the elevation
-  pattern's angle); `window='esa'` and `range_window='esa'` weight it with ESA's Hamming windows (the default is
+  pattern's angle); `window='esa'` and `range_hamming='esa'` weight it with ESA's Hamming windows (the default is
   unweighted); `image=<path>` forms into a memory-mapped `.npy` file; `noise=True` adds the receiver's noise on the
   quick look's looks (`noise_quicklook`, the noise-equivalent beta nought when calibrated; `tops.noise_floor`).
   Returns `image`, `origin`, `e1`, `e2`, `spx`, `spy`, `meta`, `bursts`, `burst_ids`, `regions`, `timing`, `notes`
