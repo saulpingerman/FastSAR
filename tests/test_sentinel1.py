@@ -58,6 +58,64 @@ def test_bypass_packet():
     assert bad == 0 and np.allclose(out[0], [5 - 1j, 2 + 100j, -17 + 0j, 4 - 100j, 300 + 511j, -6 + 7j])
 
 
+def test_fdbaq_random_packets():
+    """Packets of random symbols over several blocks, every bit rate code and threshold index, of lengths that put
+    the end of the stream at every place in the decoder's reading window: each sample is the value its (bit rate
+    code, threshold index, sign, magnitude code) has in a one-block packet that lists the codes; several packets in
+    one call; and a stream cut anywhere is reported."""
+    rng = np.random.default_rng(3)
+
+    def packet(brc, thidx, sign, mag):                      # sign, mag [4, nq]
+        nq = sign.shape[1]
+        out = ''
+        for ch in range(4):
+            b = ''
+            for blk in range(len(brc)):
+                if ch == 0:
+                    b += format(brc[blk], '03b')
+                if ch == 2:
+                    b += format(thidx[blk], '08b')
+                for i in range(128 * blk, min(nq, 128 * blk + 128)):
+                    b += str(sign[ch, i]) + s1.HUFFMAN[brc[blk]][mag[ch, i]]
+            out += align(b)
+        return bits_to_bytes(out)
+
+    def value(brc, thidx):                                   # the value of each magnitude code, sign 0
+        n = len(s1.HUFFMAN[brc])
+        m = np.tile(np.arange(n), (4, 1))
+        out, bad = one_packet(packet([brc], [thidx], np.zeros((4, n), int), m), 12, n)
+        assert bad == 0
+        return out[0, 0::2].real                             # the IE channel of the n quads
+
+    users, quads, wants = [], [], []
+    for trial in range(40):
+        nq = int(rng.integers(1, 700))
+        nb = -(-nq // 128)
+        brc, thidx = rng.integers(0, 5, nb), rng.integers(0, 256, nb)
+        mag = np.stack([np.concatenate([rng.integers(0, len(s1.HUFFMAN[brc[b]]), min(128, nq - 128 * b)) for b in range(nb)]) for _ in range(4)])
+        sign = rng.integers(0, 2, (4, nq))
+        vals = [value(int(brc[b]), int(thidx[b])) for b in range(nb)]
+        v = np.stack([np.array([vals[i // 128][mag[ch, i]] for i in range(nq)]) * (1 - 2 * sign[ch]) for ch in range(4)])
+        want = np.empty(2 * nq, complex)
+        want[0::2], want[1::2] = v[0] + 1j * v[2], v[1] + 1j * v[3]      # IE, QE; IO, QO
+        user = packet(brc, thidx, sign, mag)
+        out, bad = one_packet(user, 12, nq)
+        assert bad == 0 and np.allclose(out[0], want, rtol=1e-6), trial
+        users.append(user); quads.append(nq); wants.append(want)
+        if trial < 12:                                       # a stream cut anywhere is reported
+            assert one_packet(user[:int(rng.integers(1, len(user)))], 12, nq)[1] == 1
+    # all the packets in one call, rows padded to the longest
+    data = b''.join(users)
+    off = np.cumsum([0] + [len(u) for u in users[:-1]])
+    hdr = dict(quads=np.array(quads), user_offset=off, user_length=np.array([len(u) for u in users]), baq_mode=np.full(len(users), 12))
+    out, bad = s1.decode_user_data(data, hdr, np.arange(len(users)))
+    assert bad == 0 and out.shape == (len(users), 2 * max(quads))
+    for k, w in enumerate(wants):
+        assert np.allclose(out[k, :len(w)], w, rtol=1e-6) and not out[k, len(w):].any()
+    with pytest.raises(ValueError, match='beyond the end'):
+        s1.decode_user_data(data[:-1], hdr, np.arange(len(users)))
+
+
 def test_truncated_stream():
     """A user data field shorter than its codes is reported, not read past."""
     user = bits_to_bytes(align('010' + '0' + '111110'))

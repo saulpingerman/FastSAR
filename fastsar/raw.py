@@ -46,9 +46,19 @@ def fx_history(rc, fs, fc, tau0, tau_ref, bandwidth, margin=1.0, workers=-1):
     fb = fb[k0:k1]
     tau0 = np.broadcast_to(np.asarray(tau0, np.float64), (P,))
     tau_ref = np.asarray(tau_ref, np.float64)
-    S = X[:, k0:k1]
-    S *= np.exp(2j * np.pi * (fc * tau_ref[:, None] + fb[None, :] * (tau_ref - tau0)[:, None]))
-    return S.astype(np.complex64), float(fc + fb[0]), float(fs / n)
+    S = X[:, k0:k1].astype(np.complex64)
+    # the phase 2 pi (fc tau_ref + fb (tau_ref - tau0)) in cycles, reduced to within half a cycle in float64 (fc tau_ref
+    # is tens of millions of cycles), then its cosine and sine in float32: a seventh of the time of a complex128
+    # exponential, 4e-7 rad from it
+    ph = np.multiply.outer(tau_ref - tau0, fb)
+    ph += np.mod(fc * tau_ref, 1.0)[:, None]
+    ph -= np.rint(ph)
+    ph = (2.0 * np.pi * ph).astype(np.float32)
+    rot = np.empty(S.shape, np.complex64)
+    np.cos(ph, out=rot.real)
+    np.sin(ph, out=rot.imag)
+    S *= rot
+    return S, float(fc + fb[0]), float(fs / n)
 
 
 def hermite_orbit(t_sv, pos, vel):

@@ -324,19 +324,29 @@ def test_burst_former(tops, backend, precision, monkeypatch):
         assert _err_db(x, y) < (-150 if precision == 'float64' else -55), kw
 
 
-def _aux_files(tmp_path, swaths=('IW2',), phi=0.0):
-    """AUX_CAL and AUX_INS look-alikes: a pattern of modulus one and phase phi for each swath."""
-    vals = ' '.join(f'{np.cos(phi):.9f} {np.sin(phi):.9f}' for _ in range(601))
+def _aux_files(tmp_path, swaths=('IW2',), phi=0.0, slope=0.0, element=None, rx=None):
+    """AUX_CAL and AUX_INS look-alikes: for each swath an elevation pattern of phase phi and of modulus one, or of
+    `slope` dB (two way) per degree; element: an azimuth element pattern (two-way dB at the angles -3, 0, 3 degrees);
+    rx: (gain trend coefficients, gain overshoot coefficients) of the receiver's gain variation, receiving V."""
+    m = 10.0 ** (slope * (np.arange(601) - 300) * 0.05 / 10.0)
+    vals = ' '.join(f'{a * np.cos(phi):.9f} {a * np.sin(phi):.9f}' for a in m)
+    el = ('' if element is None else '<azimuthAntennaElementPattern><azimuthAngleIncrement>3.0</azimuthAngleIncrement>'
+          f'<values count="3">{" ".join(str(v) for v in element)}</values></azimuthAntennaElementPattern>')
     cal = tmp_path / 's1z-aux-cal.xml'
     cal.write_text('<auxiliaryCalibration><calibrationParamsList>' + ''.join(
         f'<calibrationParams><swath>{sw}</swath><polarisation>VV</polarisation><elevationAntennaPattern><elevationAngleIncrement>0.05'
-        f'</elevationAngleIncrement><values count="1202">{vals}</values></elevationAntennaPattern></calibrationParams>' for sw in swaths)
+        f'</elevationAngleIncrement><values count="1202">{vals}</values></elevationAntennaPattern>{el}</calibrationParams>' for sw in swaths)
         + '</calibrationParamsList></auxiliaryCalibration>')
+    rxv = ('' if rx is None else '<swathParamsList>' + ''.join(
+        f'<swathParams><swath>{sw}</swath><rxVariationCorrectionParamsList count="1"><rxVariationCorrectionParams><rxPolarisation>V'
+        f'</rxPolarisation><gainTrendCoefficients count="8">{" ".join(repr(float(v)) for v in rx[0])}</gainTrendCoefficients>'
+        f'<gainOvershootCoefficients count="5">{" ".join(repr(float(v)) for v in rx[1])}</gainOvershootCoefficients>'
+        '</rxVariationCorrectionParams></rxVariationCorrectionParamsList></swathParams>' for sw in swaths) + '</swathParamsList>')
     ins = tmp_path / 's1z-aux-ins.xml'
     ins.write_text('<auxiliaryInstrument><radarFrequency>5405000454.33435</radarFrequency><deltaTSuppr>1.0656799e-06</deltaTSuppr>'
                    '<deltaTXLatch>1.438696e-06</deltaTXLatch><referenceAntennaAngle>29.45</referenceAntennaAngle><referenceHeight>711700'
                    '</referenceHeight><rollSteeringSensitivity>5.66e-005</rollSteeringSensitivity><swstBias>-6.4e-09</swstBias>'
-                   '<azimuthTimeBias>-6.6e-05</azimuthTimeBias></auxiliaryInstrument>')
+                   f'<azimuthTimeBias>-6.6e-05</azimuthTimeBias>{rxv}</auxiliaryInstrument>')
     return str(cal), str(ins)
 
 
@@ -369,7 +379,7 @@ def test_radiometry(tmp_path, chirp_us, prf, band):
     fac = ftops.radiometry(meta, x, cal, ins, bandwidth=BAND)[0]
     Br = abs(b['chirp_rate']) * b['chirp_length']
     want = (mp['R'][0] / 800e3) ** 2 / gain * np.sqrt(BAND / ftops._ground_speed(meta) * 2 * Br / 299792458.0)
-    assert abs(fac) == pytest.approx(want * s1.BETA_CALIBRATION['default'], rel=1e-6)
+    assert abs(fac) == pytest.approx(want, rel=1e-6) and s1.beta_constant(meta['collector'], 'IW') == (1.0, None)
 
 
 def test_beam_gate_equivalent(tops, monkeypatch):
@@ -477,6 +487,197 @@ def test_aux_range_gain(tmp_path):
     assert np.allclose(s1.range_gain(meta, pts, c, i, 'VV', spreading=False), np.exp(-1j * phi), rtol=1e-6)
 
 
+def test_receiver_gain(tops, tmp_path):
+    """ESA's model of the receiver's gain over the sampling window: the trend in dB against the time since the end
+    of the pulse, the overshoot against the time since the first sample; read from an AUX_INS look-alike, the reader
+    divides it out of the raw samples."""
+    ts = np.arange(64) / 50.0                                   # microseconds at 50 MHz
+    co = (np.array([-1.5, 0, 0, 0, 0, 3.0, 0, 0]), np.array([0.2, 0.05, 0.1, 0.004, 0.3]))
+    g = s1.receiver_gain(co, 100e-6, 50e-6, 64, 50e6)
+    assert np.allclose(20 * np.log10(g), -0.5 + 0.2 * np.exp(-0.05 * ts) * np.sin(0.004 * ts + 0.3) + 0.1, atol=1e-9)
+    ramp = (np.array([0.0, 1e-3, 0, 0, 0, 1.0, 0, 0]), np.zeros(5))
+    t1 = ts[:4] + (100e-6 + s1.T_SUPPRESSED - 50e-6) * 1e6
+    assert np.allclose(20 * np.log10(s1.receiver_gain(ramp, 100e-6, 50e-6, 4, 50e6)), 1e-3 * t1, atol=1e-12)
+    flat = (np.array([-3.0, 0, 0, 0, 0, 3.0, 0, 0]), np.zeros(5))              # -1 dB over the whole window
+    _, ins = _aux_files(tmp_path, rx=flat)
+    assert np.allclose(s1.read_aux_ins(ins)['rx_variation'][('IW2', 'V')][0], flat[0])
+    col0, _ = io.read_sentinel1(tops['path'], swath='IW2', burst=0, meta=True, height=h0)
+    col1, m1 = io.read_sentinel1(tops['path'], swath='IW2', burst=0, meta=True, height=h0, aux_ins=ins)
+    assert np.allclose(col1['S'], col0['S'] * 10 ** (1 / 20), rtol=1e-5, atol=1e-6 * np.abs(col0['S']).max())
+    assert any('gain variation divided out' in n for n in m1['notes'])
+    _, m2 = io.read_sentinel1(tops['path'], swath='IW1', burst=0, meta=True, height=h0, aux_ins=ins)
+    assert any('no receiver gain variation' in n for n in m2['notes'])
+
+
+def _aux_pp1(tmp_path, gains=(3.0e6, 3.1e6, 3.3e6, 3.4e6), flag='true'):
+    """An AUX_PP1 look-alike: the IW SLC product's gains of IW2 (HH, HV, VV, VH) and its flag for the nadir (None:
+    no flag, as in the files of 2024)."""
+    f = '' if flag is None else f'<geodeticElevationAnglesFlag>{flag}</geodeticElevationAnglesFlag>'
+    blk = lambda pid, g: (f'<product><productId>{pid}</productId><slcProcParams>{f}<swathParamsList count="1"><swathParams><swath>IW2'
+                          f'</swath><gain count="4">{" ".join(repr(float(v)) for v in g)}</gain></swathParams></swathParamsList>'
+                          '</slcProcParams></product>')
+    path = tmp_path / 's1z-aux-pp1.xml'
+    path.write_text('<l1ProcessorParams><productList>' + blk('IW_GRDH_1', [1.0] * 4) + blk('IW_SLC__1', gains) + '</productList></l1ProcessorParams>')
+    return str(path)
+
+
+def test_aux_pp1(tops, tmp_path):
+    """ESA's processor parameters: the SLC product's gain of each swath and polarisation and the flag for the nadir;
+    with them the radiometric factor takes the beam's gain relative to its mode; the constants per mission and mode;
+    the elevation angle counted from the ellipsoid's normal or from the Earth's center."""
+    pp = s1.read_aux_pp1(_aux_pp1(tmp_path))
+    assert pp['gain'][('IW2', 'VV')] == 3.3e6 and pp['gain'][('IW2', 'HH')] == 3.0e6 and pp['geodetic'] == {'IW': True}
+    for flag in ('false', None):
+        d = tmp_path / f'flag_{flag}'
+        d.mkdir()
+        assert s1.read_aux_pp1(_aux_pp1(d, flag=flag))['geodetic'] == {'IW': False}
+    cal, ins = _aux_files(tmp_path, slope=2.0)
+    col, meta = io.read_sentinel1(tops['path'], swath='IW2', burst=0, meta=True, height=h0)
+    x = (sim.to_ecf(np.zeros((1, 3)), lat0, lon0, h0, heading) - meta['origin']) @ meta['R'].T
+    plain = ftops.radiometry(meta, x, cal, ins, bandwidth=BAND)[0]
+    gained = ftops.radiometry(meta, x, cal, ins, bandwidth=BAND, aux_pp1=pp)[0]
+    # the beam's gain against the mode's mean over its swaths and HH, VV (here IW2's two): sqrt(3.3 / 3.0)
+    assert gained / plain == pytest.approx(np.sqrt(3.3 / 3.0), rel=1e-6) and s1.beam_gain(pp, 'IW2', 'HH') == pytest.approx(np.sqrt(3.0 / 3.3))
+    # the constants: a mission's own mode, the other mode's with the difference between modes, none
+    k, src = s1.beta_constant('s1c', 'ew')
+    assert 20 * np.log10(k) == pytest.approx(s1.BETA_CALIBRATION[('S1C', 'EW')]) and src == 'S1C EW'
+    k, src = s1.beta_constant('S1A', 'EW')
+    assert 20 * np.log10(k) == pytest.approx(s1.BETA_CALIBRATION[('S1A', 'IW')] + s1.EW_OVER_IW) and 'not checked' in src
+    assert s1.beta_constant('S1B', 'IW') == (1.0, None) and s1.beta_constant('S1A', 'S3') == (1.0, None)
+    with pytest.raises(ValueError, match='IW and EW'):
+        s1.beam_gain(pp, 'S3', 'VV')
+    c = s1.read_aux_cal(cal)
+    c[('IW2', 'XX')] = c[('IW2', 'VV')]
+    with pytest.raises(ValueError, match='no gain'):
+        ftops.radiometry(dict(meta, polarization='XX'), x, c, ins, bandwidth=BAND, aux_pp1=pp)
+    g = lambda n: np.abs(s1.range_gain(meta, x, cal, ins, 'VV', spreading=False, nadir=n))[0]
+    # the two nadirs are 0.18 degrees apart at this latitude, about a quarter of it across the track: 0.04 degrees
+    # of look angle, 0.08 dB of this pattern (2 dB per degree)
+    assert g(None) == g('geodetic') and 0.05 < abs(20 * np.log10(g('geocentric') / g('geodetic'))) < 0.12
+    with pytest.raises(ValueError, match='nadir'):
+        g('down')
+
+
+def _quaternion(M):
+    """The quaternion (scalar first) of a rotation matrix."""
+    w = 0.5 * np.sqrt(max(0.0, 1 + M[0, 0] + M[1, 1] + M[2, 2]))
+    return np.array([w, (M[2, 1] - M[1, 2]) / (4 * w), (M[0, 2] - M[2, 0]) / (4 * w), (M[1, 0] - M[0, 1]) / (4 * w)])
+
+
+def test_attitude_roll():
+    """The packets' attitude: the quaternion words parsed, the inertial frame turned to the Earth's, and the roll
+    of a body whose z axis is 30.1 degrees from the geodetic nadir about its x axis."""
+    E = s1.eci_to_ecef(1261915218.0)                            # 2020-01-01 12:00:00 UTC
+    assert np.allclose(E @ E.T, np.eye(3), atol=1e-12)
+    # Greenwich mean sidereal time, 280.6146 degrees, less 20 years of precession in right ascension, 0.2563
+    assert np.degrees(np.arctan2(E[0, 1], E[0, 0])) % 360 == pytest.approx(280.358, abs=0.003)
+    t = np.array([1.4780e9, 1.4780e9 + 1.0])
+    pos = np.array([[4.0e6, -3.5e6, 4.6e6], [4.0e6 + 2e3, -3.5e6 + 5.5e3, 4.6e6 + 4.9e3]])
+    pos *= (7.07e6 / np.linalg.norm(pos, axis=1))[:, None]
+    vel = np.repeat(((pos[1] - pos[0]) / 1.0)[None], 2, 0)
+    qs = []
+    for k in range(2):
+        lat, lon, _ = io.ecf_to_geodetic(pos[k])
+        la, lo = np.radians(lat), np.radians(lon)
+        nad = -np.array([np.cos(la) * np.cos(lo), np.cos(la) * np.sin(lo), np.sin(la)])
+        x = vel[k] - (vel[k] @ nad) * nad
+        x /= np.linalg.norm(x)
+        u = np.cross(nad, x)
+        r = np.radians(30.1 + 0.02 * k)
+        M = np.stack([x, -np.sin(r) * nad + np.cos(r) * u, np.cos(r) * nad + np.sin(r) * u], 1)      # body axes, Earth-fixed
+        assert np.allclose(s1.body_axes(t[k], _quaternion(s1.eci_to_ecef(t[k]).T @ M)), M, atol=1e-9)
+        qs.append(_quaternion(s1.eci_to_ecef(t[k]).T @ M))
+    orbit = (np.array([t[0] - 10.0, t[1] + 10.0]), np.stack([pos[0] - 10 * vel[0], pos[1] + 10 * vel[0]]), vel)
+    assert s1.measured_roll((t, np.array(qs)), orbit, t[0] + 0.5) == pytest.approx(30.11, abs=2e-3)
+    assert s1.measured_roll((t, np.array(qs)), orbit, t[0] + 60.0) is None
+    # the words: 20 of each 64-packet cycle, indices 23 to 42
+    raw = (np.array(qs[0], '>f4').tobytes() + np.array([1e-4, -9e-4, -5e-4], '>f4').tobytes() + b'\x00'
+           + int(1478000000).to_bytes(4, 'big') + int(0.25 * 2 ** 24).to_bytes(3, 'big') + bytes(4))
+    words = np.zeros(128, np.int64)
+    words[22:42] = np.frombuffer(raw, '>u2')
+    hdr = dict(subcom_index=np.tile(np.arange(1, 65), 2), subcom_word=words)
+    ta, qa, om = s1.attitude_from_packets(hdr)
+    assert len(ta) == 1 and ta[0] == 1478000000.25 and np.allclose(qa[0], qs[0], atol=1e-6) and np.allclose(om[0], [1e-4, -9e-4, -5e-4])
+
+
+def test_descalloping(tops, tmp_path):
+    """A steered beam keeps the pattern of the antenna's elements: 1 at broadside, -0.74 dB (two way) at 0.6 degrees
+    for the default element, AUX_CAL's table when given; the radiometric factor divides its square root out at the
+    angle the beam is steered to when it crosses each point."""
+    assert s1.element_gain(0.0) == 1.0 and 10 * np.log10(s1.element_gain(np.radians(0.6))) == pytest.approx(-0.74, abs=0.01)
+    assert 10 * np.log10(s1.element_gain(np.radians(1.5), (np.array([-3.0, 0.0, 3.0]), np.array([-6.0, 0.0, -6.0])))) == pytest.approx(-3.0)
+    col, meta = io.read_sentinel1(tops['path'], swath='IW2', burst=0, meta=True, height=h0)
+    origin, nx, ny, spx, spy, e1, e2 = _ground_grid(meta, 8, 4, 400.0, 400.0)
+    pts = (origin + (np.arange(nx)[:, None, None] * spx) * e1 + (np.arange(ny)[None, :, None] * spy) * e2).reshape(-1, 3)
+    mp = ftops._maps(meta, pts, BAND)
+    ok = np.isfinite(mp['pc'])
+    bm = meta['beam']
+    assert ok.sum() > 8 and np.ptp(mp['psi'][ok]) > 1e-3
+    assert np.allclose(mp['psi'][ok], bm['rate'] * (np.interp(mp['pc'][ok], np.arange(len(bm['t'])), bm['t']) - bm['t_c']))
+    f = ftops.radiometry(meta, pts, bandwidth=BAND, maps=mp)
+    assert np.allclose(np.abs(f[ok]), 1 / np.sqrt(s1.element_gain(mp['psi'][ok])), rtol=1e-6) and (f[~ok] == 0).all()
+    cal, ins = _aux_files(tmp_path)
+    plain = ftops.radiometry(meta, pts, cal, ins, bandwidth=BAND, maps=mp)
+    d = tmp_path / 'element'
+    d.mkdir()
+    cal2, ins2 = _aux_files(d, element=(-6.0, 0.0, -6.0))
+    tab = ftops.radiometry(meta, pts, cal2, ins2, bandwidth=BAND, maps=mp)
+    want = np.sqrt(s1.element_gain(mp['psi'][ok]) / 10 ** (-2.0 * np.abs(np.degrees(mp['psi'][ok])) / 10))
+    assert np.allclose(np.abs(tab[ok] / plain[ok]), want, rtol=1e-5)
+
+
+def test_band_gain(tops, tmp_path):
+    """What the antenna's azimuth pattern lets through a weighted band beyond the uniform aperture's that the kernel
+    divides by: nothing when the pattern is that aperture's, more for a wider pattern and more of it for an
+    unweighted band than a Hamming one; the radiometric factor takes the difference from ESA's band and window out."""
+    col, meta = io.read_sentinel1(tops['path'], swath='IW2', burst=0, meta=True, height=h0)
+    ang = np.arange(-1.0, 1.0001, 0.005)
+    lam = 299792458.0 / s1.F_CARRIER
+    model = (ang, 40 * np.log10(np.abs(np.sinc(12.3 / lam * np.sin(np.radians(ang)))) + 1e-30))
+    wide = (ang, 40 * np.log10(np.abs(np.sinc(11.6 / lam * np.sin(np.radians(ang)))) + 1e-30))
+    R = np.array([8.0e5, 8.5e5, 9.0e5])
+    be, ae, _ = s1.ESA_PROCESSING['IW2']
+    assert np.allclose(ftops._band_gain(meta, model, be, 1.0, R), 1.0, atol=2e-3)          # a table every 0.005 degrees
+    assert np.allclose(ftops._band_gain(meta, model, be, ae, R), 1.0, atol=2e-3)
+    flat, ham = ftops._band_gain(meta, wide, be, 1.0, R), ftops._band_gain(meta, wide, be, ae, R)
+    assert np.all(flat > ham) and np.all(ham > 1.0) and np.all(flat < 1.3)
+    # in the factor: an AUX_CAL look-alike with the wide pattern, unweighted against ESA's window
+    cal, ins = _aux_files(tmp_path)
+    c = s1.read_aux_cal(cal)
+    c[('azimuth', 'IW2', 'VV')] = dict(array=wide)
+    x = (sim.to_ecf(np.zeros((1, 3)), lat0, lon0, h0, heading) - meta['origin']) @ meta['R'].T
+    mp = ftops._maps(meta, x, be)
+    r = lambda w, cc: abs(ftops.radiometry(meta, x, cc, ins, bandwidth=be, window=w, maps=mp)[0])
+    g = lambda a: float(ftops._band_gain(meta, wide, be, a, mp['R'])[0])
+    plain = s1.read_aux_cal(cal)
+    assert r(('hamming', ae), c) == pytest.approx(r(('hamming', ae), plain), rel=1e-6)          # ESA's own: nothing to take out
+    assert r(None, c) / r(None, plain) == pytest.approx(np.sqrt(g(ae) / g(1.0)), rel=1e-5)
+
+
+def test_range_gain_dem(tops, tmp_path):
+    """The elevation pattern's angle for points off the surface: a DEM of one height is that height, a DEM without
+    data is height 0, and a higher surface at the same range is seen farther from nadir."""
+    cal, ins = _aux_files(tmp_path, slope=2.0)
+    col, meta = io.read_sentinel1(tops['path'], swath='IW2', burst=0, meta=True, height=h0)
+    origin, nx, ny, spx, spy, e1, e2 = _ground_grid(meta, 6, 9, 800.0, 2000.0)
+    pts = (origin + (np.arange(nx)[:, None, None] * spx) * e1 + (np.arange(ny)[None, :, None] * spy) * e2).reshape(-1, 3)
+    g = lambda h: np.abs(s1.range_gain(meta, pts, cal, ins, 'VV', spreading=False, height=h))
+    flat = lambda v: (lambda lat, lon: np.full(np.shape(lat), v))
+    assert np.allclose(g(flat(h0)), g(h0), rtol=1e-5) and np.allclose(g(flat(np.nan)), g(0.0), rtol=1e-5)
+    assert np.allclose(g(flat(h0 + 900.0)), g(h0 + 900.0), rtol=1e-5)
+    # 1 km up at these ranges: 0.1 degrees farther from nadir, where the pattern (2 dB per degree, two way) is 0.2 dB up
+    assert np.all(g(h0 + 1000.0) < g(h0)) and np.median(20 * np.log10(g(h0 + 1000.0) / g(h0))) == pytest.approx(-0.21, abs=0.04)
+    # points on the surface need no height: the same as the surface's height given
+    assert np.allclose(g(None), g(h0), rtol=2e-3)
+    # a ramp along the track: each point takes the height where its echo comes from, abreast of it
+    def ramp(la, lo):
+        x = io.ecf_to_local(io.geodetic_to_ecf(np.asarray(la), np.asarray(lo), np.zeros(np.shape(la))), meta)
+        return h0 + 0.2 * ((x - origin) @ e1)
+    hs = h0 + 0.2 * ((pts - origin) @ e1)
+    each = np.array([np.abs(s1.range_gain(meta, pts[k:k + 1], cal, ins, 'VV', spreading=False, height=float(hs[k])))[0] for k in range(len(pts))])
+    assert np.allclose(g(ramp), each, rtol=2e-3) and np.ptp(hs) > 500 and not np.allclose(g(ramp), g(h0), rtol=2e-3)
+
+
 def test_form_sentinel1_ground_and_writers(tmp_path):
     """Two bursts of one subswath on one ground plane: finite pixels, each target once; the coherent sum differs
     from the selection only where the bursts overlap, where the target both see whole has the other burst's look
@@ -510,6 +711,16 @@ def test_form_sentinel1_ground_and_writers(tmp_path):
     b0 = ftops.form_sentinel1(path, aux_cal=cal, aux_ins=ins, **kw)
     r = np.abs(b0['image'][a > 0.3 * a.max()]) / a[a > 0.3 * a.max()]
     assert b0['radiometry'] == 'beta0' and r.min() > 0 and r.max() / r.min() < 1.2
+    # ESA's window by name is IW2's Hamming 0.75; a DEM of the plane's height changes nothing
+    esa = ftops.form_sentinel1(path, window='esa', **kw)
+    assert np.array_equal(esa['image'], ftops.form_sentinel1(path, window=('hamming', 0.75), **kw)['image'])
+    assert esa['window'][0] == ('hamming', 0.75) and any("ESA's Hamming" in n for n in esa['notes'])
+    bd = ftops.form_sentinel1(path, aux_cal=cal, aux_ins=ins, dem=lambda lat, lon: np.full(np.shape(lat), h0), **kw)
+    assert np.allclose(bd['image'], b0['image'], rtol=1e-4, atol=1e-6 * np.abs(b0['image']).max())
+    # ESA's gain of the beam: one factor over the image (a flat pattern: the nadir's convention changes nothing)
+    bg = ftops.form_sentinel1(path, aux_cal=cal, aux_ins=ins, aux_pp1=_aux_pp1(tmp_path, flag='false'), **kw)
+    r = bg['image'][a > 0.3 * a.max()] / b0['image'][a > 0.3 * a.max()]
+    assert np.allclose(r, np.sqrt(3.3 / 3.0), rtol=1e-5) and any('AUX_PP1' in n for n in bg['notes'])
     files = ftops.write_ground(mm, str(tmp_path / 'ground'), formats=('sicd', 'geotiff'))
     pix, sm = io.read_sicd(files[0], native=True)
     assert pix.size == sel['image'].size and 'nan' not in sm.to_xml_bytes().decode().lower()

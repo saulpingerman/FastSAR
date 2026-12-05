@@ -81,12 +81,15 @@
   `footprint` and `pattern`.
 - `form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=None, grid='ground', spacing=(10.0, 5.0),
   height=None, backend='auto', window=None, range_window=None, troposphere=None, annotation=None, quicklook=None,
-  keep_image=True, image=None, progress=None, aux_cal=None, aux_ins=None, overlap='select', strip=1024)`: the IW or
+  keep_image=True, image=None, progress=None, aux_cal=None, aux_ins=None, overlap='select', strip=1024, dem=None,
+  aux_pp1=None, nadir=None)`: the IW or
   EW bursts of a Sentinel-1 Level-0 product by exact backprojection, on the `'cpu'` or `'cuda'` backend
   ([dev/sentinel1-tops.md](dev/sentinel1-tops.md)). `grid='ground'`: every complete burst of every subswath on one
   ground plane (`spacing` along and across the track, m), each pixel from the burst and subswath it lies most
   centrally in (`overlap='sum'` adds overlapping bursts coherently); with ESA's `aux_cal` and `aux_ins` products
-  the image is in beta nought; `image=<path>` forms into a memory-mapped `.npy` file. Returns `image`, `origin`,
+  the image is in beta nought (`aux_pp1` adds ESA's gain of each beam, `dem` the surface for the elevation
+  pattern's angle); `window='esa'` and `range_window='esa'` weight it with ESA's Hamming windows (the default is
+  unweighted); `image=<path>` forms into a memory-mapped `.npy` file. Returns `image`, `origin`,
   `e1`, `e2`, `spx`, `spy`, `meta`, `bursts`, `burst_ids`, `regions`, `timing`, `notes` (and `quicklook` when asked
   for). `grid='slc'`: each burst on its SLC grid of zero-Doppler lines and slant-range samples, ESA's native grid
   or that of an ESA SLC annotation (`annotation=`), with ESA's processing parameters; returns a list of dicts
@@ -215,12 +218,13 @@ the CPU), `'auto'`. Precision: `'float32'`, `'float16'` (CUDA, JAX),
   its leader names: `read_ers`, `read_radarsat1` or `read_palsar`.
 - `read_sentinel1(path, polarization=None, meta=False, height=None, band_margin=1.0, block=512, pulses=None,
   swath=None, internal_delay=None, troposphere='model', reference_range=None, orbit=None, burst=None,
-  range_calibration=True)`:
+  range_calibration=True, aux_ins=None)`:
   a Sentinel-1 Level-0 product (.SAFE directory, zip, or one measurement .dat file) as `read_cphd` returns a CPHD;
   `pulses=(first, last)` reads a part. `fastsar.sentinel1` holds the packet parser, the user-data decoder and the
   orbit assembly. `orbit=` takes an ESA orbit file (`sentinel1.orbit_from_file`). An IW or EW product is read
   one burst at a time: `swath='IW2'`, `burst=k` (`sentinel1_bursts(path)` lists the bursts of each subswath);
-  `meta` then holds `burst` and `beam`, the beam center of each pulse. `fastsar.form_sentinel1` forms the product.
+  `meta` then holds `burst` and `beam`, the beam center of each pulse; `aux_ins` (ESA's AUX_INS) divides the
+  receiver's gain variation out of the samples. `fastsar.form_sentinel1` forms the product.
 - `troposphere_delay(tx, rcv, srp)`: two-way delay [P] (s) of a standard atmosphere at the scene reference point
   (Saastamoinen hydrostatic zenith delay, cosecant mapping); what `read_cphd(troposphere='model')` removes.
 - `sicd_points(sicd, rows, cols, meta, hae=None)`: local positions of SICD pixels on any grid type.

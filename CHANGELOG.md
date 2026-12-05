@@ -17,8 +17,8 @@ was published on PyPI.
   annotation's geolocation grid; `tops.zero_doppler_grid`, `tops.grid_heights`).
 - `fastsar.tops.BurstFormer`: one TOPS burst prepared for exact backprojection on CPU or CUDA, the window, antenna
   pattern, per-pixel receiver and Doppler range shift in the kernel, its range profiles computed once and kept on
-  the device, only the blocks of pixels asked for formed. A whole IW datatake (34 bursts, 1.4 gigapixels at 10 by
-  4 m) forms in about two minutes on a workstation GPU.
+  the device, only the blocks of pixels asked for formed. A whole IW datatake (34 bursts, 1.4 gigapixels at 10 by 4
+  m) forms in about a minute on a workstation GPU, reading included.
 - The burst reader: `io.sentinel1_bursts(path)` lists the bursts of each subswath; `io.read_sentinel1(path,
   swath='IW2', burst=k)` reads one, its echoes after the first RANK packets, with the steering law fitted to the
   packets' azimuth beam addresses (`sentinel1.fit_steering`, 0.008 degrees per address) and the residual Doppler
@@ -39,10 +39,25 @@ was published on PyPI.
 - Radiometry: `tops.radiometry` normalizes a burst's image to beta nought with ESA's AUX_CAL and AUX_INS
   (`form_sentinel1(aux_cal=, aux_ins=)`): the elevation pattern, the range, the processing gain (chirp samples,
   window samples, pulses in the band per pixel, the resolution cell) and the receiver gain, with one constant per
-  mission (`sentinel1.BETA_CALIBRATION`); ground images in beta nought, SLC bursts in ESA's digital numbers
-  (`sentinel1.DN_SCALE`). The pattern is read at the surface's look angle for a ground plane, and the roll is
-  AUX_INS's law plus `sentinel1.ROLL_OFFSET`. `sentinel1.read_aux_cal`, `read_aux_ins`, `range_gain` (ESA's own
-  correction).
+  mission and mode (`sentinel1.BETA_CALIBRATION`, `beta_constant`); ground images in beta nought, SLC bursts in
+  ESA's digital numbers (`sentinel1.DN_SCALE`). `sentinel1.read_aux_cal`, `read_aux_ins`, `range_gain` (ESA's own
+  correction). On top of that:
+  - the receiver's gain variation over the sampling window divided out of the raw samples
+    (`io.read_sentinel1(aux_ins=)`, `sentinel1.receiver_gain`: AUX_INS's gain trend and overshoot; 0.4 dB across a
+    Sentinel-1A subswath);
+  - descalloping by the pattern of the antenna's elements at each pixel's steering angle
+    (`sentinel1.element_gain`: AUX_CAL's, or a uniform 0.85 m element without it, so uncalibrated mosaics are
+    descalloped too);
+  - the antenna's roll from the attitude quaternions of the packets (`sentinel1.attitude_from_packets`,
+    `eci_to_ecef`, `body_axes`, `measured_roll`; `meta['attitude']`), the look angle in the zero-Doppler plane,
+    from the ellipsoid's normal or the Earth's center (`range_gain(nadir=)`), and for a ground plane at the
+    surface of a DEM (`form_sentinel1(dem=)`, `range_gain(height=dem)`);
+  - with ESA's AUX_PP1 (`form_sentinel1(aux_pp1=)`, `sentinel1.read_aux_pp1`) ESA's calibration of each beam
+    and polarisation relative to its mode (`sentinel1.beam_gain`) and ESA's choice of nadir;
+  - for an azimuth band or window other than ESA's, what the antenna's azimuth pattern (AUX_CAL's) lets through
+    beyond the uniform aperture's that the kernel divides by.
+- `form_sentinel1(window='esa', range_window='esa')`: ESA's Hamming window of each subswath on the ground image
+  (the default stays unweighted).
 - Products: `tops.write_ground` (SICD, GeoTIFF, JSON sidecar; from a memory-mapped image in row blocks) and
   `tops.write_slc` (a SICD of the burst, Grid.Type RGZERO with the INCA parameters, the TOPS Doppler centroid,
   an IPP set and RadarCollection.Area, `tops.slc_sicd`; a complex GeoTIFF with ground control points; a JSON
@@ -50,7 +65,12 @@ was published on PyPI.
 - `io.read_sentinel1(internal_delay=<SLC annotation>)` takes ESA's annotated internal delay
   (`io.sentinel1_slc_delay`); `range_calibration=True` (the default) adds `sentinel1.RANGE_CALIBRATION` to the
   echoes' delays in IW and EW bursts, a constant found against surveyed corner reflectors. The reader's blocks of
-  pulses run side by side on the threads the process may use.
+  pulses run side by side on the threads the process may use, in whole rounds of them.
+- A faster Sentinel-1 reader: the packet decoder reads one sample per table lookup and all the packets of a block
+  in one call (3.7 times the bit-by-bit decoder, the same samples; `sentinel1.decode_user_data`); the headers and
+  bursts of the last file opened are kept (`io.sentinel1_release` drops them); `raw.fx_history` turns the phase by
+  a float32 cosine and sine after reducing it in float64 (the history agrees to -143 dB). A burst of an IW
+  datatake reads in a third of the time.
 - `products.sicd_meta` writes Hamming weights (`window=('hamming', a)`) with their impulse response width.
 - `sim.write_sentinel1_tops`: an IW Level-0 look-alike with bursts of several subswaths, stepped beam addresses and
   echoes weighted by the steered pattern; `sim.write_sentinel1(bursts=, aba=, gain=)` and `sim.raw_echoes(gain=)`.
@@ -230,9 +250,10 @@ was published on PyPI.
   for the transform between the domains, so another producer's file may give an image scaled by a constant, and no
   TPU has run a TOA file.
 - Sentinel-1 IW and EW form on the `cpu` and `cuda` backends only (`tops.BurstFormer`); the `jax` and `tpu` backends
-  have no burst former. In beta-nought mosaics the steps across subswath seams are within 0.4 dB on the Sentinel-1D
-  datatakes measured (0.16 dB under ESA's azimuth window), 1.1 dB between IW1 and IW2 on a Sentinel-1A datatake and
-  0.7 dB between EW1 and EW2 on a Sentinel-1C one.
+  have no burst former. In beta-nought mosaics the steps across subswath seams are within 0.35 dB on the three IW
+  datatakes measured (0.2 dB under ESA's windows, `window='esa'`) and up to 0.64 dB on an EW datatake over sea ice
+  (0.5 dB under ESA's windows; ESA's own SLCs step by up to 0.36 dB there). Most of it is the receiver's noise at
+  the edges of the unweighted azimuth band.
 - `quicklook` plans a file whose band does not lie on its sample grid (ICEYE's) on SC0 as the file states it, and so
   cuts the wrong samples or stops with an error; `form_cphd` and `process_cphd` read such a file on the corrected
   grid.
