@@ -218,7 +218,8 @@ def ground_burst(col, meta, origin, nx, ny, spx, spy, e1, e2, *, backend='auto',
 
 
 def slc_burst(col, meta, points, *, ranges=None, backend='auto', bandwidth=None, window=0.75, range_window=0.75,
-              antenna_length=12.3, moving_receiver=True, doppler_shift=True, wavelength=None, aux_cal=None, aux_ins=None):
+              antenna_length=12.3, moving_receiver=True, doppler_shift=True, wavelength=None, aux_cal=None, aux_ins=None,
+              aux_pp1=None, nadir=None):
     """One burst by exact backprojection on the points [..., 3] (local frame) of an SLC grid of zero-Doppler lines
     and slant-range samples (sentinel1's native grid or an ESA annotation's), with ESA's processing by default:
     Hamming 0.75 over the processed band in azimuth (in the kernel) and over the chirp's band in range, the antenna
@@ -227,7 +228,9 @@ def slc_burst(col, meta, points, *, ranges=None, backend='auto', bandwidth=None,
     broadcasts against the points' shape (an SLC grid's samples, [samples]), or computed from the orbit. aux_cal and
     aux_ins (ESA's AUX_CAL and AUX_INS products): the image in ESA's digital numbers, |DN|^2 = beta nought times
     sentinel1.DN_SCALE^2 (237 in IW, 543 in EW: the dn and, at absoluteCalibrationConstant 1, the betaNought of
-    ESA's calibration annotation), by radiometry; otherwise the image keeps the elevation pattern and its own gain."""
+    ESA's calibration annotation), by radiometry (aux_pp1, ESA's AUX_PP1: the processor's gain of each beam; nadir:
+    sentinel1.range_gain's); otherwise the image keeps the elevation pattern and its own gain.
+    Either way the loss of the steered beam toward the burst's ends is taken out (radiometry: descalloping)."""
     from .bp import backproject
     beam = s1.tops_beam(meta, bandwidth=bandwidth, window=window, antenna_length=antenna_length,
                         moving_receiver=moving_receiver, doppler_shift=doppler_shift)
@@ -238,13 +241,13 @@ def slc_burst(col, meta, points, *, ranges=None, backend='auto', bandwidth=None,
     lam = C / s1.F_CARRIER if wavelength is None else float(wavelength)
     R0 = _zero_doppler_range(meta, pts) if ranges is None else np.asarray(ranges, np.float64)
     img = img * np.exp(-4j * np.pi * R0 / lam)
-    if aux_cal is not None:
-        img = img * (s1.DN_SCALE[meta['burst']['name'][:2]] *
-                     _radiometry_map(meta, pts, aux_cal, aux_ins, bandwidth=bandwidth, window=window, range_window=range_window))
+    img = img * ((s1.DN_SCALE[meta['burst']['name'][:2]] if aux_cal is not None else 1.0) *
+                 _radiometry_map(meta, pts, aux_cal, aux_ins, bandwidth=bandwidth, window=window, range_window=range_window,
+                                 aux_pp1=aux_pp1, nadir=nadir))
     return img.astype(np.complex64)
 
 
-def _radiometry_map(meta, pts, aux_cal, aux_ins, step=16, **kw):
+def _radiometry_map(meta, pts, aux_cal=None, aux_ins=None, step=16, **kw):
     """radiometry on a grid of points [n0, n1, 3] (every step-th point, bilinear between: the factor changes
     slowly) or on points of any shape."""
     pts = np.asarray(pts, np.float64)
@@ -459,7 +462,8 @@ def grid_heights(g):
 def _maps(meta, pts, bandwidth=None, step=4):
     """For points [M, 3] (local frame) and a burst: dict(az, rg (scores's), pc (the pulse at which the beam center
     crosses the point), hw (half the pulses that hold it inside the processed band), R (its range from the antenna
-    at the crossing; at the burst's middle where the beam never crosses))."""
+    at the crossing; at the burst's middle where the beam never crosses), psi (the angle the beam is steered to at
+    the crossing, rad from the antenna's broadside))."""
     b = meta['burst']
     beam = s1.tops_beam(meta, bandwidth=bandwidth, antenna_length=None, moving_receiver=False, doppler_shift=False)
     pc, hw = _crossing(meta, beam, pts, step)
@@ -473,7 +477,10 @@ def _maps(meta, pts, bandwidth=None, step=4):
     r0 = C * b['window'][0] / 2
     r1 = r0 + C * (b['samples'] / b['fs'] - b['chirp_length']) / 2
     rg = np.abs(Rm - 0.5 * (r0 + r1)) / (0.5 * (r1 - r0))
-    return dict(az=np.where(np.isfinite(az), az, np.inf), rg=rg, pc=pc, hw=hw, R=np.linalg.norm(pts - at, axis=1))
+    bm = meta['beam']
+    psi = (float(bm['rate']) * (np.interp(k, np.arange(P), np.asarray(bm['t'], np.float64)) - float(bm['t_c']))
+           if 't' in bm and 't_c' in bm else np.zeros(len(pts)))
+    return dict(az=np.where(np.isfinite(az), az, np.inf), rg=rg, pc=pc, hw=hw, R=np.linalg.norm(pts - at, axis=1), psi=psi)
 
 
 def scores(meta, pts):
@@ -496,31 +503,55 @@ def _ground_speed(meta, height=0.0):
     return float(np.linalg.norm(p[1] - p[0]))
 
 
-def radiometry(meta, pts, aux_cal, aux_ins, *, bandwidth=None, window=None, range_window=None, maps=None, height=None):
+def radiometry(meta, pts, aux_cal=None, aux_ins=None, *, bandwidth=None, window=None, range_window=None, maps=None, height=None,
+               aux_pp1=None, nadir=None):
     """The factor [M] (complex64) that takes a burst's backprojected image (BurstFormer, slc_burst with the same
     bandwidth and windows) at points [M, 3] (local frame) to beta nought: |image factor|^2 is the radar brightness,
     as |DN|^2 / A_beta^2 of ESA's SLC with its calibration annotation's betaNought. The image of a point is the sum
     of its echoes: N_az pulses (those that hold it in the processed band, 2 hw of _maps) of chirps of L samples
     compressed over the window's n samples (L n per pulse), through the elevation pattern g (two way; ESA's AUX_CAL
-    at the look angle less the roll of AUX_INS, sentinel1.range_gain), the receiver's gain setting and 1 / R^2. Per
-    unit of slant area the image of clutter then has the power of a point's times the cell B_az / v_g by 2 B_r / c
-    (the processed bands in cycles/m along the track and in slant range) over the windows' mean squares. The factor
-    undoes all of it:
+    at the look angle less the roll, sentinel1.range_gain), the pattern e of the antenna's elements at the angle
+    the beam is steered to when it crosses the point (two way; sentinel1.element_gain with AUX_CAL's pattern), the
+    receiver's gain setting and 1 / R^2. Per unit of slant area the image of clutter then has the power of a
+    point's times the cell B_az / v_g by 2 B_r / c (the processed bands in cycles/m along the track and in slant
+    range) over the windows' mean squares. The factor undoes all of it:
 
-        K (R / 800 km)^2 exp(-j arg g) / sqrt|g| / (g_rx L n N_az) sqrt(B_az / v_g  2 B_r / c / (<W_a^2> <W_r^2>)),
+        K (R / 800 km)^2 exp(-j arg g) / sqrt(|g| e) / (g_rx L n N_az) sqrt(B_az / v_g  2 B_r / c / (<W_a^2> <W_r^2>)),
 
     K = sentinel1.BETA_CALIBRATION of the mission (one number for all subswaths and modes, found against ESA's
-    SLCs). height: the surface's height for the elevation pattern's angle where the points are not on the surface
-    (a ground plane's; sentinel1.range_gain). Zero where the burst's pulses never hold the point."""
+    SLCs), or with aux_pp1 (ESA's AUX_PP1, a path or sentinel1.read_aux_pp1's dict) sentinel1.BETA_GAIN of the mission
+    times the processor's gain of the swath and polarisation over the square root of the PRF: ESA's calibration of
+    each beam, without which the subswaths of a mission sit up to 0.5 dB apart. nadir: sentinel1.range_gain's.
+    height: the surface's height for the elevation pattern's angle where the points are not on the surface
+    (a ground plane's): a number or a function dem(lat, lon) (sentinel1.range_gain). Zero where the burst's pulses
+    never hold the point.
+    Without aux_cal the factor is 1 / sqrt(e) alone, with the uniform element of sentinel1.ELEMENT_LENGTH: the
+    image keeps its elevation pattern and its own gain, but not the scalloping along the track (0.5 dB from the
+    middle of an IW burst to where the next takes over, 0.9 dB in EW1)."""
     b = meta['burst']
     pts = np.asarray(pts, np.float64).reshape(-1, 3)
     B = float(s1.AZIMUTH_BANDWIDTH[b['name']] if bandwidth is None else bandwidth)
     m = _maps(meta, pts, B) if maps is None else maps
-    el = s1.range_gain(meta, pts, aux_cal, aux_ins, meta.get('polarization', 'VV'), spreading=False, height=height)
+    pol = str(meta.get('polarization', 'VV')).upper()
+    if aux_cal is None:
+        f = 1.0 / np.sqrt(s1.element_gain(m['psi']))
+        return np.where(np.isfinite(m['pc']), f, 0).astype(np.complex64)
+    az = aux_cal.get(('azimuth', b['name'], pol)) if isinstance(aux_cal, dict) else None
+    if not isinstance(aux_cal, dict):
+        aux_cal = s1.read_aux_cal(aux_cal)
+        az = aux_cal.get(('azimuth', b['name'], pol))
+    el = s1.range_gain(meta, pts, aux_cal, aux_ins, pol, spreading=False, height=height, nadir=nadir)
+    el = el / np.sqrt(s1.element_gain(m['psi'], None if az is None else az.get('element')))
     aw, rw = _hamming(window), 1.0 if range_window is None else float(range_window)
     w2 = (aw ** 2 + (1 - aw) ** 2 / 2) * (rw ** 2 + (1 - rw) ** 2 / 2)
     Br = abs(float(b['chirp_rate'])) * float(b['chirp_length'])
-    cal = s1.BETA_CALIBRATION.get(str(meta.get('collector', '')).upper(), s1.BETA_CALIBRATION['default'])
+    mission = str(meta.get('collector', '')).upper()
+    cal = s1.BETA_CALIBRATION.get(mission, s1.BETA_CALIBRATION['default'])
+    if aux_pp1 is not None:
+        pp1 = aux_pp1 if isinstance(aux_pp1, dict) else s1.read_aux_pp1(aux_pp1)
+        if (b['name'], pol) not in pp1['gain']:
+            raise ValueError(f"the AUX_PP1 product has no gain for {(b['name'], pol)}")
+        cal = s1.BETA_GAIN.get(mission, s1.BETA_GAIN['default']) * pp1['gain'][(b['name'], pol)] / np.sqrt(float(b['prf']))
     const = cal * np.sqrt(B / _ground_speed(meta) * 2.0 * Br / C / w2) / (10.0 ** (b['rx_gain_db'] / 20.0) * b['chirp_samples'] * b['samples'])
     f = const * (m['R'] / R_REF) ** 2 / (2.0 * m['hw']) * el
     return np.where(np.isfinite(f), f, 0).astype(np.complex64)
@@ -587,7 +618,8 @@ def _reframe(col, meta, frame):
 
 def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=None, grid='ground', spacing=(10.0, 5.0),
                    height=None, backend='auto', window=None, range_window=None, troposphere=None, annotation=None, quicklook=None,
-                   keep_image=True, image=None, progress=None, aux_cal=None, aux_ins=None, overlap='select', strip=1024):
+                   keep_image=True, image=None, progress=None, aux_cal=None, aux_ins=None, overlap='select', strip=1024,
+                   dem=None, aux_pp1=None, nadir=None):
     """Sentinel-1 IW or EW bursts from a Level-0 product (path as io.read_sentinel1) formed by exact backprojection
     (BurstFormer; 'cpu' or 'cuda').
 
@@ -605,10 +637,18 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
     centrally in (scores: ESA's deburst and merge at the middle of overlaps, per pixel; overlap='sum' instead adds
     every burst whose whole processed band covers the pixel, coherently). The bursts are formed one after the other,
     each over the pixels it supplies, in strips of `strip` lines along the track; window: the azimuth window over
-    ESA's processed band (None: unweighted; ('hamming', 0.75) ESA's), range_window a Hamming coefficient for the
-    range band (None: unweighted). With aux_cal and aux_ins (ESA's AUX_CAL and
-    AUX_INS products) the image is in beta nought (radiometry), seamless across bursts and subswaths; without them it
-    keeps each subswath's own gain, and the notes say so.
+    ESA's processed band (None: unweighted; 'esa': ESA's Hamming window of each subswath, sentinel1.ESA_PROCESSING;
+    ('hamming', a) one coefficient for all), range_window a Hamming coefficient for the range band (None:
+    unweighted; 'esa' each subswath's). With aux_cal and aux_ins (ESA's AUX_CAL and AUX_INS products) the image is
+    in beta nought (radiometry), seamless across bursts and subswaths, and the receiver's gain variation is taken
+    out of the raw samples (io.read_sentinel1's aux_ins); with aux_pp1 too (ESA's AUX_PP1) each beam takes ESA's
+    calibration of it (without it the subswaths of a mission can sit up to 0.5 dB apart). nadir: where the elevation
+    angle into the pattern is counted from ('geodetic' or 'geocentric', sentinel1.range_gain; default ESA's choice
+    for the mission: AUX_PP1's flag, or sentinel1.ELEVATION_NADIR). dem: a function dem(lat, lon) -> height above the
+    ellipsoid (products.read_dem's) for the surface under each pixel, at which the elevation pattern is read
+    (default the plane's height everywhere: 0.08 dB at a subswath's edge per 100 m of relief). Without the AUX
+    products the image keeps each subswath's elevation pattern and gain, and the notes say so; the scalloping along
+    the track is taken out either way.
     -> dict(image [nx, ny] complex64 (None with keep_image=False; with image=<path> a memory map of that .npy file,
     Fortran order, so a datatake's image never has to fit in memory), quicklook (power in quicklook = (la, lr)
     looks, if asked (with overlap='sum' and no image kept, the sum of the bursts' looks); quicklook_burst the burst,
@@ -619,9 +659,17 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
     and seconds), notes).
     swaths: subswath names (default all); bursts: (name, index) pairs (default every complete burst).
     troposphere: default 'model' on the ground grid and None on the SLC grid (ESA's SLCs keep it)."""
-    if aux_cal is not None:
-        aux_cal = s1.read_aux_cal(aux_cal) if not isinstance(aux_cal, dict) else aux_cal
-        aux_ins = s1.read_aux_ins(aux_ins) if not isinstance(aux_ins, dict) else aux_ins
+    if aux_cal is not None and not isinstance(aux_cal, dict):
+        aux_cal = s1.read_aux_cal(aux_cal)
+    if aux_ins is not None and not isinstance(aux_ins, dict):
+        aux_ins = s1.read_aux_ins(aux_ins)
+    if aux_cal is not None and aux_ins is None:
+        raise ValueError('aux_cal needs aux_ins (the roll steering law and the receiver gain variation)')
+    if aux_pp1 is not None and not isinstance(aux_pp1, dict):
+        aux_pp1 = s1.read_aux_pp1(aux_pp1)
+    # the windows of a burst: ESA's of its subswath, or the ones given
+    win = lambda name: ('hamming', s1.ESA_PROCESSING[name][1]) if isinstance(window, str) and window == 'esa' else window
+    rwin = lambda name: s1.ESA_PROCESSING[name][2] if isinstance(range_window, str) and range_window == 'esa' else range_window
     import time
     from . import io
     from .api import _backend
@@ -634,6 +682,8 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
                and (swaths is None or b['name'] in swaths) and (bursts is None or (b['name'], b['index']) in set(map(tuple, bursts)))]
     if not listing:
         raise ValueError('no complete IW or EW burst selected')
+    if nadir is None and aux_pp1 is not None:      # ESA's convention for the mode, where its parameters say
+        nadir = 'geodetic' if aux_pp1['geodetic'].get(listing[0]['name'][:2], True) else 'geocentric' 
     timing = dict(read=0.0, grid=0.0, maps=0.0, formation=0.0, select=0.0, profiles=0.0, kernel=0.0, gain=0.0, assemble=0.0)
     notes = []
     if grid == 'slc':
@@ -641,7 +691,7 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
         for b in listing:
             t0 = time.perf_counter()
             col, meta = io.read_sentinel1(path, polarization=polarization, swath=b['name'], burst=b['index'], meta=True, orbit=orbit,
-                                          troposphere=tropo)
+                                          troposphere=tropo, aux_ins=aux_ins)
             t1 = time.perf_counter()
             if annotation is not None:
                 g = _annotation_match(annotation, meta)
@@ -653,13 +703,14 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
             t2 = time.perf_counter()
             band, aw, rw = s1.ESA_PROCESSING[b['name']]
             img = slc_burst(col, meta, pts, ranges=g['ranges'], backend=backend, bandwidth=band, window=aw, range_window=rw,
-                            aux_cal=aux_cal, aux_ins=aux_ins)
+                            aux_cal=aux_cal, aux_ins=aux_ins, aux_pp1=aux_pp1, nadir=nadir)
             t3 = time.perf_counter()
             results.append(dict(image=img, grid=g, burst=meta['burst'], notes=meta['notes'], meta=meta, points=pts,
                                 radiometry='dn' if aux_cal is not None else None,
                                 timing=dict(read=t1 - t0, grid=t2 - t1, formation=t3 - t2)))
             if progress:
                 progress(f"{b['name']} burst {b['index']}: {img.shape}, formation {t3 - t2:.1f} s")
+        io.sentinel1_release()
         return results
     backend = _backend(backend)
     height = 0.0 if height is None else float(height)
@@ -674,12 +725,13 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
     for b in listing:
         t0 = time.perf_counter()
         col, meta = io.read_sentinel1(path, polarization=polarization, swath=b['name'], burst=b['index'], meta=True, orbit=orbit,
-                                      troposphere=tropo, block=128)
+                                      troposphere=tropo, block=128, aux_ins=aux_ins)
         if metas:
             col, meta = _reframe(col, meta, metas[0])
         cols.append(col)
         metas.append(meta)
         timing['read'] += time.perf_counter() - t0
+    io.sentinel1_release()
     frame = metas[0]
     t0 = time.perf_counter()
     tx_all = np.concatenate([m['tx'] for m in metas])
@@ -713,12 +765,10 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
         mp = _maps(m, pts, band, step=16)
         sc = np.maximum(mp['az'], mp['rg'])
         sc = np.where(np.isfinite(sc), sc, 10.0).astype(np.float32).reshape(len(gi), len(gj))
-        gain = None
-        if aux_cal is not None:
-            gain = radiometry(m, pts, aux_cal, aux_ins, bandwidth=band, window=window, range_window=range_window,
-                              maps=mp, height=height).reshape(len(gi), len(gj))
-        cm.append(dict(i0=i0, i1=i1, j0=j0, j1=j1, gi=int(gi[0]), gj=int(gj[0]), score=xp.asarray(sc),
-                       gain=None if gain is None else xp.asarray(gain)))
+        gain = radiometry(m, pts, aux_cal, aux_ins, bandwidth=band, window=win(m['burst']['name']),
+                          range_window=rwin(m['burst']['name']), maps=mp, aux_pp1=aux_pp1, nadir=nadir,
+                          height=height if dem is None else dem).reshape(len(gi), len(gj))
+        cm.append(dict(i0=i0, i1=i1, j0=j0, j1=j1, gi=int(gi[0]), gj=int(gj[0]), score=xp.asarray(sc), gain=xp.asarray(gain)))
     timing['maps'] += time.perf_counter() - t0
     if image is not None:
         image = np.lib.format.open_memmap(str(image), mode='w+', dtype=np.complex64, shape=(nx, ny), fortran_order=True)
@@ -732,8 +782,9 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
         k = int(k)
         c = cm[k]
         tb = time.perf_counter()
-        former = BurstFormer(cols[k], metas[k], backend=backend, bandwidth=s1.ESA_PROCESSING[metas[k]['burst']['name']][0],
-                             window=window, range_window=range_window)
+        name_k = metas[k]['burst']['name']
+        former = BurstFormer(cols[k], metas[k], backend=backend, bandwidth=s1.ESA_PROCESSING[name_k][0],
+                             window=win(name_k), range_window=rwin(name_k))
         nbrs = [j for j in range(len(cm)) if j != k and cm[j]['i0'] < c['i1'] and cm[j]['i1'] > c['i0']
                 and cm[j]['j0'] < c['j1'] and cm[j]['j1'] > c['j0']]
         npix = 0
@@ -758,8 +809,7 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
             npix += n_k
             img = former.plane(origin + r0 * spx * e1 + c0 * spy * e2, r1 - r0, c1 - c0, spx, spy, e1, e2, mask=mask)
             t0 = time.perf_counter()
-            if c['gain'] is not None:
-                img = img * _fine(xp, c['gain'], c['gi'], c['gj'], step, r0, r1, c0, c1)
+            img = img * _fine(xp, c['gain'], c['gi'], c['gj'], step, r0, r1, c0, c1)
             img = xp.where(mask, img, 0).astype(xp.complex64)
             sync()
             timing['gain'] += time.perf_counter() - t0
@@ -809,9 +859,16 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
     K = cols[0]['S'].shape[1]
     band = (float(cols[0]['fmin']), float(cols[0]['fmin'] + (K - 1) * cols[0]['df']))
     notes = notes + [f'{b["name"]} burst {b["index"]}: ' + '; '.join(m['notes'][1:]) for b, m in zip(listing, metas)]
-    notes.append('beta nought: elevation antenna pattern, range, processing and receiver gains normalized (AUX_CAL, AUX_INS)'
+    notes.append('beta nought: elevation and element antenna patterns, range, processing and receiver gains normalized '
+                 '(AUX_CAL, AUX_INS' + (", AUX_PP1's gain of each beam)" if aux_pp1 is not None else '; one constant per mission)')
+                 + ('; the elevation pattern read at the DEM\'s surface' if dem is not None else '')
                  if aux_cal is not None else
-                 'not calibrated: each subswath keeps its elevation antenna pattern and its own gain (no AUX_CAL and AUX_INS given)')
+                 'not calibrated: each subswath keeps its elevation antenna pattern and its own gain (no AUX_CAL and AUX_INS '
+                 'given); the element pattern (scalloping) is taken out by a model')
+    if isinstance(window, str) and window == 'esa':
+        used = sorted({m['burst']['name']: s1.ESA_PROCESSING[m['burst']['name']][1] for m in metas}.items())
+        notes.append("azimuth window: ESA's Hamming coefficients, " + ', '.join(f'{n} {a:.2f}' for n, a in used))
+        window = ('hamming', float(np.median([a for _, a in used])))
     if isinstance(image, np.memmap):
         image.flush()
     return dict(image=image, quicklook=ql, quicklook_burst=qk, origin=origin, e1=e1, e2=e2, spx=spx, spy=spy, meta=meta, band=band,

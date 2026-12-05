@@ -78,14 +78,20 @@ _SRC = r'''
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-struct Bits { const uint8_t* p; long n; long pos; bool bad;
-  Bits(const uint8_t* p_, long n_) : p(p_), n(n_), pos(0), bad(false) {}
-  inline unsigned bit() { if (pos >= 8 * n) { bad = true; return 0; } unsigned b = (p[pos >> 3] >> (7 - (pos & 7))) & 1; ++pos; return b; }
-  inline unsigned bits(int k) { unsigned v = 0; for (int i = 0; i < k; ++i) v = (v << 1) | bit(); return v; }
+// table-driven decoder: the next bits of the stream as one integer, one lookup per sample
+struct Reader { const uint8_t* p; long nbits; long pos; bool bad;
+  Reader(const uint8_t* p_, long n_) : p(p_), nbits(8 * n_), pos(0), bad(false) {}
+  // the k <= 24 bits at pos, zeros past the end
+  inline uint32_t peek(int k) const {
+    long by = pos >> 3; uint64_t v = 0;
+    if (pos + 64 <= nbits) { memcpy(&v, p + by, 8); v = __builtin_bswap64(v); }
+    else { long left = (nbits >> 3) - by; for (long i = 0; i < 8; ++i) v = (v << 8) | (i < left ? p[by + i] : 0); }
+    return (uint32_t)((v << (pos & 7)) >> (64 - k));
+  }
+  // k bits read as the bit-by-bit reader reads them: missing bits are zeros, the position stops at the end
+  inline uint32_t take(int k) { uint32_t v = peek(k); if (pos + k > nbits) { bad = true; pos = nbits; } else pos += k; return v; }
   inline void align16() { pos = (pos + 15) & ~15L; }
 };
-// Huffman tries: node i has children kid[i][0], kid[i][1]; a leaf stores -(mcode + 1)
-static int kid[5][64][2]; static int built = 0;
 static const char* codes[5][16] = {
   {"0", "10", "110", "111"},
   {"0", "10", "110", "1110", "1111"},
@@ -93,25 +99,19 @@ static const char* codes[5][16] = {
   {"00", "01", "10", "110", "1110", "11110", "111110", "1111110", "11111110", "11111111"},
   {"00", "010", "011", "100", "101", "1100", "1101", "1110", "11110", "111110", "11111100", "11111101", "111111100", "111111101", "111111110", "111111111"}};
 static const int ncodes[5] = {4, 5, 7, 10, 16};
+// tab[brc][the next 10 bits: sign, then the code] = length of sign and code (bits) << 8 | sign << 4 | magnitude code
+static uint16_t tab[5][1024]; static int built = 0;
 static void build() {
   if (built) return;
-  for (int t = 0; t < 5; ++t) {
-    int nn = 1; memset(kid[t], 0, sizeof(kid[t]));
+  for (int t = 0; t < 5; ++t)
     for (int m = 0; m < ncodes[t]; ++m) {
-      int node = 0; const char* c = codes[t][m];
-      for (int i = 0; c[i]; ++i) {
-        int b = c[i] - '0';
-        if (c[i + 1] == 0) { kid[t][node][b] = -(m + 1); }
-        else { if (kid[t][node][b] == 0) kid[t][node][b] = nn++; node = kid[t][node][b]; }
-      }
+      int len = (int)strlen(codes[t][m]); unsigned c = 0;
+      for (int i = 0; i < len; ++i) c = (c << 1) | (unsigned)(codes[t][m][i] - '0');
+      for (unsigned s = 0; s < 2; ++s)
+        for (unsigned rest = 0; rest < (1u << (9 - len)); ++rest)
+          tab[t][(s << 9) | (c << (9 - len)) | rest] = (uint16_t)(((len + 1) << 8) | (s << 4) | m);
     }
-  }
   built = 1;
-}
-static inline int huff(Bits& r, int brc) {
-  int node = 0;
-  for (int i = 0; i < 16; ++i) { int nx = kid[brc][node][r.bit()]; if (nx < 0) return -nx - 1; node = nx; if (r.bad) return 0; }
-  r.bad = true; return 0;
 }
 static const double A3[4] = {3.0, 3.0, 3.12, 3.55}, A4[6] = {7.0, 7.0, 7.0, 7.17, 7.4, 7.76},
   A5[11] = {15.0, 15.0, 15.0, 15.0, 15.0, 15.0, 15.44, 15.56, 16.11, 16.38, 16.65};
@@ -142,42 +142,72 @@ static inline double recon_baq(int nbits, int thidx, int sign, int m) {
 // returns 0, or 1 if the bit stream ran out (the samples are then partial)
 extern "C" int decode_packet(const uint8_t* p, long n, int nq, int baqmod, float* out) {
   build();
-  Bits r(p, n);
+  Reader r(p, n);
   int nb = (nq + 127) / 128;
   if (nb > 512 || nq > 65536) return 2;
   int brc[512]; int thidx[512];
-  // first pass: the sign and magnitude code of every sample per channel (0 IE, 1 IO, 2 QE, 3 QO); the threshold
-  // index of a block is only known after the QE channel, so values are reconstructed afterwards
-  static thread_local uint8_t sgn[4][65536]; static thread_local uint16_t mag[4][65536];
+  // first pass: sign << 4 | magnitude code of every sample per channel (0 IE, 1 IO, 2 QE, 3 QO), or the 10-bit
+  // word of a bypass sample; the threshold index of a block is only known after the QE channel, so values are
+  // reconstructed afterwards
+  static thread_local uint16_t sm[4][65536];
+  const bool fd = baqmod >= 12, bq = baqmod >= 3 && baqmod <= 5;
   for (int ch = 0; ch < 4; ++ch) {
     int k = 0;
     for (int b = 0; b < nb; ++b) {
       int cnt = (b == nb - 1) ? (nq - 128 * b) : 128;
-      if (baqmod >= 12) {                                   // FDBAQ
-        if (ch == 0) { brc[b] = r.bits(3); if (brc[b] > 4) { r.bad = true; brc[b] = 0; } }
-        if (ch == 2) thidx[b] = r.bits(8);
-        for (int i = 0; i < cnt; ++i) { sgn[ch][k] = r.bit(); mag[ch][k] = huff(r, brc[b]); ++k; }
-      } else if (baqmod >= 3 && baqmod <= 5) {              // BAQ: sign + (nbits - 1) magnitude bits
-        if (ch == 2) thidx[b] = r.bits(8);
-        for (int i = 0; i < cnt; ++i) { sgn[ch][k] = r.bit(); mag[ch][k] = r.bits(baqmod - 1); ++k; }
-      } else {                                              // bypass / decimation only: 10-bit sign + magnitude
-        for (int i = 0; i < cnt; ++i) { sgn[ch][k] = r.bit(); mag[ch][k] = r.bits(9); ++k; }
+      if (fd) {
+        if (ch == 0) { brc[b] = (int)r.take(3); if (brc[b] > 4) { r.bad = true; brc[b] = 0; } }
+        if (ch == 2) thidx[b] = (int)r.take(8);
+        const uint16_t* T = tab[brc[b]];
+        int i = 0;
+        // whole codes are in the stream while 10 bits remain: no end checks
+        for (; i < cnt && r.pos + 10 * (long)(cnt - i) <= r.nbits; ++i) { uint16_t e = T[r.peek(10)]; r.pos += e >> 8; sm[ch][k++] = e & 0xFF; }
+        for (; i < cnt; ++i) {
+          uint16_t e = T[r.peek(10)]; int len = e >> 8;
+          if (r.pos + len > r.nbits) {
+            // the stream ends inside this sample. As a reader of single bits has it: the sign if it is there, and
+            // the code that one zero bit after the last real one completes, or code 0
+            long avail = r.nbits - r.pos - 1;                // real bits of the code
+            unsigned s = avail >= 0 ? ((e >> 4) & 1) : 0;
+            unsigned m = (avail >= 0 && len - 1 - avail == 1) ? (e & 15) : 0;
+            sm[ch][k++] = (uint16_t)((s << 4) | m); r.bad = true; r.pos = r.nbits;
+          } else { r.pos += len; sm[ch][k++] = e & 0xFF; }
+        }
+      } else if (bq) {
+        if (ch == 2) thidx[b] = (int)r.take(8);
+        for (int i = 0; i < cnt; ++i) { uint32_t v = r.take(baqmod); sm[ch][k++] = (uint16_t)(((v >> (baqmod - 1)) << 4) | (v & ((1u << (baqmod - 1)) - 1))); }
+      } else {
+        for (int i = 0; i < cnt; ++i) sm[ch][k++] = (uint16_t)r.take(10);
       }
     }
     r.align16();
   }
-  for (int ch = 0; ch < 4; ++ch) {
-    for (int i = 0; i < nq; ++i) {
-      int b = i >> 7; double v;
-      if (baqmod >= 12) v = recon_fdbaq(brc[b], thidx[b], sgn[ch][i], mag[ch][i]);
-      else if (baqmod >= 3 && baqmod <= 5) v = recon_baq(baqmod, thidx[b], sgn[ch][i], mag[ch][i]);
-      else v = sgn[ch][i] ? -(double)mag[ch][i] : (double)mag[ch][i];
+  // second pass: a table of the 32 values of each block (sign, magnitude code)
+  float lut[32];
+  for (int b = 0; b < nb; ++b) {
+    int i0 = 128 * b, i1 = (b == nb - 1) ? nq : i0 + 128;
+    if (fd) for (int c = 0; c < 32; ++c) lut[c] = (c & 15) < ncodes[brc[b]] ? (float)recon_fdbaq(brc[b], thidx[b], c >> 4, c & 15) : 0.0f;
+    else if (bq) for (int c = 0; c < 32; ++c) lut[c] = (c & 15) < (1 << (baqmod - 1)) ? (float)recon_baq(baqmod, thidx[b], c >> 4, c & 15) : 0.0f;
+    for (int ch = 0; ch < 4; ++ch) {
       // even sample i: IE (ch 0) real, QE (ch 2) imaginary; odd sample i: IO (ch 1) real, QO (ch 3) imaginary
-      int o = (ch & 1) ? 4 * i + 2 : 4 * i;
-      out[o + (ch >> 1)] = (float)v;
+      float* o = out + ((ch & 1) ? 2 : 0) + (ch >> 1);
+      const uint16_t* s = sm[ch];
+      if (fd || bq) for (int i = i0; i < i1; ++i) o[4 * i] = lut[s[i]];
+      else for (int i = i0; i < i1; ++i) { int m = s[i] & 511; o[4 * i] = (s[i] >> 9) ? -(float)m : (float)m; }
     }
   }
   return r.bad ? 1 : 0;
+}
+// packets [count] of one file: user data at buf + off[k] of len[k] bytes, nq[k] quads, baq mode baq[k]; the samples
+// of packet k to out + k * stride floats (2 * 2 nq[k] of them; the rest of the row is left as it is); returns the
+// number of packets whose bit stream ran out
+extern "C" int decode_packets(const uint8_t* buf, const int64_t* off, const int64_t* len, const int32_t* nq, const int32_t* baq,
+                              int count, long stride, float* out) {
+  build();
+  int bad = 0;
+  for (int k = 0; k < count; ++k)
+    if (nq[k] > 0 && len[k] > 0) bad += decode_packet(buf + off[k], (long)len[k], nq[k], baq[k], out + (long)k * stride) != 0;
+  return bad;
 }
 '''
 _lib = None
@@ -190,6 +220,8 @@ def _decoder():
         L = ctypes.CDLL(shared_object('s1_decode', _SRC, default_flags() + ['-std=c++17']))
         L.decode_packet.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
         L.decode_packet.restype = ctypes.c_int
+        L.decode_packets.argtypes = [ctypes.c_void_p] * 5 + [ctypes.c_int, ctypes.c_long, ctypes.c_void_p]
+        L.decode_packets.restype = ctypes.c_int
         _lib = L
     return _lib
 
@@ -357,6 +389,96 @@ def orbit_from_packets(hdr):
     return t[keep], np.stack([r[1] for r in recs])[keep], np.stack([r[2] for r in recs])[keep]
 
 
+def attitude_from_packets(hdr):
+    """The sub-commutated attitude words of the packets (indices 23 to 42 of each 64-packet cycle): (times [n] GPS
+    seconds, quaternions [n, 4] scalar first, angular rates [n, 3] rad/s). The quaternion's rotation matrix has the
+    satellite's body axes as columns in the inertial frame of J2000 (body_axes takes them to the Earth-fixed frame):
+    x along the Earth-fixed velocity (the zero-Doppler steering), z the antenna's mechanical boresight, about 30
+    degrees from nadir to the right. Empty arrays when the file holds no complete record."""
+    idx, word = np.asarray(hdr['subcom_index']), np.asarray(hdr['subcom_word'])
+    recs = []
+    for s in np.nonzero(idx == 23)[0]:
+        if s + 20 > len(idx) or not np.array_equal(idx[s:s + 20], np.arange(23, 43)):
+            continue
+        raw = b''.join(int(x).to_bytes(2, 'big') for x in word[s:s + 20].astype(np.uint64))
+        q = np.frombuffer(raw[0:16], '>f4').astype(np.float64)
+        if not np.isfinite(q).all() or abs(np.linalg.norm(q) - 1.0) > 1e-3:
+            continue
+        recs.append((int.from_bytes(raw[29:33], 'big') + int.from_bytes(raw[33:36], 'big') / 2 ** 24, q,
+                     np.frombuffer(raw[16:28], '>f4').astype(np.float64)))
+    if not recs:
+        return np.zeros(0), np.zeros((0, 4)), np.zeros((0, 3))
+    recs.sort(key=lambda r: r[0])
+    t = np.array([r[0] for r in recs])
+    keep = np.r_[True, np.diff(t) > 1e-6]
+    return t[keep], np.stack([r[1] for r in recs])[keep], np.stack([r[2] for r in recs])[keep]
+
+
+def eci_to_ecef(t_gps):
+    """The rotation matrix from the inertial frame of J2000 to the Earth-fixed frame at a GPS time (s): precession
+    (IAU 1976), nutation (the four largest terms of IAU 1980, half an arc second), Greenwich apparent sidereal time
+    with UT1 taken as UTC (under a second: 15 arc seconds about the pole at most), no polar motion."""
+    def r1(a):
+        c, s_ = np.cos(a), np.sin(a)
+        return np.array([[1, 0, 0], [0, c, s_], [0, -s_, c]])
+
+    def r2(a):
+        c, s_ = np.cos(a), np.sin(a)
+        return np.array([[c, 0, -s_], [0, 1, 0], [s_, 0, c]])
+
+    def r3(a):
+        c, s_ = np.cos(a), np.sin(a)
+        return np.array([[c, s_, 0], [-s_, c, 0], [0, 0, 1]])
+    asec = np.radians(1.0 / 3600.0)
+    leap = 16.0 if t_gps < 1119744016 else 17.0 if t_gps < 1167264017 else 18.0
+    jd = 2444244.5 + (float(t_gps) - leap) / 86400.0                      # UTC
+    T = (jd + (leap + 51.184) / 86400.0 - 2451545.0) / 36525.0            # centuries of terrestrial time
+    zeta = (2306.2181 * T + 0.30188 * T ** 2 + 0.017998 * T ** 3) * asec
+    z = (2306.2181 * T + 1.09468 * T ** 2 + 0.018203 * T ** 3) * asec
+    th = (2004.3109 * T - 0.42665 * T ** 2 - 0.041833 * T ** 3) * asec
+    om, sun, moon = (np.radians(v) for v in (125.04452 - 1934.136261 * T, 280.4665 + 36000.7698 * T, 218.3165 + 481267.8813 * T))
+    dpsi = (-17.20 * np.sin(om) - 1.32 * np.sin(2 * sun) - 0.23 * np.sin(2 * moon) + 0.21 * np.sin(2 * om)) * asec
+    deps = (9.20 * np.cos(om) + 0.57 * np.cos(2 * sun) + 0.10 * np.cos(2 * moon) - 0.09 * np.cos(2 * om)) * asec
+    eps = (84381.448 - 46.8150 * T - 0.00059 * T ** 2 + 0.001813 * T ** 3) * asec
+    Tu = (jd - 2451545.0) / 36525.0
+    gmst = (67310.54841 + (876600.0 * 3600.0 + 8640184.812866) * Tu + 0.093104 * Tu ** 2 - 6.2e-6 * Tu ** 3) % 86400.0
+    gast = np.radians(gmst / 240.0) + dpsi * np.cos(eps)
+    return r3(gast) @ r1(-(eps + deps)) @ r3(-dpsi) @ r1(eps) @ r3(-z) @ r2(th) @ r3(-zeta)
+
+
+def body_axes(t_gps, q):
+    """The satellite's body axes in the Earth-fixed frame (columns x, y, z) from an attitude quaternion of the
+    packets (attitude_from_packets) at its GPS time."""
+    w, x, y, z = np.asarray(q, np.float64) / np.linalg.norm(q)
+    m = np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                  [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                  [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+    return eci_to_ecef(t_gps) @ m
+
+
+def measured_roll(attitude, orbit, t):
+    """The antenna's roll (degrees) at GPS time t from the packets' attitude: the angle of the geodetic nadir from
+    the body's z axis about its x axis, as ESA's annotations give it (within 0.002 degrees on five datatakes of three
+    missions), linear between the two records about t. attitude: (times, quaternions) of attitude_from_packets;
+    orbit: (times, positions, velocities). None when no record lies within 3 s."""
+    from .raw import hermite_orbit
+    from .io import ecf_to_geodetic
+    ta, qa = np.asarray(attitude[0], np.float64), np.asarray(attitude[1], np.float64)
+    if len(ta) == 0 or np.min(np.abs(ta - t)) > 3.0:
+        return None
+    orb = hermite_orbit(*orbit)
+    k = int(np.clip(np.searchsorted(ta, t), 1, len(ta) - 1)) if len(ta) > 1 else 0
+    out = []
+    for j in ((k - 1, k) if len(ta) > 1 else (0,)):
+        lat, lon, _ = ecf_to_geodetic(orb(np.array([ta[j]]))[0][0])
+        la, lo = np.radians(lat), np.radians(lon)
+        nad = -np.array([np.cos(la) * np.cos(lo), np.cos(la) * np.sin(lo), np.sin(la)]) @ body_axes(ta[j], qa[j])
+        out.append(np.degrees(np.arctan2(-nad[1], nad[2])))
+    if len(out) == 1:
+        return float(out[0])
+    return float(out[0] + (out[1] - out[0]) * (t - ta[k - 1]) / (ta[k] - ta[k - 1]))
+
+
 def orbit_from_file(path):
     """The state vectors of an ESA Sentinel-1 orbit file (AUX_POEORB precise or AUX_RESORB restituted, the .EOF XML):
     (times [n] GPS seconds as the packets count them, positions [n, 3] ECEF m, velocities [n, 3] m/s). The file's
@@ -382,25 +504,25 @@ def orbit_from_file(path):
 
 def decode_user_data(data, hdr, sel):
     """The complex samples of the packets sel (indices into hdr): complex64 [len(sel), 2 max quads], shorter
-    packets zero padded; and the number of packets whose bit stream ran out."""
+    packets zero padded; and the number of packets whose bit stream ran out (or held an invalid bit rate code:
+    their samples are not to be used). One call into the decoder for all the packets; it holds no lock, so blocks
+    of packets decode side by side on threads."""
     L = _decoder()
     buf = np.frombuffer(data, np.uint8)
     sel = np.asarray(sel)
-    nq = hdr['quads'][sel]
-    width = int(2 * nq.max())
+    nq = np.ascontiguousarray(hdr['quads'][sel], np.int32)
+    width = int(2 * nq.max()) if len(sel) else 0
     out = np.zeros((len(sel), width), np.complex64)
-    bad = 0
-    for i, p in enumerate(sel):
-        o, n = int(hdr['user_offset'][p]), int(hdr['user_length'][p])
-        q = int(nq[i])
-        if q == 0 or n <= 0:
-            continue
-        chunk = np.ascontiguousarray(buf[o:o + n])
-        row = np.zeros(2 * q, np.complex64)
-        rc = L.decode_packet(chunk.ctypes.data, n, q, int(hdr['baq_mode'][p]), row.ctypes.data)
-        bad += rc != 0
-        out[i, :2 * q] = row
-    return out, bad
+    if not len(sel) or not width:
+        return out, 0
+    off = np.ascontiguousarray(hdr['user_offset'][sel], np.int64)
+    ln = np.ascontiguousarray(hdr['user_length'][sel], np.int64)
+    if (off < 0).any() or (off + np.maximum(ln, 0) > len(buf)).any():
+        raise ValueError('packet user data beyond the end of the file')
+    baq = np.ascontiguousarray(hdr['baq_mode'][sel], np.int32)
+    bad = L.decode_packets(buf.ctypes.data, off.ctypes.data, ln.ctypes.data, nq.ctypes.data, baq.ctypes.data, len(sel), 2 * width,
+                           out.ctypes.data)
+    return out, int(bad)
 
 
 def chirp(tx_start_frequency, tx_ramp_rate, tx_pulse_length, fs):
@@ -420,19 +542,46 @@ CAL_TYPES = {8: 'tx', 9: 'rx', 10: 'epdn', 11: 'ta', 12: 'apdn'}
 # ionosphere map's delay removed, was -0.49 m with a pass-to-pass spread of 0.1 m, the same for both missions
 # within it. One value for every mission until passes of each say otherwise.
 RANGE_CALIBRATION = {'default': 3.27e-9}
-# The constant of tops.radiometry that takes FastSAR's normalized images to beta nought as ESA's SLCs and their
-# calibration annotations give it (|DN|^2 / betaNought^2), per mission: it carries what ESA's processor takes from the
-# internal calibration's power-gain product and from the absolute level of the mission's AUX_CAL elevation patterns.
-# Found on development bursts against ESA's SLCs of the same datatakes, in dB of power: S1A 185.50 and 185.69 (IW1,
-# IW2 VV, 2026-06, AUX_CAL V20190228 G20240327); S1D 203.98, 203.99, 204.09, 204.09, 204.19 (IW1 to IW3 VV of two
-# datatakes, 2026-11, AUX_CAL V20260715 G20260805); S1C 203.11 (EW1 HH, 2026-11, AUX_CAL V20250427 G20260604).
-# The subswaths of a mission agree to 0.2 dB. Other missions and unknown ones: 1 (relative radiometry only).
-BETA_CALIBRATION = {'S1A': 10.0 ** (185.60 / 20.0), 'S1C': 10.0 ** (203.11 / 20.0), 'S1D': 10.0 ** (204.07 / 20.0), 'default': 1.0}
-# Degrees added to the roll of AUX_INS's steering law before the elevation pattern is read (range_gain): the angle
-# into the pattern that ESA's annotations give (elevation angle less roll, from the measured attitude) less ours
-# (look angle from nadir less the law's roll). Sentinel-1A flies 0.027 degrees off the law (two subswaths of a 2026
-# datatake: 0.0272, 0.0277), which tilts each subswath's gain by half a dB; Sentinel-1C and 1D are within 0.006.
-ROLL_OFFSET = {'S1A': 0.027}
+# The constants of tops.radiometry that take FastSAR's normalized images to beta nought as ESA's SLCs and their
+# calibration annotations give it (|DN|^2 / betaNought^2), in dB of power, found on development bursts against
+# ESA's SLCs of the same datatakes (2026; one burst per subswath, the receiver's gain variation, the element pattern
+# and ESA's elevation angles applied).
+# BETA_GAIN, with ESA's AUX_PP1: the constant times the processor gain of the swath and polarisation over the square
+# root of the swath's PRF. ESA's gains hold the PRF (the processor's azimuth compression is normalized per pulse)
+# and the calibration of each beam, so one number serves a mission: S1A 97.62, 97.53, 97.57 (IW1 to IW3 VV, AUX_PP1
+# V20190228 G20250515); S1D 95.48, 95.35, 95.40, 95.46, 95.50 (IW1 to IW3 VV of two datatakes, V20260319
+# G20260603); S1C 91.85, 91.78, 91.77, 91.69, 91.71 (EW1 to EW5 HH, V20250427 G20260203).
+# BETA_CALIBRATION, without AUX_PP1: one constant per mission. The beams then keep ESA's calibration differences:
+# S1A 185.28, 185.54, 185.03; S1D 203.83, 203.89, 203.97, 204.00, 204.07; S1C 202.85, 202.77, 202.76, 202.68,
+# 202.45 (the same bursts).
+# The constants carry the absolute level of the mission's AUX_CAL patterns and what ESA's processor takes from the
+# internal calibration's power-gain product; they do not follow the instrument's drift. Sentinel-1A's and 1D's were
+# found in IW and Sentinel-1C's in EW; that the same constants serve the other mode of each is not checked (ESA's
+# gains of EW sit 2.1 to 2.8 dB above those of IW after the PRF on all three). Other missions: 1 (relative
+# radiometry only).
+BETA_GAIN = {'S1A': 10.0 ** (97.57 / 20.0), 'S1C': 10.0 ** (91.77 / 20.0), 'S1D': 10.0 ** (95.46 / 20.0), 'default': 1.0}
+BETA_CALIBRATION = {'S1A': 10.0 ** (185.28 / 20.0), 'S1C': 10.0 ** (202.76 / 20.0), 'S1D': 10.0 ** (203.97 / 20.0), 'default': 1.0}
+# The nadir from which ESA's processor counts the elevation angle into AUX_CAL's patterns where no AUX_PP1 says
+# (its geodeticElevationAnglesFlag): from the Earth's center on Sentinel-1A (flag false in 2026) and on Sentinel-1C
+# until 2025 (no flag), along the ellipsoid's normal on Sentinel-1C since and on Sentinel-1D (flag true). The roll
+# is the geodetic one for all, so the geodetic angle is the antenna's own; the geocentric one is 0.036 degrees less
+# at 34 degrees of latitude and 0.05 at 77 (0.1 to 0.2 dB at a subswath's edges).
+ELEVATION_NADIR = {'S1A': 'geocentric'}
+# The length (m) along the track of the antenna's elements, the tiles whose own pattern a steered beam keeps: the
+# uniform aperture whose two-way pattern fits AUX_CAL's azimuthAntennaElementPattern (0.82 to 0.87 m over the
+# subswaths of three missions; -0.7 dB at the 0.6 degrees an IW1 burst steers to)
+ELEMENT_LENGTH = 0.85
+
+
+def element_gain(psi, pattern=None):
+    """The two-way power pattern of the antenna's elements at the angle psi (rad) a beam is steered to from
+    broadside, 1 at broadside: what a TOPS burst loses toward its ends (scalloping). pattern: AUX_CAL's (angles deg,
+    two-way power dB), read_aux_cal_azimuth's 'element'; default a uniform element of ELEMENT_LENGTH."""
+    psi = np.asarray(psi, np.float64)
+    if pattern is None:
+        return np.sinc(ELEMENT_LENGTH * F_CARRIER / C * np.sin(psi)) ** 4
+    ang, db = pattern
+    return 10.0 ** ((np.interp(np.degrees(psi), ang, db) - np.max(db)) / 10.0)
 # ESA's SLC digital numbers: |DN|^2 = beta nought times this squared (the calibration annotation's dn vector; its
 # betaNought vector is this times the square root of the mission's absoluteCalibrationConstant)
 DN_SCALE = {'IW': 237.0, 'EW': 543.0}
@@ -566,12 +715,13 @@ def _aux_xml(path, kind):
 
 
 def read_aux_cal(path):
-    """The elevation antenna patterns of an ESA AUX_CAL product: dict {(swath, polarisation): (angles [n] deg about
-    the antenna's boresight, complex values [n])}, as ESA's processor reads them (Level 1 Detailed Algorithm
-    Definition, 9.5: the pattern at the elevation angle less the roll)."""
+    """The antenna patterns of an ESA AUX_CAL product: dict {(swath, polarisation): (angles [n] deg about the
+    antenna's boresight, complex values [n])}, the elevation patterns as ESA's processor reads them (Level 1
+    Detailed Algorithm Definition, 9.5: the pattern at the elevation angle less the roll), and under the keys
+    ('azimuth', swath, polarisation) read_aux_cal_azimuth's dicts."""
     import xml.etree.ElementTree as ET
     r = ET.fromstring(_aux_xml(path, 'cal'))
-    out = {}
+    out = {('azimuth',) + k: v for k, v in read_aux_cal_azimuth(path).items()}
     for c in r.iter('calibrationParams'):
         e = c.find('elevationAntennaPattern')
         if e is None:
@@ -583,29 +733,113 @@ def read_aux_cal(path):
     return out
 
 
+def read_aux_cal_azimuth(path):
+    """The azimuth antenna patterns of an ESA AUX_CAL product: dict {(swath, polarisation): dict(array=(angles [n]
+    deg from the steered beam's center, two-way power dB), element=(angles [m] deg from the antenna's broadside,
+    two-way power dB: what a beam steered to that angle loses))}."""
+    import xml.etree.ElementTree as ET
+    r = ET.fromstring(_aux_xml(path, 'cal'))
+    out = {}
+    for c in r.iter('calibrationParams'):
+        d = {}
+        for key, tag in (('array', 'azimuthAntennaPattern'), ('element', 'azimuthAntennaElementPattern')):
+            e = c.find(tag)
+            if e is None:
+                continue
+            v = np.array(e.find('values').text.split(), np.float64)
+            d[key] = ((np.arange(len(v)) - (len(v) - 1) / 2) * float(e.find('azimuthAngleIncrement').text), v)
+        if d:
+            out[(c.find('swath').text, c.find('polarisation').text)] = d
+    return out
+
+
+def read_aux_pp1(path):
+    """ESA's processor parameters of a mission (AUX_PP1), those of its IW and EW SLC products: dict(gain {(swath,
+    polarisation): the processor's gain}, geodetic {'IW' or 'EW': whether the processor counts the elevation angle
+    into the antenna patterns from the ellipsoid's normal (geodeticElevationAnglesFlag; False where the flag is
+    false or absent: from the Earth's center)}). The gains hold ESA's calibration of each beam and polarisation:
+    their squares over the swath's PRF differ between the beams of a mission by up to 0.5 dB (Sentinel-1A's IW3
+    against IW2), which no pattern in AUX_CAL carries. (An SLC annotation's processorScalingFactor is the gain
+    squared times the processed range band over the raw sampling rate.)"""
+    import xml.etree.ElementTree as ET
+    r = ET.fromstring(_aux_xml(path, 'pp1'))
+    gain, geodetic = {}, {}
+    for prod in r.iter('product'):
+        pid = prod.find('productId')
+        slc = prod.find('slcProcParams')
+        if pid is None or slc is None or pid.text not in ('IW_SLC__1', 'EW_SLC__1'):
+            continue
+        flag = slc.find('geodeticElevationAnglesFlag')
+        geodetic[pid.text[:2]] = flag is not None and flag.text.strip().lower() == 'true'
+        for sw in slc.iter('swathParams'):
+            g = np.array(sw.find('gain').text.split(), np.float64)
+            for k, pol in enumerate(('HH', 'HV', 'VV', 'VH')[:len(g)]):
+                gain[(sw.find('swath').text, pol)] = float(g[k])
+    if not gain:
+        raise ValueError(f'{path}: no IW or EW SLC product parameters')
+    return dict(gain=gain, geodetic=geodetic)
+
+
 def read_aux_ins(path):
     """Parameters of an ESA AUX_INS product: dict(roll=(reference angle deg, reference height m, sensitivity deg/m),
-    swst_bias s, azimuth_time_bias s, radar_frequency Hz, delta_tx_latch s, delta_t_suppr s). The antenna's roll
-    at platform height h is reference angle - sensitivity (h - reference height)."""
+    swst_bias s, azimuth_time_bias s, radar_frequency Hz, delta_tx_latch s, delta_t_suppr s, rx_variation {(swath,
+    receive polarisation 'H' or 'V'): (gain trend coefficients [8], gain overshoot coefficients [5])} for
+    receiver_gain). The antenna's roll at platform height h is reference angle - sensitivity (h - reference
+    height)."""
     import re
     t = _aux_xml(path, 'ins')
     g = lambda tag: float(re.search(rf'<{tag}>([^<]+)<', t).group(1))
+    rxv = {}
+    for m in re.finditer(r'<swathParams>(.*?)</swathParams>', t, re.S):
+        sw = re.search(r'<swath>([^<]+)<', m.group(1))
+        for r in re.finditer(r'<rxVariationCorrectionParams>(.*?)</rxVariationCorrectionParams>', m.group(1), re.S):
+            pol = re.search(r'<rxPolarisation>([^<]+)<', r.group(1))
+            tr = re.search(r'<gainTrendCoefficients[^>]*>([^<]+)<', r.group(1))
+            ov = re.search(r'<gainOvershootCoefficients[^>]*>([^<]+)<', r.group(1))
+            if sw and pol and tr and ov:
+                rxv[(sw.group(1).strip(), pol.group(1).strip())] = (np.array(tr.group(1).split(), np.float64),
+                                                                    np.array(ov.group(1).split(), np.float64))
     return dict(roll=(g('referenceAntennaAngle'), g('referenceHeight'), g('rollSteeringSensitivity')), swst_bias=g('swstBias'),
                 azimuth_time_bias=g('azimuthTimeBias'), radar_frequency=g('radarFrequency'), delta_tx_latch=g('deltaTXLatch'),
-                delta_t_suppr=g('deltaTSuppr'))
+                delta_t_suppr=g('deltaTSuppr'), rx_variation=rxv)
 
 
-def range_gain(meta, points, aux_cal, aux_ins, polarisation, reference_range=800e3, spreading=True, height=None):
+def receiver_gain(coefficients, swst, pulse_length, n, fs):
+    """The receiver's amplitude gain over the n samples (rate fs Hz) of a sampling window that opens swst seconds
+    after the start of a transmitted pulse of pulse_length seconds (the packets' SWST and pulse length), by ESA's
+    model (Level 1 Detailed Algorithm Definition, 9.2.3; coefficients: one entry of read_aux_ins's rx_variation):
+    a gain trend in dB against the time t1 (microseconds) since the end of that pulse,
+    (p0 + p1 t1 + p2 t1^2 + p3 t1^3 + p4 t1^4) / (q0 + q1 t1 + q2 t1^2), times an overshoot against the time ts since
+    the first sample, a exp(-b ts) sin(d ts + phi) + c dB. Both are power gains; the raw samples divided by this
+    amplitude (10^(dB / 20)) are ESA's corrected samples. On Sentinel-1A the gain rises by 0.4 dB over an IW
+    sampling window (-0.2 to +0.2 dB in IW2); on Sentinel-1C and 1D it stays within 0.05 dB."""
+    tr, ov = (np.asarray(c, np.float64) for c in coefficients)
+    ts = np.arange(int(n)) / float(fs) * 1e6
+    t1 = ts + (float(swst) + T_SUPPRESSED - float(pulse_length)) * 1e6
+    trend = (tr[0] + t1 * (tr[1] + t1 * (tr[2] + t1 * (tr[3] + t1 * tr[4])))) / (tr[5] + t1 * (tr[6] + t1 * tr[7]))
+    over = ov[0] * np.exp(-ov[1] * ts) * np.sin(ov[3] * ts + ov[4]) + ov[2]
+    return 10.0 ** ((trend + over) / 20.0)
+
+
+def range_gain(meta, points, aux_cal, aux_ins, polarisation, reference_range=800e3, spreading=True, height=None, nadir=None):
     """ESA's range-dependent gain correction at points [..., 3] (local frame) of a burst (Level 1 Detailed Algorithm
     Definition, 6.1.2, 9.5, 9.6): the reciprocal of the complex elevation antenna pattern with the square root taken
-    of its modulus only, the pattern (aux_cal: read_aux_cal's dict or a path) at the look angle from nadir at the
-    burst's middle pulse less the roll (aux_ins: read_aux_ins's dict or a path; the roll from the platform's height),
+    of its modulus only, the pattern (aux_cal: read_aux_cal's dict or a path) at the look angle from nadir in the
+    zero-Doppler plane, from the antenna at the burst's middle pulse, less the roll (the measured one of the
+    packets' attitude, meta['attitude'], or without it the steering law of aux_ins, read_aux_ins's dict or a path),
     and with spreading the range spreading loss (R / reference_range)^(3/2) in amplitude. -> complex [...].
-    height: the look angle is that of each point itself (None: points on the terrain, an SLC grid's), or of the
-    surface at that height above the ellipsoid at the point's range (points of a ground plane, which leaves the
-    Earth's surface by a kilometre 110 km from where it touches: the echo at a range comes from the surface there,
-    and 100 m of height move the angle into the pattern by 0.011 degrees, 0.1 dB at a subswath's edge)."""
+    nadir: 'geodetic' counts the look angle from the ellipsoid's normal at the antenna, the angle in the antenna's
+    own frame once the roll (which is geodetic) is taken off; 'geocentric' from the direction of the Earth's center,
+    as ESA's processor does where its AUX_PP1 says so (0.036 degrees less at 34 degrees of latitude); default the
+    mission's ELEVATION_NADIR.
+    height: None takes the look angle of each point itself (points on the terrain, an SLC grid's). A number or a
+    function dem(lat, lon) -> height above the ellipsoid (products.read_dem's) takes the angle of the surface at
+    that height at the point's range and place along the track, for points that are not on the surface: a ground
+    plane leaves the Earth's surface by a kilometre 110 km from where it touches, and the echo at a range comes from
+    the surface there (100 m of height move the angle into the pattern by 0.011 degrees, 0.1 dB at a subswath's
+    edge). Where the DEM has no height (open water) the surface is at 0."""
     from .io import local_to_ecf, ecf_to_geodetic
+    from .raw import zero_doppler_points
     cal = read_aux_cal(aux_cal) if not isinstance(aux_cal, dict) else aux_cal
     ins = read_aux_ins(aux_ins) if not isinstance(aux_ins, dict) else aux_ins
     key = (meta['burst']['name'], str(polarisation).upper())
@@ -613,26 +847,66 @@ def range_gain(meta, points, aux_cal, aux_ins, polarisation, reference_range=800
         raise ValueError(f'the AUX_CAL product has no elevation pattern for {key}')
     ang, val = cal[key]
     P = len(meta['tx'])
-    a = local_to_ecf(0.5 * (np.asarray(meta['tx'][P // 2]) + np.asarray(meta['rcv'][P // 2])), meta)
+    apc = 0.5 * (np.asarray(meta['tx'], np.float64) + np.asarray(meta['rcv'], np.float64))
+    a = local_to_ecf(apc[P // 2], meta)
+    vh = local_to_ecf(apc[-1], meta) - local_to_ecf(apc[0], meta)
+    vh = vh / np.linalg.norm(vh) if np.linalg.norm(vh) > 0 else np.zeros(3)      # the direction of flight
     lat, lon, h = ecf_to_geodetic(a)
     ref, href, sens = ins['roll']
-    roll = ref - sens * (h - href) + ROLL_OFFSET.get(str(meta.get('collector', '')).upper(), 0.0)
+    roll = None
+    if 'tx_time' in meta and meta.get('attitude') is not None and 'orbit' in meta:
+        roll = measured_roll(meta['attitude'], meta['orbit'], float(np.asarray(meta['tx_time'], np.float64)[P // 2]))
+    if roll is None:
+        roll = ref - sens * (h - href)                         # the steering law, where the packets give no attitude
     la, lo = np.radians(lat), np.radians(lon)
     up = np.array([np.cos(la) * np.cos(lo), np.cos(la) * np.sin(lo), np.sin(la)])
+    if nadir is None:
+        nadir = ELEVATION_NADIR.get(str(meta.get('collector', '')).upper(), 'geodetic')
+    if nadir not in ('geodetic', 'geocentric'):
+        raise ValueError(f"nadir must be 'geodetic' or 'geocentric', got {nadir!r}")
+    if nadir == 'geocentric':
+        up = a / np.linalg.norm(a)                             # the elevation angle counted from the Earth's center
     X = local_to_ecf(np.asarray(points, np.float64), meta)
     w = X - a
-    R = np.linalg.norm(w, axis=-1)
+    y = w @ vh                                                  # along the track from the middle pulse
+    wz = w - y[..., None] * vh                                  # in the zero-Doppler plane
+    R = np.linalg.norm(wz, axis=-1)
+    angle = lambda q: np.degrees(np.arccos(np.clip(-(q @ up) / np.linalg.norm(q, axis=-1), -1, 1)))
     if height is None:
-        look = np.degrees(np.arccos(np.clip(-(w @ up) / R, -1, 1)))
+        look = angle(wz)
     else:
-        # the look angle against range for the surface at that height, in the zero-Doppler plane of the middle pulse
-        from .raw import hermite_orbit, zero_doppler_points
-        t = float(np.asarray(meta['tx_time'], np.float64)[P // 2])
-        vel = hermite_orbit(*meta['orbit'])(np.array([t]))[1]
+        # the surface in the zero-Doppler plane of the middle pulse: points against range (and height, for a DEM)
         rk = np.linspace(float(np.min(R)) - 10.0, float(np.max(R)) + 10.0, 65)
-        Xk = zero_doppler_points(np.repeat(a[None], len(rk), 0), np.repeat(vel, len(rk), 0), rk, 'right', height=float(height))
-        wk = Xk - a
-        look = np.interp(R, rk, np.degrees(np.arccos(np.clip(-(wk @ up) / np.linalg.norm(wk, axis=1), -1, 1))))
+        table = lambda hh: zero_doppler_points(np.repeat(a[None], len(rk), 0), np.repeat(vh[None], len(rk), 0), rk, 'right',
+                                               height=float(hh)) - a
+        if not callable(height):
+            look = np.interp(R, rk, angle(table(height)))
+        else:
+            Rf, yf = R.ravel(), y.ravel()
+            at = lambda T: np.stack([np.interp(Rf, rk, T[:, c]) for c in range(3)], -1)
+            w0 = table(0.0)
+
+            def dem_at(wq):
+                la_, lo_, _ = ecf_to_geodetic(a + wq + yf[:, None] * vh)
+                return np.nan_to_num(np.asarray(height(la_, lo_), np.float64).reshape(-1), nan=0.0)
+            hq = dem_at(at(w0))
+            hk = np.arange(np.floor(min(hq.min(), 0.0) / 250.0) * 250.0 - 500.0, max(hq.max(), 0.0) + 1500.0, 250.0)
+            tabs = np.stack([table(v) for v in hk])            # [heights, ranges, 3]
+
+            def surface(hv):
+                f = np.clip((hv - hk[0]) / 250.0, 0, len(hk) - 1 - 1e-9)
+                i = f.astype(int)
+                t = (f - i)[:, None]
+                out = np.empty((len(Rf), 3))
+                for j in np.unique(i):
+                    m = i == j
+                    lo_ = np.stack([np.interp(Rf[m], rk, tabs[j][:, c]) for c in range(3)], -1)
+                    hi_ = np.stack([np.interp(Rf[m], rk, tabs[j + 1][:, c]) for c in range(3)], -1)
+                    out[m] = lo_ * (1 - t[m]) + hi_ * t[m]
+                return out
+            for _ in range(3):                                  # the surface point at this range holds its own height
+                hq, hp = dem_at(surface(hq)), hq
+            look = angle(surface(0.5 * (hq + hp))).reshape(R.shape)
     gpat = np.interp(look - roll, ang, val.real) + 1j * np.interp(look - roll, ang, val.imag)
     corr = np.exp(-1j * np.angle(gpat)) / np.sqrt(np.abs(gpat))
     if spreading:
