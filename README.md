@@ -4,7 +4,7 @@
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://github.com/saulpingerman/FastSAR/blob/main/pyproject.toml)
 
 FastSAR forms synthetic aperture radar (SAR) images on x86 and ARM CPUs, Nvidia GPUs and Google Cloud TPUs from
-Python. It reads frequency-domain CPHD files (versions 1.0, 1.1 and 0.3) and NISAR, Sentinel-1 and ALOS PALSAR raw data, forms spotlight,
+Python. It reads frequency-domain CPHD files (versions 1.0, 1.1 and 0.3) and NISAR, Sentinel-1, ALOS PALSAR, ERS and RADARSAT-1 raw data, forms spotlight,
 stripmap and sliding spotlight images by factorized backprojection, and provides autofocus, terrain-informed
 focusing, radiometric calibration, products of several collections of one scene, interferometry, geolocation,
 map GeoTIFFs and SICD and SIDD output.
@@ -152,7 +152,10 @@ time of each stage.
 | ICEYE CPHD | dwell spotlight | formed (28 GB history); not compared with the vendor image |
 | NISAR L0B (RRSD) | stripmap | `io.read_nisar`; corner reflectors placed against the survey and JPL's RSLC |
 | Sentinel-1 Level-0 | stripmap, wave | `io.read_sentinel1`; IW and EW bursts not split |
-| ALOS PALSAR level 1.0 | stripmap (FBS, FBD) | `io.read_palsar`; ScanSAR not handled |
+| ALOS PALSAR level 1.0 | stripmap (FBS, FBD) | `io.read_palsar` |
+| ALOS PALSAR level 1.0 | ScanSAR (WB1, WB2) | `form_scansar`: bursts by exact backprojection on a map grid; a WB1 scene checked against JAXA's level 1.5 image and the terrain |
+| ERS-1/2 raw (CEOS) | stripmap | `io.read_ers`: ESA's and ASF's files; an ERS-2 frame checked against the terrain |
+| RADARSAT-1 raw (CEOS) | standard, fine, wide beams | `io.read_radarsat1`: built from the format documents and tested on look-alikes only (no real file was at hand); ScanSAR refused |
 | TOA-domain CPHD | | not supported |
 | Simulated echoes | stripmap, ScanSAR, TOPS, any track | `fastsar.stripmap`, `burst`, `patches` |
 

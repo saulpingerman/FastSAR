@@ -2,7 +2,9 @@
 
 `fastsar.stripmap` focuses a straight track by omega-k or the range-Doppler algorithm (RDA). `fastsar.patches`
 forms mosaics of factorized backprojection patches for any track; `form_cphd` uses it for moving beams.
-`fastsar.burst` handles ScanSAR and TOPS. Numbers are simulated test results unless Capella is named.
+`fastsar.burst` handles ScanSAR and TOPS on a simulated straight track; ScanSAR from real raw data (ALOS PALSAR) is
+`fastsar.form_scansar` ([real-data.md](real-data.md#alos-palsar-scansar)). Numbers are simulated test results unless
+Capella is named.
 
 ## Stripmap
 

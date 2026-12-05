@@ -170,8 +170,106 @@ then the same frequency-domain history, zero-Doppler reference and orbit interpo
 times come from the 1PPS microsecond counter in each line's auxiliary data (the millisecond field alone is 7.5 m
 along track). PALSAR's chirp sweeps downward; the leader gives the rate's magnitude, and the image descriptor
 leaves the pixels-per-line field blank (the count comes from the data bytes per record): both learned from JAXA's
-files, where the look-alike had followed the format description. Stripmap products (FBS,
-FBD); ScanSAR is not handled. `form_cphd(directory)` forms the scene.
+files, where the look-alike had followed the format description. `form_cphd(directory)` forms a stripmap
+product (FBS, FBD).
+
+### ALOS PALSAR ScanSAR
+
+A wide-swath product (WB1, WB2) holds the lines of all its beams in one image file, in the order they were
+recorded: a burst of a few hundred lines of one beam, then the next beam's, each beam with its own PRF, receive
+window and sample count. The 2008 development scene cycles five beams in bursts of 247 to 356 lines at 1672 to
+2370 Hz, 357 bursts in 57 s. Each line's prefix names its beam (the scan number, bytes 61 to 64), its pixel count
+and its PRF; the records are as long as the longest line and shorter lines are followed by fill.
+
+The radar changes beam and PRF from one line to the next, and a line records the echo of the pulse sent about 5 ms
+(8 to 12 pulse intervals) earlier. The first lines of a burst therefore hold echoes of the previous beam's pulses,
+received through the new beam: on the real file the power of a line steps up where the burst's own echoes begin,
+by 14 dB in the nearest beam and 1 to 3 dB in the farthest. `rank =
+floor(2 r PRF / c)` lines are left out at the start of each burst (`io.palsar_bursts` lists every burst with its
+`valid` lines), and `io.read_palsar(path, burst=k)` returns the rest as a collection with one scene reference
+point, which `fastsar.backproject` forms on any points.
+
+`fastsar.form_scansar(path, spacing=50.0)` forms the scene. A burst lasts 0.15 s, an aperture of about 1 km that
+resolves 100 m along track over the 20 km the azimuth beam covers, so each burst is formed by exact backprojection
+directly on the output map grid: the pixels whose slant range lies in the burst's window and whose look direction
+lies within `azimuth_fraction` of the band the PRF samples, at the height given (the ellipsoid, a constant, or a
+DEM, on which the image is terrain corrected without a resampling step). A ground point is seen by three to six
+bursts of a beam through different parts of the azimuth pattern; the beam's estimate is the sum of the bursts'
+powers over the sum of the pattern's gains, sinc^4 for PALSAR's 8.9 m antenna, which leaves no scalloping at the
+burst period. The chirp is split into `range_looks` sub-bands (four by default: 43 m of slant range) whose powers
+add. Each beam is divided by a range profile fitted to its own median power and the beams are leveled where they
+overlap; this is an empirical flattening, and the result is not radiometrically calibrated.
+
+Checks. The 2008 WB1 scene ALPSRS104252900 (357 bursts, 9,034 by 8,407 pixels at 50 m) forms in 15 minutes with
+the CPU backend on a shared workstation. Formed on the Copernicus 90 m DEM and correlated in 130 tiles against an
+image simulated from that DEM, it lies 0.3 m along the track in the median, with 6 m of spread between tiles and
+no trend from beam to beam. Across the track it lies 13 m farther from the radar (29 m in the nearest beam, under
+1 m in the farthest; 11 m to zero in slant range), for which the reader has no correction and whose cause is
+open. Formed at zero height and compared with JAXA's level 1.5 image of the scene (199 tiles), it lies 41 m west
+and 29 m south in the median, the along-track part running from +75 m to -25 m across the swath; that trend is
+absent against the terrain, and JAXA gives 70 m rms for the geometric accuracy of its ScanSAR products. The
+azimuth pattern model fits the looks to 0.2 to 0.4 dB in every beam. No corner reflector was measured.
+
+## ERS-1 and ERS-2 raw (CEOS)
+
+`io.read_ers` reads the raw signal product of the two ERS radars in CEOS format: the data file and its leader as
+ESA's processing facilities wrote them (`DAT_01.001`, `LEA_01.001`; ERS SAR.RAW CCT and EXABYTE format
+specifications, ER-IS-EPO-GS-5902.1) and as ASF's level 0 frames carry them (`.raw`, `.ldr`). The two differ in
+details a reader has to tolerate (the record type code, the prefix length the descriptor declares, a leader without
+chirp coefficients, left-justified numbers); the 11644-byte signal records are the same: 5616 samples of 5-bit I
+and Q after a 412-byte prefix whose auxiliary bytes hold the image format counter, the sampling window start time
+and pulse repetition interval codes, and the on-board time counter.
+
+The format counter numbers the pulses, so the lines go onto a uniform pulse train and the lines a file lacks stay
+zero (the 1999 development scene lacks two). A change of the window start code moves a line within a window
+opened from the earliest start. The echo of a line is of the pulse sent nine intervals before it, and its first
+sample lies 9 PRI + start - 6.622 us after that pulse (Mohr and Madsen 2001), in units of four sample periods,
+210.943 ns. The on-board counter ticks every 1/256 s and is latched into the lines every fourth pulse interval;
+the first line's time is the latest that no line's counter contradicts, converted by the leader's satellite clock
+pair. A line is stamped when its window is sampled: with the pulse placed one echo delay earlier, the middle of
+the first echo's travel falls on the zero-Doppler time of the first line in ESA's leader to 0.1 ms.
+
+The reference points are placed at the beam center, whose Doppler centroid the reader estimates from the echoes
+within half a PRF of zero. That holds for the yaw-steered years. ERS-2 flew with larger centroids after its gyros
+failed in 2001, and for those the caller gives the centroid (`doppler=`). The orbit is the leader's five state
+vectors, which are a restituted or predicted orbit; `orbit=` takes better ones.
+
+Checks. An ERS-2 frame over the Mojave (orbit 23027, frame 2907, 1999; ESA's flavor) was formed over a 30 km
+square, geocoded on the Copernicus 30 m DEM, and correlated in 45 tiles against an image simulated from the DEM:
+the FastSAR image lies 12 m ahead along the track and 13 m toward the radar (5 m of slant range), with a spread of
+6 to 7 m between tiles. A 2011 ERS-2 frame in ASF's flavor reads and focuses; it is a coastal scene with little
+relief in the square tried, and gave no usable terrain measurement. Since October 2026 ASF serves ERS and
+RADARSAT-1 data on request only; the two scenes are the openly posted ones (GMTSAR's example, MathWorks' example).
+ERS data: ESA 1999 and 2011.
+
+## RADARSAT-1 raw (CEOS)
+
+`io.read_radarsat1` reads the raw signal product of RADARSAT-1 (RADARSAT-1 Data Products Specifications,
+RSI-GS-026, section 4.2) for the single-beam modes. The leader of a raw product says little; each line carries
+50 bytes of auxiliary data after its prefix, and the reader takes the radar's state from them: the beam, the ADC
+rate (the master oscillator over 4, 7 or 10), the PRF and receive window codes in units of six sample periods, the
+time stamp, the receiver's attenuation and whether the line carries the pulse replica. Every eighth line does,
+ahead of its echo, and its record is longer by the replica, so the reader walks the records by their own length
+fields. Samples are 4-bit two's complement I and Q, one per byte.
+
+The lines are scaled by their attenuation, placed on the pulse train their time stamps give (missing lines stay
+zero), and range compressed with a linear FM pulse of the nominal 42 us whose rate is fitted to the file's
+replicas. The fit searches for the rate that turns the replica into a tone; the second difference of the phase is
+too noisy at 4 bits. The pulse length stays nominal because the range delay (4.04 us, ASF's calibration) was
+measured with it, and a reference shorter by dT moves every echo by dT/2. The number of pulse intervals an echo
+spans is chosen so that mid swath falls nearest the beam's nominal incidence angle from the orbit's height.
+RADARSAT-1 is not yaw steered, and its Doppler centroid is several kHz: the fraction of the PRF comes from the
+echoes and the number of PRFs from the geometry of a beam perpendicular to the inertial velocity. State vectors
+in an inertial frame are turned by the leader's hour angle; where they are minutes apart, as in the Canadian
+products, the orbit is integrated from the nearest vector under central gravity and J2, since interpolation across
+8 minutes is kilometers off.
+
+This reader has not been run on a real file. No RADARSAT-1 raw scene is posted openly: ASF's archive is request
+only since October 2026, and the Canadian archive (EODMS) produces CEOS raw products on demand for account holders.
+The look-alike in the tests follows the format documents and the two public readers (ASF's MapReady, the
+programs of Cumming and Wong's CD), which disagree on a few points the X-band interface document would settle
+(the attenuation code above 31, the microsecond field, the pulse intervals of beam F3). The time stamp is taken
+as the time the line's window was sampled, as ERS's proved to be; that and the delay are unverified here. ScanSAR products are refused.
 
 ## Sentinel-1 Level-0
 

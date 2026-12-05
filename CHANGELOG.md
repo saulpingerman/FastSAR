@@ -3,6 +3,31 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The date of a version is the day it
 was published on PyPI.
 
+## [0.4.0] - unreleased
+
+### Added
+
+- `fastsar.form_scansar(path, spacing=50.0, ...)` and `fastsar.scansar`: ALOS PALSAR ScanSAR (WB1, WB2) from level
+  1.0 raw data. Every burst is formed by exact backprojection (`fastsar.backproject`, any backend) directly on a
+  north-up map grid at the ellipsoid, a constant height or a DEM; the looks of a beam are combined with the
+  azimuth antenna pattern, the beams flattened by fitted range profiles and joined. `io.palsar_bursts(path)` lists
+  the bursts (beam, lines, PRF, the lines at a burst's start that echo the previous beam's pulses) and
+  `io.read_palsar(path, burst=k)` returns one as a collection
+  ([docs/real-data.md](docs/real-data.md#alos-palsar-scansar)).
+- `io.read_ers`: ERS-1 and ERS-2 SAR raw data in CEOS format, as ESA's facilities and as ASF's level 0 frames
+  carry it: the image format counter (missing lines stay zero on the pulse train), sampling window start and PRI
+  codes (window changes), the on-board time counter against the leader's clock pair, the leader's state vectors, a
+  Doppler centroid from the echoes for the reference points
+  ([docs/real-data.md](docs/real-data.md#ers-1-and-ers-2-raw-ceos)).
+- `io.read_radarsat1`: RADARSAT-1 raw signal data in CEOS format for the single-beam modes: the auxiliary data of
+  every line (beam, ADC rate, PRF, window, time, attenuation), the replica on every eighth line (stripped; the
+  chirp rate fitted to it), attenuation compensated, missing lines, inertial state vectors turned by the hour
+  angle, the orbit integrated between sparse vectors. Tested on look-alikes only; no real file was at hand
+  ([docs/real-data.md](docs/real-data.md#radarsat-1-raw-ceos)). ScanSAR is refused.
+- `io.read_collection` (and so `form_cphd`) dispatches a CEOS product by the mission its leader names.
+- `sim.write_palsar_scansar`, `sim.write_ers`, `sim.write_radarsat1`: look-alikes for the tests.
+  `raw.zero_doppler_points(squint=)`, `raw.propagate_orbit`, `raw.broadside_doppler`, `raw.fit_chirp`.
+
 ## [0.3.1] - 2026-11-15
 
 The README and the docs carry the 0.3.1 release records: the three Umbra collections on the six devices,

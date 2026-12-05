@@ -1409,8 +1409,10 @@ def read_ers(path, meta=False, height=None, band_margin=1.0, block=1024, troposp
     its window start in a window from the earliest start (sampling window changes); the echo of a line is of the
     pulse sent nine intervals before it, so its first sample lies 9 PRI + start - range_delay after the pulse
     (range_delay: the instrument's electronic delay in s, default 6.622e-6, Mohr and Madsen 2001). The first line's
-    time is the latest that no line's counter contradicts, converted to UTC by the leader's satellite clock pair,
-    and a line's time is taken as the middle of its echo's travel; time_bias (s) is added to the times.
+    time is the latest that no line's counter contradicts, converted to UTC by the leader's satellite clock pair.
+    It is the time the line's window was sampled, so its pulse left one echo delay (5.5 ms) earlier: with this the
+    middle of the first echo's travel falls on the zero-Doppler time of the first line that ESA's leader gives, to
+    0.1 ms on a 1999 scene. time_bias (s) is added to the times.
     doppler: the beam center's Doppler frequency in Hz, toward which the reference points are placed (form_cphd
     takes each pulse's reference point for its beam center): 'auto' estimates it within half a PRF of zero from the
     echoes (pulse-pair phase), which holds for the yaw-steered years; ERS-2 after 2001 flew with larger centroids,
@@ -1464,7 +1466,8 @@ def read_ers(path, meta=False, height=None, band_margin=1.0, block=1024, troposp
     dr = C / (2.0 * fs)
     n_far = max(1, n_ext - Lc)
     tau_mid = tau0 + 0.5 * n_far / fs
-    tx_time = t_line[0] + (lo + np.arange(P)) * pri - 0.5 * tau_mid + float(time_bias)
+    # a line is stamped when its window is sampled: its pulse left one echo delay earlier
+    tx_time = t_line[0] + (lo + np.arange(P)) * pri - tau0 + float(time_bias)
     if orbit is None:
         ot, op, ov, osrc = lead['sv_time'], lead['sv_pos'], lead['sv_vel'], f'{len(lead["sv_time"])} state vectors of the leader'
     else:
@@ -1698,7 +1701,8 @@ def read_radarsat1(path, meta=False, height=None, band_margin=1.0, block=1024, t
     the file has none or they hold no clear pulse; the pulse length is the nominal 42 us either way. The first sample lies start + rank PRI - range_delay after its pulse
     (range_delay default 4.04e-6 s, ASF's calibration on the Delta Junction reflectors); rank, the pulse intervals
     an echo spans, is the one that puts mid swath nearest the beam's nominal incidence angle from the orbit's
-    height, unless given. A line's time stamp is taken as the middle of its echo's travel; time_bias (s) is added.
+    height, unless given. A line's time stamp is taken as the time its window was sampled, one echo delay after
+    its pulse, as ERS's proved to be (unverified for RADARSAT-1); time_bias (s) is added.
     doppler: the beam center's Doppler frequency (Hz) toward which the reference points are placed. RADARSAT-1 is
     not yaw steered and its centroid is several kHz: 'auto' takes the fraction of the PRF from the echoes
     (pulse-pair phase) and the number of PRFs from the geometry of a beam perpendicular to the inertial velocity
@@ -1802,7 +1806,7 @@ def read_radarsat1(path, meta=False, height=None, band_margin=1.0, block=1024, t
     rank = int(rank)
     tau0 = dwp + rank * pri - delay
     tau_mid = tau0 + 0.5 * n_far / fs
-    tx_time = t_first + (lo + np.arange(P)) * pri - 0.5 * tau_mid + float(time_bias)
+    tx_time = t_first + (lo + np.arange(P)) * pri - tau0 + float(time_bias)      # stamped when the window is sampled
     notes.append(f'rank {rank}, electronic delay of {delay * 1e6:.2f} us removed; first sample at {tau0 * C / 2:.1f} m')
     if rows.size < P:
         notes.append(f'{P - rows.size} of {P} pulses have no line in the file (missing lines): left zero')

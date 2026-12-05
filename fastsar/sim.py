@@ -693,8 +693,8 @@ def write_ers(directory, col, pos, amp, lat, lon, height=0.0, heading=0.0, flavo
     <name>.000.ldr as ASF's level 0 frames (record type 10, no chirp coefficient, left-justified numbers).
     The chirp is ERS's (4.17788e11 Hz/s over 37.12 us, 37.10 for 'asf', sampled at 18.962468 MHz, upward) at 5.3 GHz
     whatever the collection's band. Each line records the echo of the pulse sent nine intervals earlier, the window
-    opening after the sampling window start time code less the electronic delay of 6.622 us; a line's time (the
-    middle of its echo's travel) is written as the on-board counter of 1/256 s, latched every fourth line, against
+    opening after the sampling window start time code less the electronic delay of 6.622 us; a line's time (when
+    its window is sampled) is written as the on-board counter of 1/256 s, latched every fourth line, against
     the leader's satellite clock pair. missing: indices of pulses whose lines are left out of the file (the image
     format counter skips them). swst_step: (pulse index, code step): the window start code changes there, as when
     the instrument follows the terrain. troposphere: the echoes carry the standard atmosphere's delay."""
@@ -735,10 +735,7 @@ def write_ers(directory, col, pos, amp, lat, lon, height=0.0, heading=0.0, flavo
     iq = np.empty((P, n, 2), np.uint8)
     iq[:, :, 0] = np.clip(np.floor(z.real * scale + 16.0), 0, 31)
     iq[:, :, 1] = np.clip(np.floor(z.imag * scale + 16.0), 0, 31)
-    # a line's time: the middle of its echo's travel (to mid swath of the window from the earliest start), as read_ers takes it
-    n_ext = n + 4 * int(swst.max() - swst.min())
-    tau_mid = tau0.min() + 0.5 * max(1, n_ext - L) / fs
-    t_line = t + 0.5 * tau_mid
+    t_line = t + tau0.min()                                                  # a line is stamped when its window is sampled
     clock_utc = 65000.0                                                      # the clock pair: this second of the day at clock_code
     tick = 1.0 / 256.0
     icu = clock_code + np.floor((t_line - clock_utc) / tick).astype(np.int64)
@@ -802,7 +799,7 @@ def write_radarsat1(directory, col, pos, amp, lat, lon, height=0.0, heading=0.0,
     auxiliary data (more than 1 marks ScanSAR). The leader's state vectors are in the inertial frame with the
     Greenwich hour angle, positions in m and velocities in mm/s as the facility writes them: nine vectors 2 s
     apart around the collection (dense_orbit; a simulator track is a straight line, not an orbit that could be
-    integrated across the facility's 8 minutes). The line's time stamp is the middle of its echo's travel."""
+    integrated across the facility's 8 minutes). The line's time stamp is the time its window is sampled."""
     import datetime
     import os
     from . import raw
@@ -846,9 +843,7 @@ def write_radarsat1(directory, col, pos, amp, lat, lon, height=0.0, heading=0.0,
     z *= 7.0 / max(np.abs(z.real).max(), np.abs(z.imag).max(), 1e-30) * 10.0 ** (att.max() / 20.0)      # full scale at the largest attenuation
     z *= (10.0 ** (-att / 20.0))[:, None]
     enc = lambda v: (np.clip(np.floor(v), -8, 7).astype(np.int64) & 0x0F).astype(np.uint8)
-    n_ext = n + 6 * int(scode.max() - scode.min())
-    tau_mid = tau0.min() + 0.5 * max(1, n_ext - L) / fs
-    t_line = t + 0.5 * tau_mid
+    t_line = t + tau0.min()                                          # a line is stamped when its window is sampled
     nrep = int(raw.RSAT_REPLICA * fs)
     rep = np.zeros(nrep, np.complex64)
     rep[40:40 + L] = 7.0 * chirp

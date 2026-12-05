@@ -402,8 +402,9 @@ def ers_line_times(icu, ifc, pri, clock_code, clock_utc_s, clock_step):
     k = (ifc - ifc[0]) % (1 << 24)
     k = np.where(k > (1 << 23), k - (1 << 24), k)
     t = clock_utc_s + ((icu - int(clock_code)) % (1 << 32)) * clock_step
-    ok = np.abs(t - np.median(t)) < 600.0                 # corrupt counters aside
-    t0 = np.max((t - k * pri)[ok])
+    d = t - k * pri                                       # each within one tick and one latch period below the first line's time
+    ok = np.abs(d - np.median(d)) < 4.0 * clock_step      # corrupt counters and format counts aside
+    t0 = np.max(d[ok])
     return t0 + k * pri, k
 
 

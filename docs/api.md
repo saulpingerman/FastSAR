@@ -64,6 +64,16 @@
   formed from its common support ([stack.md](stack.md#coherent-pairs)). Returns the product dict of the
   `stack` function of that name with `registrations`, `inputs`, `timing`, for a pair `support` and `baseline`,
   and, when written, `path` and `metadata`.
+- `form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams=None, bursts=None, polarization=None,
+  range_looks=4, azimuth_fraction=0.8, squint=0.0, antenna_length=None, window=True, flatten=True, backend='auto',
+  troposphere='model', upsample=8, reader=None, progress=None)`: a ScanSAR scene from raw data (ALOS PALSAR WB1
+  or WB2, level 1.0) on a north-up map grid ([real-data.md](real-data.md#alos-palsar-scansar)): each burst formed
+  by `backproject` on the map pixels of its footprint, at `height` (a number, or a DEM function: the image is
+  then terrain corrected), the looks of a beam combined with the azimuth antenna pattern and the beams joined.
+  Returns `data` (amplitude, NaN where no burst looks), `transform`, `crs` (the arguments of
+  `products.write_geotiff`), `looks`, `beam`, `profiles` (each beam's fitted range profile, leveling and measured
+  azimuth beam center), `bursts`, `notes`, `meta`, `seconds`. `fastsar.scansar` also has `burst_power`,
+  `footprint` and `pattern`.
 - `form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spacing=None, channel=0, patch=1024,
   azimuth_fraction=0.8, extent=None, height=None, precision='float32', target_db=-40.0, info=None,
   autofocus=False, troposphere=None, reader_options=None, axes='track', aperture='auto', azimuth_window=None,
@@ -156,9 +166,21 @@ the CPU), `'auto'`. Precision: `'float32'`, `'float16'` (CUDA, JAX),
   zips, directories and `IMG-`/`LED-` files to `read_palsar`, anything else to `read_cphd`. Needs h5py (`fastsar[raw]`).
 - `nisar_product(path)`: the orbit (time, position, velocity, epoch, type) and the common delays per frequency of an
   RSLC, GSLC or GCOV product, for `read_nisar(orbit=, range_delay=)`.
-- `read_palsar(path, polarization=None, meta=False, height=None, band_margin=1.0, block=512, troposphere='model', reference_range=None)`: an ALOS PALSAR
-  level 1.0 product (CEOS directory, zip, or `IMG-` file beside its `LED-` leader) as `read_cphd` returns a CPHD;
-  `read_collection` dispatches directories, zips and `IMG-`/`LED-` files to it.
+- `read_palsar(path, polarization=None, meta=False, height=None, band_margin=1.0, block=512, troposphere='model', reference_range=None, burst=None)`: an ALOS PALSAR
+  level 1.0 product (CEOS directory, zip, or `IMG-` file beside its `LED-` leader) as `read_cphd` returns a CPHD.
+  A ScanSAR product (WB1, WB2) reads one burst at a time, `burst=` the index of `palsar_bursts(path)`'s list (beam,
+  lines, PRF, the lines left out at the burst's start); `meta['burst']` is that entry and `meta['mode']` is
+  `'SCANSAR'`. `fastsar.form_scansar` forms the scene.
+- `read_ers(path, meta=False, height=None, band_margin=1.0, block=1024, troposphere='model', reference_range=None, pulses=None, range_delay=None, time_bias=0.0, doppler='auto', orbit=None)`:
+  an ERS-1 or ERS-2 SAR raw product in CEOS format (ESA's `DAT_01.001` and `LEA_01.001`, or ASF's `.raw` and `.ldr`
+  level 0 frame) as `read_cphd` returns a CPHD. `pulses=(first, last + 1)` reads a part; `doppler=` gives the beam
+  center's Doppler frequency where it is more than half a PRF from zero (ERS-2 after 2001).
+- `read_radarsat1(path, meta=False, height=None, band_margin=1.0, block=1024, troposphere='model', reference_range=None, pulses=None, range_delay=None, time_bias=0.0, doppler='auto', orbit=None, chirp='replica', agc=True, rank=None)`:
+  a RADARSAT-1 raw signal product in CEOS format (`dat_01.001` and `lea_01.001`, or `.raw` and `.ldr`) of a
+  single-beam mode as `read_cphd` returns a CPHD; `chirp='nominal'` ignores the file's replicas, `agc=False` leaves
+  the receiver's attenuation in the samples. Not yet run on a real file.
+- `read_collection` dispatches a CEOS product (a directory, a zip, or a data file beside its leader) by the mission
+  its leader names: `read_ers`, `read_radarsat1` or `read_palsar`.
 - `read_sentinel1(path, polarization=None, meta=False, height=None, band_margin=1.0, block=512, pulses=None, swath=None, internal_delay=None, troposphere='model', reference_range=None, orbit=None)`:
   a Sentinel-1 Level-0 product (.SAFE directory, zip, or one measurement .dat file) as `read_cphd` returns a CPHD;
   `pulses=(first, last)` reads a part. `fastsar.sentinel1` holds the packet parser, the user-data decoder and the
@@ -372,6 +394,12 @@ The stages after formation for a moving-beam image
 
 - `quality.point_target(img, ij, d_az=1.0, d_rg=1.0, ...)`: resolution, PSLR, ISLR, peak. `quality.upsample`.
 - `sim.make_collect(...)`, `sim.simulate(col, pos, amp)` (needs finufft), `sim.simulate_brute(col, pos, amp)`.
+- Raw look-alikes for the readers' tests: `sim.write_nisar`, `sim.write_palsar`, `sim.write_sentinel1`,
+  `sim.write_palsar_scansar(directory, pos, amp, lat, lon, ...)` (beams in bursts, each with its PRF, window and
+  the lines at its start that echo the previous beam), `sim.write_ers(directory, col, pos, amp, lat, lon, ...,
+  flavor='esa', missing=(), swst_step=None)` and `sim.write_radarsat1(directory, col, pos, amp, lat, lon, ...,
+  beam=17, missing=(), agc=(8, None), start_step=None)` (auxiliary data, replicas, attenuation steps, inertial
+  state vectors).
 - `sim.write_cphd(path, col, S, lat, lon, height=0.0, heading=0.0, ..., pt_ref=None, pn_ref=None, beam=None)`: a
   simulated collection as a CPHD 1.0.1 file placed on the Earth, with the reference levels PTRef and PNRef and an
   antenna block when they are given (`boresight=` turns the frames written off the scene center, for a file

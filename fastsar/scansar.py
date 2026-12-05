@@ -28,11 +28,10 @@ that fall to zero at the edges of each range window. The profile is empirical (i
 pattern, the range spreading and the mean incidence-angle trend of the scene): the result is not radiometrically
 calibrated.
 
-Burst interface. A reader supplies `bursts(path)` (a list of dicts with index, beam, prf) and `read(path, index)`
--> (col, meta) with meta's tx, rcv, ref, tx_velocity (local frame), slant_range (near, far) and burst (the list's
-entry): io.palsar_bursts and io.read_palsar(burst=). The Sentinel-1 TOPS work (io.sentinel1_bursts,
-read_sentinel1(burst=), backproject(beam=)) has the same shape; a steered beam needs u_c per pulse, which this
-module takes as one value per burst.
+Burst interface. A reader supplies `bursts(path)` (a list of dicts with index, beam, prf and valid) and
+`read(path, index)` -> (col, meta) with meta's tx, rcv, ref, tx_velocity (local frame), slant_range (near, far) and
+burst (the list's entry): io.palsar_bursts and io.read_palsar(burst=) by default, another pair through reader=.
+The beam center is one value per burst (a fixed beam); a beam steered within the burst needs it per pulse.
 """
 import time
 
