@@ -1937,7 +1937,7 @@ def _pfa_cuda(S, g, window, correct, complex_image, timing, phase=None, info=Non
                                      none64f, i32(kind), i32(scale_p is not None), conj, i32(Nt), i32(0), i32(Nt),
                                      i32(0)), T)
             fft(T)
-            src = cp.concatenate([T[:, Nt + m0:Nt + m0 + nneg], T[:, max(m0, 0):m0 + K]], axis=1) if nneg else \
+            src = cp.concatenate([T[:, Nt + m0:Nt + m0 + nneg], T[:, max(m0, 0):max(m0 + K, 0)]], axis=1) if nneg else \
                 cp.ascontiguousarray(T[:, m0:m0 + K])
             del T
             t1 = step('time-of-arrival transforms', t1)

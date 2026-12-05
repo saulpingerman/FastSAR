@@ -129,6 +129,12 @@ def test_round_trip(K, n):
         fxc = fmin + 0.5 * (K - 1) * df
         direct = (x[:, None, :] * np.exp(-2j * np.pi * (fk[None, :, None] - fxc) * tau[None, None, :])).sum(-1) / N
         assert np.abs(S2 - direct).max() < 1e-11
+    # a vector without a sample at zero delay (the standard requires one): the delays are taken as SC0 gives them
+    late = sc0 + 0.37 * scss
+    S3, f03, _ = toa.to_fx(x, late, scss, fmin, fmin + (K - 1) * df)
+    tau, fk = late + scss * np.arange(N), f03[0] + df2[0] * np.arange(S3.shape[1])
+    direct = (x[:, None, :] * np.exp(-2j * np.pi * (fk[None, :, None] - (fmin + 0.5 * (K - 1) * df)) * tau[None, None, :])).sum(-1) / N
+    assert np.abs(S3 - direct).max() < 1e-11
     part, f0p, _ = toa.to_fx(x, sc0, scss, fmin, fmin + (K - 1) * df, samples=(5, 40), block=1)
     assert np.array_equal(part, S2[:, 5:40]) and np.allclose(f0p, f0 + 5 * df2)
     single = toa.to_fx(x.astype(np.complex64), sc0, scss, fmin, fmin + (K - 1) * df)[0]
@@ -402,6 +408,11 @@ def test_cuda_transforms_the_files_vectors(pair, tmp_path, fmt):
         print(f'{fmt}, {size} pixels: transformed on the device against the host\'s transform, {e:.1f} dB')
         assert 'time-of-arrival vectors transformed on the device' in info['source'] and 'host' in info_h['source']
         assert e < ROUNDING_DB
+        low = raw[:, :raw.shape[1] // 3]                              # a sub-band wholly below the band's center
+        assert low.bins()[1] < 0
+        d = quick._pfa([low], dev['ant'], dev['fmin'], dev['df'], *grid, backend='cuda', phase=dev['phase'])
+        h = quick._pfa([low.load()], dev['ant'], dev['fmin'], dev['df'], *grid, backend='cuda', phase=dev['phase'])
+        assert peak_db(cp.asnumpy(h), cp.asnumpy(d)) < ROUNDING_DB
     a = fastsar.quicklook(path, backend='cuda', size=256, complex_image=True)
     b = fastsar.quicklook(pair['fx'], backend='cuda', size=256, complex_image=True)
     assert a['backend'] == 'cuda' and not any('converted on the host' in n for n in a['notes'])
@@ -422,6 +433,7 @@ def formed(path, backend):
     for size in (128, 256):
         q = fastsar.quicklook(path, backend=backend, size=size, complex_image=True)
         out[f'quicklook, {size}'], out[f'quicklook display, {size}'] = q['image'], q['display']
+    out['quicklook display, 2 by 2 looks'] = fastsar.quicklook(path, backend=backend, size=96, looks=2)['display']
     return out
 
 
@@ -454,6 +466,29 @@ def test_images_of_the_two_files_on_jax(pair, request):
 @pytest.mark.cuda
 def test_images_of_the_two_files_on_cuda(pair):
     images_agree(pair, 'cuda')
+
+
+def test_moving_beam_file(pair, tmp_path):
+    """A file whose scene reference point moves with the pulses (a moving beam): the transform is each vector's own
+    and knows nothing of the reference point, so the TOA file reads and forms (a mosaic of patches) as the FX file,
+    and the quick look refuses both alike."""
+    col = pair['col']
+    srp = np.zeros_like(col.ant)
+    srp[:, 1] = np.linspace(-30.0, 30.0, len(srp))
+    paths = [str(tmp_path / f'{d}.cphd') for d in ('fx', 'toa')]
+    for path, dom in zip(paths, ('FX', 'TOA')):
+        sim.write_cphd(path, col, pair['S'], LAT, LON, domain=dom, srp=srp, **pair['kw'])
+    (a, ma), (b, mb) = (io.read_cphd(p, meta=True) for p in paths)
+    assert not ma['fixed_ref'] or any('re-referenced' in n for n in ma['notes'])
+    assert ma['notes'][-1] == mb['notes'][-1] and peak_db(a['S'], b['S']) < ROUNDING_DB
+    ia, ib = (fastsar.form_cphd(p, backend='cpu', extent=(80.0, 80.0)) for p in paths)
+    assert ia['mode'] == ib['mode'] == 'moving' and ia['image'].shape == ib['image'].shape
+    e = peak_db(ia['image'], ib['image'])
+    print(f'moving beam, mosaic of the TOA file against the FX file: {e:.1f} dB')
+    assert e < ROUNDING_DB and np.abs(ia['image']).max() > 0
+    for p in paths:
+        with pytest.raises(ValueError, match='moving'):
+            fastsar.quicklook(p, backend='cpu')
 
 
 def test_quicklook_cut_is_the_fx_files(pair):
