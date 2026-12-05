@@ -272,6 +272,11 @@ was published on PyPI.
   geolocation of ASF's flavor of the format is not measured.
 - The thresholds of `backend='auto'` were measured on FX files. A TOA file's read transforms the whole vectors of
   the pulses it cuts, which the thresholds do not count.
+- On a GPU that other processes use at the same time, 0.3.0's polar-format program (`FASTSAR_PFA_PROGRAM=jax`) can
+  stop with `CUDA_ERROR_ILLEGAL_ADDRESS`, after which nothing more runs on the GPU in that process:
+  `tests/test_pfa_paths.py` did so in 3 of 12 runs beside two other copies of itself (9 of 12 with 0.3.1), in none
+  of 8 runs on a GPU of its own, and in none of 12 beside two others with blocking kernel launches
+  (`CUDA_LAUNCH_BLOCKING=1`). The cause is not found. The default polar format does not use that program.
 
 ## [0.3.1] - 2026-11-15
 
