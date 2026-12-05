@@ -670,9 +670,16 @@ def _spotlight(out, st, product, area, spacing, lap, cuda, jaxdev=False, black_s
         b = st['bounds']
         shape = planes._regrid_shape(px, sbounds)[1] if slant_sidd else \
             (int(np.ceil((b[1] - b[0]) / px)) + 1, int(np.ceil((b[3] - b[2]) / px)) + 1)
+    # where the samples do not hold the whole grid, form_cphd left the pixels beyond their range window empty
+    # (cphd._range_window): they stay empty through the stages, which would otherwise spread the autofocus's
+    # correction and each resampling's response to the cut over them
+    rw = out.get('range_window')
+    held = None
+    if rw is not None and rw.get('held') is not None and rw['held'] < 1.0:
+        held = np.asarray(_xp.host(out['image'] != 0), bool)
     place, tight, release = None, False, lambda: None
     if cuda or jaxdev:
-        sizes = dict(ground=8 * nx * ny, valid=0 if st['valid'] is None else nx * ny)
+        sizes = dict(ground=8 * nx * ny, valid=0 if st['valid'] is None and held is None else nx * ny)
         if st['via_slant']:
             na, nr = planes._slant_shape(sp, sbounds)[1]
             sizes.update(mid=8 * na * ny, slant=8 * na * nr)
@@ -722,6 +729,9 @@ def _spotlight(out, st, product, area, spacing, lap, cuda, jaxdev=False, black_s
         release()
         lap('autofocus', out['image'])
     valid = None if st['valid'] is None else _mask(out, st, area, black_sigma0_db)
+    if held is not None:
+        valid = held if valid is None else valid & held
+    del held
     if not st['via_slant']:                                          # a ground-plane SICD: the image as formed
         if valid is not None and _xp.kind(out['image']) == 'cupy':
             import cupy

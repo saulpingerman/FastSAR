@@ -31,7 +31,9 @@ reference point (io.range_window) and repeat it beyond. Where a grid reaches pas
 dynamic stripmap's file holds 1.3 km of the 2.4 km its vendor imaged), the pixels beyond it are left empty: a
 mosaic's range gates take each pulse's samples inside its period alone, and a pixel whose range at its beam center
 lies outside is zero. A note says how much of the grid that is, and the product's range_window entry holds the
-period and the fraction of the grid inside it. backproject and form_image take the samples as periodic.
+period and the fraction of the grid inside it. A time-of-arrival file's vectors are the delays they hold, so its
+period lies where their first sample (SC0) puts it, which need not be about the reference point. backproject and
+form_image take the samples as periodic.
 """
 import numpy as np
 
@@ -126,7 +128,7 @@ def _center_pulse(beam, ksub, pts):
     return best
 
 
-def _range_window(img, wcen, width, ant, origin, nx, ny, spx, spy, e1, e2, center_pulse, notes, step=128):
+def _range_window(img, wcen, width, ant, origin, nx, ny, spx, spy, e1, e2, center_pulse, notes, step=128, offset=0.0):
     """Pixels beyond the range window of the samples (io.range_window) set to zero, in place: a pixel is held when
     its range from the antenna at the pulse of its beam center (center_pulse(points [m, 3]) -> pulse numbers, whole
     or not; None: the middle pulse, a spotlight's) lies within half the period `width` of that pulse's center
@@ -135,8 +137,9 @@ def _range_window(img, wcen, width, ant, origin, nx, ny, spx, spy, e1, e2, cente
     lattice of 17 by 17 points decides first whether any pixel comes near the window's edge, and a grid that
     stays inside costs no more than that. A mosaic has already left such pixels without samples
     (patches.patch_history), up to the sidelobes of what lies inside; a spotlight, formed from the periodic
-    samples, holds a repetition of the scene there. -> the fraction of the grid held (1.0, and the image
-    untouched, when all of it is)."""
+    samples, holds a repetition of the scene there. offset: the period's center from the pulses' reference range
+    (m), for the note: nonzero for a time-of-arrival file whose vectors are not centered on the reference point.
+    -> the fraction of the grid held (1.0, and the image untouched, when all of it is)."""
     def dist(gi, gj):
         pts = (origin + (gi * spx)[:, None, None] * e1 + (gj * spy)[None, :, None] * e2).reshape(-1, 3)
         if center_pulse is None:
@@ -169,7 +172,9 @@ def _range_window(img, wcen, width, ant, origin, nx, ny, spx, spy, e1, e2, cente
         img[i0:i0 + len(ii)][~ok] = 0
         held += int(ok.sum())
     frac = held / float(nx * ny)
-    notes.append(f'range window: the samples hold {width:.0f} m of slant range about each pulse\'s reference range '
+    where = ('about' if abs(offset) < 0.01 * width else
+             f'from {offset - 0.5 * width:+.0f} to {offset + 0.5 * width:+.0f} m of')
+    notes.append(f'range window: the samples hold {width:.0f} m of slant range {where} each pulse\'s reference range '
                  f'(c / (2 df)); {100 * (1 - frac):.0f}% of the grid lies beyond it and is left empty')
     return frac
 
@@ -466,8 +471,10 @@ def form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spac
                           f'history need about {need / 2**30:.0f} GiB of host memory, {avail / 2**30:.0f} GiB is available: '
                           'give a smaller extent= or a coarser spacing=')
     fx = dict(S=S, fmin=f0, df=df, ref=ref_r, band=(f0, f0 + K * df))
+    woff = 0.0
     if wcen is not None:
         fx['window'] = (wcen - ref_r, wwid)
+        woff = float(np.median(wcen - ref_r))
     if spot:
         # phase reference to the grid center, a grid centered on it (as ImageFormer takes it)
         c = origin + (nx / 2.0) * spx * e1 + (ny / 2.0) * spy * e2
@@ -517,7 +524,7 @@ def form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spac
         center_pulse = lambda pts: _center_pulse(beam, ksub, pts)
     held = None
     if wcen is not None:
-        held = _range_window(img, wcen, wwid, ant, origin, nx, ny, spx, spy, e1, e2, center_pulse, notes)
+        held = _range_window(img, wcen, wwid, ant, origin, nx, ny, spx, spy, e1, e2, center_pulse, notes, offset=woff)
     # on a grid: the grid, and what forms the collection again on it displaced (stack.register)
     on_grid = {} if gl is None else dict(grid=gl['grid'], shift=gl['shift'], source=cphd, form_options=dict(
         sicd=sicd, mode=mode, backend=backend, window=window, channel=channel, patch=patch,

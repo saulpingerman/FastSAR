@@ -727,7 +727,8 @@ def range_window(toa1, toa2, df, P):
     images of all of them lie about the reference point. A stated window wider than the period is reported: the
     file's samples cannot hold it. A 2022 Capella dynamic stripmap states 4.2 to 7.1 km beyond the reference point
     for samples that hold 1.3 km, and its image agrees with the vendor's over the 1.3 km about the reference points
-    and no farther.
+    and no farther. (A time-of-arrival file's vectors are the delays they hold: read_cphd adds the offset of
+    their middle, SC0 + (N - 1) SCSS / 2, to the zeros returned here.)
     -> (offset [P] of each pulse's period's center from the range of its reference point (m, one way; zeros), a
     note or None)."""
     Ru = C / (2 * df)
