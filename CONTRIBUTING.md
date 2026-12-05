@@ -38,7 +38,9 @@ failure.
 Each test's peak resident memory is checked against `--max-rss-gb` (default 12, or `FASTSAR_TEST_MAX_GB`): a test
 above it fails, and a process that reaches 1.5 times the limit is stopped so that a runaway test cannot exhaust the
 machine. The summary lists the peak of each module. Each test has 600 s (`pytest-timeout`, set in `pyproject.toml`;
-`--timeout` overrides it). For the CPU kernels, set `OMP_NUM_THREADS` to the number of physical cores.
+`--timeout` overrides it). For the CPU kernels, set `OMP_NUM_THREADS` to the number of physical cores. A few tests
+read real collections where the machine has them (`FASTSAR_TEST_DATA`, the data directory of the measurement
+records; `FASTSAR_CPHD03_FILE`, a CPHD 0.3 file) and are skipped elsewhere.
 
 [nox](https://nox.thea.codes) runs the suite in fresh environments made by uv (`uv tool install nox`, or
 `uv sync --group dev`):

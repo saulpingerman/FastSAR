@@ -16,8 +16,9 @@ pytestmark = pytest.mark.needs('sarpy')
 
 NS = 'http://api.nsgreg.nga.mil/schema/cphd/1.0.1'
 NS11 = 'http://api.nsgreg.nga.mil/schema/cphd/1.1.0'
-REAL = ('/home/paul/projects/sar-accel-study/data_local/umbra_untrusted/umb9_northdakot.cphd',
-        '/home/paul/projects/sar-accel-study/data_local/capella_untrusted/cap12_c10_sp_hh.cphd')
+# real collections, where a machine has them (FASTSAR_TEST_DATA: the directory of the measurement records' data)
+DATA = os.environ.get('FASTSAR_TEST_DATA', os.path.expanduser('~/projects/sar-accel-study/data_local'))
+REAL = (f'{DATA}/umbra_untrusted/umb9_northdakot.cphd', f'{DATA}/capella_untrusted/cap12_c10_sp_hh.cphd')
 # the metadata FastSAR reads (io.read_cphd, cphd._image_area, rgiqe.Radiometry), as paths under the names both readers use
 FIELDS = ('Data.SignalArrayFormat', 'Data.SignalCompressionID', 'Data.NumBytesPVP', 'Global.DomainType', 'Global.SGN',
           'Global.Timeline.CollectionStart', 'CollectionID.CollectorName', 'CollectionID.CoreName',

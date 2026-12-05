@@ -23,7 +23,8 @@ from fastsar import products, sim, terrain
 
 LAT, LON, H0, HEADING = 40.79, -77.86, 351.0, 30.0
 TG = np.array([[0.0, 0.0, 0.0], [20.0, 0.0, 0.0], [0.0, 15.0, 0.0], [-18.0, -22.0, 0.0], [12.0, -9.0, 0.0]])
-DATA = '/home/paul/projects/sar-accel-study/data_local'
+# real collections, where a machine has them (FASTSAR_TEST_DATA: the directory of the measurement records' data)
+DATA = os.environ.get('FASTSAR_TEST_DATA', os.path.expanduser('~/projects/sar-accel-study/data_local'))
 REAL = {'umbra': (f'{DATA}/umbra_untrusted/umb9_northdakot.cphd', f'{DATA}/umbra_sicd_untrusted/umb9_northdakot_SICD.nitf'),
         'capella': (f'{DATA}/capella_untrusted/cap12_c10_sp_hh.cphd',
                     f'{DATA}/capella_sicd_untrusted/cap12_c10_sp_hh_SICD.ntf')}
