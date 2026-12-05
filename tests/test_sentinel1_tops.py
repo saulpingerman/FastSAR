@@ -379,7 +379,7 @@ def test_radiometry(tmp_path, chirp_us, prf, band):
     fac = ftops.radiometry(meta, x, cal, ins, bandwidth=BAND)[0]
     Br = abs(b['chirp_rate']) * b['chirp_length']
     want = (mp['R'][0] / 800e3) ** 2 / gain * np.sqrt(BAND / ftops._ground_speed(meta) * 2 * Br / 299792458.0)
-    assert abs(fac) == pytest.approx(want * s1.BETA_CALIBRATION['default'], rel=1e-6)
+    assert abs(fac) == pytest.approx(want, rel=1e-6) and s1.beta_constant(meta['collector'], 'IW') == (1.0, None)
 
 
 def test_beam_gate_equivalent(tops, monkeypatch):
@@ -523,8 +523,8 @@ def _aux_pp1(tmp_path, gains=(3.0e6, 3.1e6, 3.3e6, 3.4e6), flag='true'):
 
 def test_aux_pp1(tops, tmp_path):
     """ESA's processor parameters: the SLC product's gain of each swath and polarisation and the flag for the nadir;
-    with them the radiometric factor is the mission's constant times the gain over the square root of the PRF; the
-    elevation angle counted from the ellipsoid's normal or from the Earth's center."""
+    with them the radiometric factor takes the beam's gain relative to its mode; the constants per mission and mode;
+    the elevation angle counted from the ellipsoid's normal or from the Earth's center."""
     pp = s1.read_aux_pp1(_aux_pp1(tmp_path))
     assert pp['gain'][('IW2', 'VV')] == 3.3e6 and pp['gain'][('IW2', 'HH')] == 3.0e6 and pp['geodetic'] == {'IW': True}
     for flag in ('false', None):
@@ -536,7 +536,14 @@ def test_aux_pp1(tops, tmp_path):
     x = (sim.to_ecf(np.zeros((1, 3)), lat0, lon0, h0, heading) - meta['origin']) @ meta['R'].T
     plain = ftops.radiometry(meta, x, cal, ins, bandwidth=BAND)[0]
     gained = ftops.radiometry(meta, x, cal, ins, bandwidth=BAND, aux_pp1=pp)[0]
-    assert gained / plain == pytest.approx(3.3e6 / np.sqrt(meta['burst']['prf']) * s1.BETA_GAIN['default'] / s1.BETA_CALIBRATION['default'], rel=1e-6)
+    # the beam's gain against the mode's mean over its swaths and HH, VV (here IW2's two): sqrt(3.3 / 3.0)
+    assert gained / plain == pytest.approx(np.sqrt(3.3 / 3.0), rel=1e-6) and s1.beam_gain(pp, 'IW2', 'HH') == pytest.approx(np.sqrt(3.0 / 3.3))
+    # the constants: a mission's own mode, the other mode's with the difference between modes, none
+    k, src = s1.beta_constant('s1c', 'ew')
+    assert 20 * np.log10(k) == pytest.approx(s1.BETA_CALIBRATION[('S1C', 'EW')]) and src == 'S1C EW'
+    k, src = s1.beta_constant('S1A', 'EW')
+    assert 20 * np.log10(k) == pytest.approx(s1.BETA_CALIBRATION[('S1A', 'IW')] + s1.EW_OVER_IW) and 'not checked' in src
+    assert s1.beta_constant('S1B', 'IW') == (1.0, None)
     c = s1.read_aux_cal(cal)
     c[('IW2', 'XX')] = c[('IW2', 'VV')]
     with pytest.raises(ValueError, match='no gain'):
@@ -711,7 +718,7 @@ def test_form_sentinel1_ground_and_writers(tmp_path):
     # ESA's gain of the beam: one factor over the image (a flat pattern: the nadir's convention changes nothing)
     bg = ftops.form_sentinel1(path, aux_cal=cal, aux_ins=ins, aux_pp1=_aux_pp1(tmp_path, flag='false'), **kw)
     r = bg['image'][a > 0.3 * a.max()] / b0['image'][a > 0.3 * a.max()]
-    assert np.allclose(r, r.flat[0], rtol=1e-5) and abs(r.flat[0]) > 1e3 and any('AUX_PP1' in n for n in bg['notes'])
+    assert np.allclose(r, np.sqrt(3.3 / 3.0), rtol=1e-5) and any('AUX_PP1' in n for n in bg['notes'])
     files = ftops.write_ground(mm, str(tmp_path / 'ground'), formats=('sicd', 'geotiff'))
     pix, sm = io.read_sicd(files[0], native=True)
     assert pix.size == sel['image'].size and 'nan' not in sm.to_xml_bytes().decode().lower()

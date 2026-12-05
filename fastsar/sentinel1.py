@@ -542,25 +542,56 @@ CAL_TYPES = {8: 'tx', 9: 'rx', 10: 'epdn', 11: 'ta', 12: 'apdn'}
 # ionosphere map's delay removed, was -0.49 m with a pass-to-pass spread of 0.1 m, the same for both missions
 # within it. One value for every mission until passes of each say otherwise.
 RANGE_CALIBRATION = {'default': 3.27e-9}
-# The constants of tops.radiometry that take FastSAR's normalized images to beta nought as ESA's SLCs and their
-# calibration annotations give it (|DN|^2 / betaNought^2), in dB of power, found on development bursts against
-# ESA's SLCs of the same datatakes (2026; one burst per subswath, the receiver's gain variation, the element pattern
-# and ESA's elevation angles applied).
-# BETA_GAIN, with ESA's AUX_PP1: the constant times the processor gain of the swath and polarisation over the square
-# root of the swath's PRF. ESA's gains hold the PRF (the processor's azimuth compression is normalized per pulse)
-# and the calibration of each beam, so one number serves a mission: S1A 97.62, 97.53, 97.57 (IW1 to IW3 VV, AUX_PP1
-# V20190228 G20250515); S1D 95.48, 95.35, 95.40, 95.46, 95.50 (IW1 to IW3 VV of two datatakes, V20260319
-# G20260603); S1C 91.85, 91.78, 91.77, 91.69, 91.71 (EW1 to EW5 HH, V20250427 G20260203).
-# BETA_CALIBRATION, without AUX_PP1: one constant per mission. The beams then keep ESA's calibration differences:
-# S1A 185.28, 185.54, 185.03; S1D 203.83, 203.89, 203.97, 204.00, 204.07; S1C 202.85, 202.77, 202.76, 202.68,
-# 202.45 (the same bursts).
-# The constants carry the absolute level of the mission's AUX_CAL patterns and what ESA's processor takes from the
-# internal calibration's power-gain product; they do not follow the instrument's drift. Sentinel-1A's and 1D's were
-# found in IW and Sentinel-1C's in EW; that the same constants serve the other mode of each is not checked (ESA's
-# gains of EW sit 2.1 to 2.8 dB above those of IW after the PRF on all three). Other missions: 1 (relative
-# radiometry only).
-BETA_GAIN = {'S1A': 10.0 ** (97.57 / 20.0), 'S1C': 10.0 ** (91.77 / 20.0), 'S1D': 10.0 ** (95.46 / 20.0), 'default': 1.0}
-BETA_CALIBRATION = {'S1A': 10.0 ** (185.28 / 20.0), 'S1C': 10.0 ** (202.76 / 20.0), 'S1D': 10.0 ** (203.97 / 20.0), 'default': 1.0}
+# The constant of tops.radiometry that takes FastSAR's normalized images to beta nought as ESA's SLCs and their
+# calibration annotations give it (|DN|^2 / betaNought^2), in dB of power, per mission and mode. Found on development
+# bursts against ESA's SLCs of the same datatakes (2026; one burst per subswath; the receiver's gain variation, the
+# element pattern, ESA's elevation angles and ESA's gain of each beam relative to its mode applied, beam_gain): the
+# bursts of a datatake then give the same constant to 0.04 to 0.16 dB.
+#   S1A IW 185.25 (IW1 to IW3 VV; AUX_CAL V20190228 G20240327, AUX_PP1 V20190228 G20250515)
+#   S1D IW 203.72 (IW1 to IW3 VV of two datatakes, 203.66 and 203.74; AUX_CAL V20260715 G20260805)
+#   S1C IW 203.64 (IW1 to IW3 VV; AUX_CAL V20250427 G20260604), S1C EW 202.55 (EW1 to EW5 HH, the same files)
+#   S1D EW 202.63 (EW1 to EW5 HH)
+# It carries the absolute level of the mission's AUX_CAL patterns and what ESA's processor takes from the internal
+# calibration's power-gain product, and it does not follow the instrument's drift. A mission's two modes differ, by
+# the same amount where both were measured: EW is 1.09 dB below IW on Sentinel-1C and on Sentinel-1D (the second
+# was predicted from the first before it was measured, and came out within 0.01 dB). A mode without its own entry
+# takes the other mode's with EW_OVER_IW, and the notes say so. Other missions: 1 (relative radiometry only).
+BETA_CALIBRATION = {('S1A', 'IW'): 185.25, ('S1C', 'IW'): 203.64, ('S1C', 'EW'): 202.55, ('S1D', 'IW'): 203.72, ('S1D', 'EW'): 202.63}
+EW_OVER_IW = -1.09              # dB: the constant of EW less that of IW (Sentinel-1C and 1D)
+# Hz, the PRF of each swath (the packets' PRI; the same on Sentinel-1A, 1C and 1D)
+SWATH_PRF = {'IW1': 1717.129, 'IW2': 1451.627, 'IW3': 1685.817, 'EW1': 1647.922, 'EW2': 1939.278, 'EW3': 1647.777, 'EW4': 1897.898,
+             'EW5': 1630.668}
+
+
+def beta_constant(mission, mode):
+    """The beta nought constant (an amplitude factor) of a mission ('S1A', ...) and mode ('IW' or 'EW'), and where it
+    comes from: 'S1C EW', 'S1A IW with the difference between modes of Sentinel-1C and 1D (not checked on S1A)', or
+    None with the factor 1 for a mission without one."""
+    mission, mode = str(mission).upper(), str(mode).upper()
+    if (mission, mode) in BETA_CALIBRATION:
+        return 10.0 ** (BETA_CALIBRATION[(mission, mode)] / 20.0), f'{mission} {mode}'
+    other = 'EW' if mode == 'IW' else 'IW'
+    if (mission, other) in BETA_CALIBRATION:
+        db = BETA_CALIBRATION[(mission, other)] + (EW_OVER_IW if mode == 'EW' else -EW_OVER_IW)
+        return 10.0 ** (db / 20.0), f'{mission} {other} with the difference between modes of Sentinel-1C and 1D (not checked on {mission})'
+    return 1.0, None
+
+
+def beam_gain(aux_pp1, swath, polarisation):
+    """ESA's calibration of a beam relative to its mode (an amplitude factor): the processor's gain of the swath and
+    polarisation (aux_pp1: read_aux_pp1's dict) over the square root of the swath's PRF, over the geometric mean of
+    the same over the mode's swaths and the two like polarisations. The gain's square holds the PRF, since ESA's
+    azimuth compression is normalized per pulse, and a level of the mode that is not ours to take (the gains of EW
+    sit 2 to 3 dB above those of IW after the PRF on every mission); what is left is the beam's and the
+    polarisation's own calibration, up to 0.5 dB."""
+    g = aux_pp1['gain']
+    if (swath, polarisation) not in g:
+        raise ValueError(f'the AUX_PP1 product has no gain for {(swath, polarisation)}')
+    rel = lambda s_, p_: g[(s_, p_)] / np.sqrt(SWATH_PRF[s_])
+    ref = [np.log(rel(s_, p_)) for s_ in SWATH_PRF if s_[:2] == swath[:2] for p_ in ('HH', 'VV') if (s_, p_) in g]
+    return float(rel(swath, polarisation) / np.exp(np.mean(ref))) if ref else 1.0
+
+
 # The nadir from which ESA's processor counts the elevation angle into AUX_CAL's patterns where no AUX_PP1 says
 # (its geodeticElevationAnglesFlag): from the Earth's center on Sentinel-1A (flag false in 2026) and on Sentinel-1C
 # until 2025 (no flag), along the ellipsoid's normal on Sentinel-1C since and on Sentinel-1D (flag true). The roll

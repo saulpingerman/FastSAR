@@ -576,10 +576,10 @@ def radiometry(meta, pts, aux_cal=None, aux_ins=None, *, bandwidth=None, window=
 
         K (R / 800 km)^2 exp(-j arg g) / sqrt(|g| e) / (g_rx L n N_az) sqrt(B_az / v_g  2 B_r / c / (<W_a^2> <W_r^2>)),
 
-    K = sentinel1.BETA_CALIBRATION of the mission (one number for all subswaths and modes, found against ESA's
-    SLCs), or with aux_pp1 (ESA's AUX_PP1, a path or sentinel1.read_aux_pp1's dict) sentinel1.BETA_GAIN of the mission
-    times the processor's gain of the swath and polarisation over the square root of the PRF: ESA's calibration of
-    each beam, without which the subswaths of a mission sit up to 0.5 dB apart. nadir: sentinel1.range_gain's.
+    K = sentinel1.beta_constant of the mission and mode (found against ESA's SLCs), times with aux_pp1 (ESA's
+    AUX_PP1, a path or sentinel1.read_aux_pp1's dict) sentinel1.beam_gain: ESA's calibration of the beam and
+    polarisation relative to its mode, without which the subswaths of a mission sit up to 0.5 dB apart. nadir:
+    sentinel1.range_gain's.
     The constants were found under ESA's band and window of each subswath; for another band or window the factor
     also takes out what the antenna's azimuth pattern (AUX_CAL's) lets through beyond the uniform aperture's that
     the kernel divides by (_band_gain: 0.3 dB for an unweighted EW1 band, 0.1 dB in IW).
@@ -611,13 +611,9 @@ def radiometry(meta, pts, aux_cal=None, aux_ins=None, *, bandwidth=None, window=
         el = el / np.sqrt(_band_gain(meta, az['array'], B, aw, m['R']) / _band_gain(meta, az['array'], be, ae, m['R']))
     w2 = (aw ** 2 + (1 - aw) ** 2 / 2) * (rw ** 2 + (1 - rw) ** 2 / 2)
     Br = abs(float(b['chirp_rate'])) * float(b['chirp_length'])
-    mission = str(meta.get('collector', '')).upper()
-    cal = s1.BETA_CALIBRATION.get(mission, s1.BETA_CALIBRATION['default'])
+    cal = s1.beta_constant(meta.get('collector', ''), b['name'][:2])[0]
     if aux_pp1 is not None:
-        pp1 = aux_pp1 if isinstance(aux_pp1, dict) else s1.read_aux_pp1(aux_pp1)
-        if (b['name'], pol) not in pp1['gain']:
-            raise ValueError(f"the AUX_PP1 product has no gain for {(b['name'], pol)}")
-        cal = s1.BETA_GAIN.get(mission, s1.BETA_GAIN['default']) * pp1['gain'][(b['name'], pol)] / np.sqrt(float(b['prf']))
+        cal = cal * s1.beam_gain(aux_pp1 if isinstance(aux_pp1, dict) else s1.read_aux_pp1(aux_pp1), b['name'], pol)
     const = cal * np.sqrt(B / _ground_speed(meta) * 2.0 * Br / C / w2) / (10.0 ** (b['rx_gain_db'] / 20.0) * b['chirp_samples'] * b['samples'])
     f = const * (m['R'] / R_REF) ** 2 / (2.0 * m['hw']) * el
     return np.where(np.isfinite(f), f, 0).astype(np.complex64)
@@ -960,8 +956,10 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
     K = cols[0]['S'].shape[1]
     band = (float(cols[0]['fmin']), float(cols[0]['fmin'] + (K - 1) * cols[0]['df']))
     notes = notes + [f'{b["name"]} burst {b["index"]}: ' + '; '.join(m['notes'][1:]) for b, m in zip(listing, metas)]
+    src = s1.beta_constant(frame.get('collector', ''), listing[0]['name'][:2])[1]
     notes.append('beta nought: elevation and element antenna patterns, range, processing and receiver gains normalized '
-                 '(AUX_CAL, AUX_INS' + (", AUX_PP1's gain of each beam)" if aux_pp1 is not None else '; one constant per mission)')
+                 '(AUX_CAL, AUX_INS' + (", AUX_PP1's gain of each beam" if aux_pp1 is not None else '') + '; '
+                 + (f'the constant of {src})' if src else 'no constant for this mission: relative radiometry only)')
                  + ('; the elevation pattern read at the DEM\'s surface' if dem is not None else '')
                  if aux_cal is not None else
                  'not calibrated: each subswath keeps its elevation antenna pattern and its own gain (no AUX_CAL and AUX_INS '
