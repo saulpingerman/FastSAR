@@ -1,5 +1,7 @@
-"""Read a collection from CPHD (frequency domain) and, optionally, the image grid of the matching SICD, into the
-arrays form_image takes. The CPHD and SICD files are parsed by fastsar._cphdxml and fastsar._sicdxml.
+"""Read a collection from CPHD and, optionally, the image grid of the matching SICD, into the arrays form_image
+takes. The CPHD and SICD files are parsed by fastsar._cphdxml and fastsar._sicdxml. A CPHD 1.x file in the
+time-of-arrival domain (range profiles: Global.DomainType TOA) is transformed to the frequency domain as it is
+read (fastsar.toa), and everything below then applies to its frequency samples.
 
     col = fastsar.io.read_cphd('x_CPHD.cphd', sicd='x_SICD.nitf')
     img = fastsar.form_image(**col)
@@ -219,12 +221,20 @@ class RawSignal:
     (sample k of pulse p is to be multiplied by exp(2 pi j (ph0[p] + k ph1[p])), after the scale and the conjugation)
     say what the conversion is; read(first, n, address) copies n pulses of the part as the file holds them to a
     buffer and notes the rows that hold nothing in empty; load() -> the complex64 array as the host converts it,
-    by the host's own passes in their order (a fallback, and the reference of the tests)."""
+    by the host's own passes in their order (a fallback, and the reference of the tests).
+
+    A time-of-arrival file (toa: dict(N, first)). The array it stands for is the frequency samples the reader makes
+    of the vectors (fastsar.toa), and its shape, its parts and its phase ramps count in those; the file holds each
+    vector as N delay samples, so read() copies whole vectors (stored = N samples a pulse, whatever columns the
+    part is) and the device does the transform as well: the scale times 1 / N and the conjugation on the delay
+    samples, the forward transform of each vector, and of its bins, counted from the zero bin, the columns
+    bins()[0] .. bins()[1] - 1 as the part's samples, which then take the phase ramps."""
 
     dtype = np.dtype(np.complex64)
 
-    def __init__(self, path, offset, kind, Kfile, p0, P, k0, K, amp):
+    def __init__(self, path, offset, kind, Kfile, p0, P, k0, K, amp, toa=None):
         self.path, self.offset, self.kind, self.Kfile = path, int(offset), int(kind), int(Kfile)
+        self.toa = None if toa is None else dict(N=int(toa['N']), first=int(toa['first']))
         self.window = (int(p0), int(P), int(k0), int(K))      # the file's rows and samples the host would read
         self.rows, self.cols = (0, int(P)), (0, int(K))       # the part of them this object is
         self.amp = None if amp is None else np.ascontiguousarray(amp, np.float32)
@@ -244,8 +254,19 @@ class RawSignal:
         return 2 * self.kind
 
     @property
+    def stored(self):
+        """Samples of a pulse as read() copies them: the part's own, or a time-of-arrival file's whole vector."""
+        return self.shape[1] if self.toa is None else self.toa['N']
+
+    @property
     def nbytes(self):
-        return self.shape[0] * self.shape[1] * self.itemsize
+        return self.shape[0] * self.stored * self.itemsize
+
+    def bins(self):
+        """Of a time-of-arrival file: the transform bins (first, last + 1) that are this part's samples, counted
+        from the zero bin (negative ones lie at the transform's end)."""
+        m0 = self.toa['first'] + self.cols[0] - self.toa['N'] // 2
+        return m0, m0 + self.shape[1]
 
     def __getitem__(self, key):
         key = key if isinstance(key, tuple) else (key, slice(None))
@@ -319,8 +340,9 @@ class RawSignal:
         self.open()
         try:
             p0, _, k0, _ = self.window
-            r, K = self.rows[0] + first, self.shape[1]
-            got = _lib().cphd_raw(self._fd, self.offset, self.kind, self.Kfile, p0 + r, n, k0 + self.cols[0], K,
+            r, K = self.rows[0] + first, self.stored
+            got = _lib().cphd_raw(self._fd, self.offset, self.kind, self.Kfile, p0 + r, n,
+                                  0 if self.toa is not None else k0 + self.cols[0], K,
                                   None if self.amp is None else self.amp.ctypes.data + 4 * r, address,
                                   self.empty.ctypes.data + r)
         finally:
@@ -336,17 +358,23 @@ class RawSignal:
         from .patches import _rows
         p0, P, k0, K = self.window
         S, flags = np.empty((P, K), np.complex64), np.zeros(P, np.uint8)
-        fd = os.open(self.path, os.O_RDONLY)
-        try:
-            got = _lib().cphd_read(fd, self.offset, self.kind, self.Kfile, p0, P, k0, K,
-                                   None if self.amp is None else self.amp.ctypes.data, 0, S.ctypes.data, flags.ctypes.data)
-        finally:
-            os.close(fd)
-        if got != P * K * self.itemsize:
-            raise ValueError(f'{self.path}: reading the signal array failed: '
-                             + (os.strerror(int(-got)) if got < 0 else f'{got} of {P * K * self.itemsize} bytes read'))
+        if self.toa is not None:                    # the reader's own transform (conjugated before it)
+            import types
+            sig = types.SimpleNamespace(filename=self.path, offset=self.offset, dtype=np.dtype(f'>{"f" if self.kind == 4 else "i"}{self.kind}'))
+            flags = _toa_read(None, None, (sig, self.amp), dict(N=self.toa['N'], first=self.toa['first']), p0, P, 0, K,
+                              self.conj, S)[0]
+        else:
+            fd = os.open(self.path, os.O_RDONLY)
+            try:
+                got = _lib().cphd_read(fd, self.offset, self.kind, self.Kfile, p0, P, k0, K,
+                                       None if self.amp is None else self.amp.ctypes.data, 0, S.ctypes.data, flags.ctypes.data)
+            finally:
+                os.close(fd)
+            if got != P * K * self.itemsize:
+                raise ValueError(f'{self.path}: reading the signal array failed: '
+                                 + (os.strerror(int(-got)) if got < 0 else f'{got} of {P * K * self.itemsize} bytes read'))
         self.empty[:] = flags
-        if self.conj:
+        if self.conj and self.toa is None:
             def conj(sl):
                 np.conjugate(S[sl], out=S[sl])
             _rows(conj, P, int(max(1, min(256, (1 << 21) // max(K, 1)))))
@@ -359,9 +387,10 @@ class RawSignal:
         return S
 
 
-def _raw_signal(direct, sel, v03, sicd, Kfile, pa, P, ka, K, posbad):
+def _raw_signal(direct, sel, v03, sicd, Kfile, pa, P, ka, K, posbad, tg=None):
     """The signal array left in the file for a device (RawSignal), or the reason the host converts it: (raw, None)
-    or (None, why)."""
+    or (None, why). tg: the grid of a time-of-arrival channel (_toa_grid), whose vectors the device then
+    transforms as well."""
     if v03:
         return None, 'a CPHD 0.3 file'
     if sicd is not None or not sel:
@@ -372,13 +401,104 @@ def _raw_signal(direct, sel, v03, sicd, Kfile, pa, P, ka, K, posbad):
     sig, amp = direct
     if sig.dtype.itemsize not in (1, 2, 4):
         return None, f'samples of {2 * sig.dtype.itemsize} bytes'
-    raw = RawSignal(sig.filename, sig.offset, sig.dtype.itemsize, Kfile, pa, P, ka, K, amp)
-    ends = np.empty((2, K * raw.itemsize), np.uint8)
+    if tg is not None and not (tg['valid'][pa:pa + P].all() and np.all(tg['lo'][pa:pa + P] <= ka)
+                               and np.all(tg['hi'][pa:pa + P] >= ka + K)):
+        return None, 'the vectors of the time-of-arrival file have bands of their own, which are cut on the host'
+    raw = RawSignal(sig.filename, sig.offset, sig.dtype.itemsize, sig.shape[1], pa, P, ka, K, amp,
+                    None if tg is None else dict(N=tg['N'], first=tg['first'] + ka))
+    ends = np.empty((2, raw.stored * raw.itemsize), np.uint8)
     for i, p in enumerate((0, P - 1)):                        # the two pulses that decide what is trimmed
         raw.read(p, 1, ends[i].ctypes.data)
     if posbad[0] or posbad[-1] or raw.empty[0] or raw.empty[P - 1]:
         return None, 'the first or the last pulse read holds no samples or no valid position, and the ends are trimmed'
     return raw, None
+
+
+def _toa_grid(r, channel, N):
+    """The frequency grid of a channel of a time-of-arrival CPHD 1.x file (toa.grid, with sc0: the delay of each
+    vector's sample 0): the samples io.read_cphd returns for it, K of each vector's N. From SC0, SCSS, FX1 and FX2
+    of every vector of the channel, whatever pulses are read afterwards, so that the frequency samples have one
+    numbering for the quick look's plan, a part of the pulses and the whole file. Kept on the reader."""
+    from . import toa
+    cache = getattr(r, '_toa_grids', None)
+    if cache is not None and channel in cache:
+        return cache[channel]
+    v = {n: r.read_pvp_variable(n, channel) for n in ('SC0', 'SCSS', 'FX1', 'FX2')}
+    lacking = [n for n, a in v.items() if a is None]
+    if lacking:
+        raise ValueError(f'time-of-arrival CPHD without the per-vector parameter{"s" if len(lacking) > 1 else ""} '
+                         f'{", ".join(lacking)}, which place its samples in delay and its band in frequency')
+    g = toa.grid(v['SC0'], v['SCSS'], v['FX1'], v['FX2'], N)
+    g['sc0'] = np.where(g['valid'], np.asarray(v['SC0'], np.float64), 0.0)
+    try:
+        if cache is None:
+            r._toa_grids = cache = {}
+        cache[channel] = g
+    except AttributeError:                          # a reader that takes no attributes
+        pass
+    return g
+
+
+def _toa_read(r, channel, direct, tg, pa, P, ka, K, conj, S):
+    """The vectors pa .. pa + P - 1 of a time-of-arrival channel into S [P, K] complex64 as the frequency samples
+    ka .. ka + K - 1 of the grid tg (_toa_grid), less the phase of the delay of sample 0, which is the caller's
+    ramp (fastsar.toa has the transform and its source in the standard). In blocks of pulses of about 256 MB: the
+    file's bytes read and converted on all cores (cphd_read: byte order, AmpSF with the transform's 1 / N, the
+    conjugation of a file with SGN = +1, zeros for samples that are not finite), one transform per vector on all
+    cores (scipy), and the band copied out; the whole vectors are never held. direct: _cphd1_samples' map and
+    scales, or None (a reader without a map: its read_chip). -> (empty [P] uint8, 1 for a vector that holds
+    nothing; the bytes read from the file)."""
+    import os
+    import scipy.fft as sf
+    from .quick import _workers
+    N = int(tg['N'])
+    m0 = tg['first'] + ka - N // 2                  # the first transform bin kept, the zero bin (fx_C) at 0
+    nneg = int(min(max(-m0, 0), K))                 # the kept bins below the zero bin lie at the transform's end
+    empty = np.zeros(P, np.uint8)
+    rows = int(max(1, min(P, (256 << 20) // (8 * N))))
+    buf = np.empty((rows, N), np.complex64)
+    lib, fd, nbytes, workers = _lib(), None, 0, _workers()
+    if direct is not None:
+        sig, amp = direct
+        isz = sig.dtype.itemsize
+        scale = np.full(P, 1.0 / N, np.float32) if amp is None else (np.asarray(amp, np.float64) / N).astype(np.float32)
+        if lib is not None and hasattr(lib, 'cphd_read'):
+            fd = os.open(sig.filename, os.O_RDONLY)
+    try:
+        for r0 in range(0, P, rows):
+            n = min(rows, P - r0)
+            b = buf[:n]
+            if fd is not None:
+                got = lib.cphd_read(fd, sig.offset, isz, N, pa + r0, n, 0, N, scale.ctypes.data + 4 * r0, int(bool(conj)),
+                                    b.ctypes.data, empty.ctypes.data + r0)
+                if got != n * N * 2 * isz:
+                    raise ValueError(f'reading pulses {pa + r0} to {pa + r0 + n - 1} of the signal array failed: '
+                                     + (os.strerror(int(-got)) if got < 0 else f'{got} of {n * N * 2 * isz} bytes read'))
+                nbytes += got
+            else:
+                if direct is not None:
+                    b.view(np.float32).reshape(n, N, 2)[...] = sig[pa + r0:pa + r0 + n]
+                    b *= scale[r0:r0 + n, None]
+                    nbytes += n * N * 2 * isz
+                else:
+                    b[...] = r.read_chip((pa + r0, pa + r0 + n), (0, N), index=channel)
+                    b *= np.float32(1.0 / N)
+                    nbytes += n * N * 8
+                bad = ~np.isfinite(b)
+                if bad.any():
+                    b[bad] = 0
+                if conj:
+                    np.conjugate(b, out=b)
+                empty[r0:r0 + n] = ~b.view(np.float32).reshape(n, -1).any(axis=1)
+            F = sf.fft(b, axis=1, overwrite_x=True, workers=workers)
+            if nneg:
+                S[r0:r0 + n, :nneg] = F[:, N + m0:N + m0 + nneg]
+            if nneg < K:
+                S[r0:r0 + n, nneg:] = F[:, max(m0, 0):m0 + K]
+    finally:
+        if fd is not None:
+            os.close(fd)
+    return empty, int(nbytes)
 
 
 def _phase_rows(S, f, coef, sign, linear=None, first=0, total=None):
@@ -546,9 +666,12 @@ def read_cphd(cphd, sicd=None, channel=0, meta=False, regrid_tol=1e-3, drop_flag
     scene reference point, local frame, positions interpolated where the file lacks them), tx_time and rcv_time
     [P] (s), pulses (the (first, last + 1) kept of the file's), channel_index, sicd_transpose (with a SICD: whether
     its rows run along range), the channel's polarization and identifier, the collector, core name and radar mode,
-    the file's CPHD version, and notes on what was done to the data. Reads CPHD 1.0.x, 1.1.0 and 0.3 (frequency
-    domain); a 0.3 file's channels are identified by index or polarization, and its TropoSRP field, whose units 0.3
-    does not define, is reported but not applied. A 0.3 file with RefFreqIndex set declares its frequencies to be
+    the file's CPHD version, its domain ('FX' or 'TOA'), and notes on what was done to the data. Reads CPHD 1.0.x
+    and 1.1.0 in the frequency and time-of-arrival domains and 0.3 in the frequency domain. A time-of-arrival
+    file's vectors are transformed to the frequency domain as they are read (fastsar.toa: the standard's phase
+    model fixes the transform), in blocks of pulses on all cores, and S, fmin, df and samples= are those of the
+    frequencies of its band FX1 .. FX2. A 0.3 file's channels are identified by index or polarization, and its
+    TropoSRP field, whose units 0.3 does not define, is reported but not applied. A 0.3 file with RefFreqIndex set declares its frequencies to be
     offsets from a reference frequency it does not contain, and is refused unless ref_freq gives that reference in
     Hz; ref_freq=0.0 asserts that the file's frequencies are absolute despite the flag.
     pulses, samples: (first, last + 1) of the channel's vectors, and of the samples of each, to read (default all).
@@ -559,8 +682,8 @@ def read_cphd(cphd, sicd=None, channel=0, meta=False, regrid_tol=1e-3, drop_flag
     the rows and columns of the whole read's S. meta['pulses'] and meta['samples'] count in the file's vectors and
     samples; meta['signal_bytes'] is the size of the samples read as the file stores them.
     A file that cannot be read as the format describes it (a header or XML that does not parse, blocks or arrays
-    that do not fit the file, a time-of-arrival or compressed signal array) raises a ValueError that starts with the
-    file's path."""
+    that do not fit the file, a compressed signal array, a time-of-arrival file of CPHD 0.3 or one whose vectors
+    are sampled more coarsely than their band) raises a ValueError that starts with the file's path."""
     from ._xmlmeta import reading
     with reading(cphd, 'CPHD file', wrap=False):
         return _read_cphd(cphd, sicd, channel, meta, regrid_tol, drop_flagged, troposphere, phase_sign, ref_freq,
@@ -637,8 +760,20 @@ def _read_cphd(cphd, sicd, channel, meta, regrid_tol, drop_flagged, troposphere,
     channel, arrays, ids, pols = _cphd_channel(r, m, v03, channel)
     ch = arrays[channel]
     P, K = ch.NumVectors, ch.NumSamples
-    if m.Global.DomainType != 'FX':
-        raise ValueError('needs a frequency-domain (FX) CPHD; time-of-arrival (TOA) CPHD is not supported')
+    # a time-of-arrival file (CPHD 1.x): its vectors are transformed to the frequency domain as they are read
+    # (fastsar.toa), and from here on its samples are those frequencies: K of them per vector, on the grid tg
+    domain = str(getattr(m.Global, 'DomainType', None))
+    if domain not in ('FX', 'TOA'):
+        raise ValueError(f'Global.DomainType is {domain!r}: neither FX (frequency) nor TOA (time of arrival)')
+    tg = None
+    if domain == 'TOA':
+        if v03:
+            raise ValueError('a time-of-arrival (TOA) CPHD 0.3 file is not read; of time-of-arrival files, those of '
+                             'CPHD 1.0.1 and 1.1.0 are')
+        if getattr(r, 'compression', None) is not None:
+            r.signal_map(channel)                   # (raises: a compressed signal block)
+        tg = _toa_grid(r, channel, int(K))
+        K = tg['K']
     # a selection: the vectors pa .. pb - 1 of the file's and of each the samples k0 .. k1 - 1; the samples read are
     # ka .. kb - 1, which hold them (set below, once the frequency grids are known)
     sel = pulses is not None or samples is not None
@@ -674,6 +809,8 @@ def _read_cphd(cphd, sicd, channel, meta, regrid_tol, drop_flagged, troposphere,
                                  'frequency, or ref_freq=0.0 if the producer wrote absolute frequencies despite the flag')
             sc0 = sc0 + float(ref_freq)
             ref_note = [f'RefFreqIndex set; {float(ref_freq):.6g} Hz added to Fx0 (ref_freq)']
+    elif tg is not None:
+        sc0, scss = tg['f0'][pa:pb].copy(), tg['df'][pa:pb].copy()
     else:
         sc0, scss = pv('SC0'), pv('SCSS')
     if sel:
@@ -699,11 +836,42 @@ def _read_cphd(cphd, sicd, channel, meta, regrid_tol, drop_flagged, troposphere,
     loaded = None
     signal_bytes = None
     raw, on_host = None, None
+    coll = m.CollectionInfo if v03 else m.CollectionID
+    sgn, sgn_note = phase_sign, []
+    if sgn is None:
+        sgn = int(m.Global.PhaseSGN if v03 else m.Global.SGN)
+        collector = str(getattr(coll, 'CollectorName', '') or '')
+        if collector.lower().startswith('capella') and sgn > 0:
+            # Capella's open-data CPHDs declare SGN = +1, but their phase follows -1: a 2021 stripmap and a 2024 spotlight
+            # collection focus and match the vendor's SICD (amplitude correlation 0.96 and 0.78) only without conjugation
+            sgn = -1
+            sgn_note = ['Capella collection: SGN = +1 declared, phase taken as SGN = -1']
     if device:
         ends = ~np.isfinite(tx[[0, -1]]).all(1) | ~np.isfinite(rcv[[0, -1]]).all(1) | ~np.isfinite(srp[[0, -1]]).all(1)
-        raw, on_host = _raw_signal(direct, sel, v03, sicd, Kfile, pa, P, ka, K, ends)
+        raw, on_host = _raw_signal(direct, sel, v03, sicd, Kfile, pa, P, ka, K, ends, tg)
     S = np.empty((P, K), np.complex64) if raw is None else raw
-    if raw is not None:
+    if tg is not None:
+        # transformed as it is read (or by the device, from the vectors left in the file), conjugated first when
+        # the file's phase grows with frequency; then the phase of the delay of each vector's sample 0,
+        # exp(-2 pi j (f - fx_C) SC0), a ramp along the samples
+        if raw is None:
+            loaded, signal_bytes = _toa_read(r, channel, direct, tg, pa, P, ka, K, sgn > 0, S)
+        else:
+            raw.conj = sgn > 0
+            loaded, signal_bytes = np.zeros(P, np.uint8), P * raw.stored * raw.itemsize
+        off, step_, t0 = (tg['f0'] - tg['fxc'])[pa:pb], tg['df'][pa:pb], tg['sc0'][pa:pb]
+        kk = np.arange(ka, ka + K)
+
+        def offs(sl, out):                      # f - fx_C of each sample, formed in out
+            np.multiply(step_[sl, None], kk[None, :], out=out)
+            out += off[sl, None]
+        _phase_rows(S, offs, t0, -1, linear=(off, step_), first=ka if sel else 0, total=Kfile if sel else None)
+        lo_, hi_, ok_ = tg['lo'][pa:pb], tg['hi'][pa:pb], tg['valid'][pa:pb]
+        for p in np.nonzero((lo_ > ka) | (hi_ < ka + K) | ~ok_)[0] if raw is None else ():      # a vector's own band
+            S[p, :max(0, min(K, lo_[p] - ka))] = 0
+            S[p, max(0, min(K, hi_[p] - ka)):] = 0
+            loaded[p] |= not ok_[p] or not S[p].any()
+    elif raw is not None:
         signal_bytes = P * K * raw.itemsize
         loaded = np.zeros(P, np.uint8)              # (rows without samples between the ends are counted as they go up)
     elif sel and direct is not None:
@@ -759,18 +927,14 @@ def _read_cphd(cphd, sicd, channel, meta, regrid_tol, drop_flagged, troposphere,
             p1 = min(P, p0 + 2048)
             S[p0:p1] = read_rows(p0, p1)
     notes = (['CPHD 0.3 file'] if v03 else []) + ref_note
+    if tg is not None:
+        notes.append(f'time-of-arrival file: each vector of {tg["N"]} samples transformed to the frequency domain about '
+                     f'(FX1 + FX2) / 2 (CPHD 1.0.1, sections 4.2 and 4.5); the {tg["K"]} frequencies of the band FX1 to '
+                     'FX2 are its samples from here on')
     if on_host:
         notes.append(f'the samples were converted on the host, not on the device: {on_host}')
-    coll = m.CollectionInfo if v03 else m.CollectionID
-    sgn = phase_sign
-    if sgn is None:
-        sgn = int(m.Global.PhaseSGN if v03 else m.Global.SGN)
-        collector = str(getattr(coll, 'CollectorName', '') or '')
-        if collector.lower().startswith('capella') and sgn > 0:
-            # Capella's open-data CPHDs declare SGN = +1, but their phase follows -1: a 2021 stripmap and a 2024 spotlight
-            # collection focus and match the vendor's SICD (amplitude correlation 0.96 and 0.78) only without conjugation
-            sgn = -1
-            notes.append('Capella collection: SGN = +1 declared, phase taken as SGN = -1')
+    notes += sgn_note
+    conj = sgn > 0 and tg is None               # (a time-of-arrival vector was conjugated before its transform)
     # pulses without valid positions or samples at the ends of the aperture are trimmed; an invalid interior
     # position is interpolated from its neighbors, and non-finite interior samples are zeroed
     posbad = ~np.isfinite(tx).all(1) | ~np.isfinite(rcv).all(1) | ~np.isfinite(srp).all(1)
@@ -778,7 +942,7 @@ def _read_cphd(cphd, sicd, channel, meta, regrid_tol, drop_flagged, troposphere,
 
     def clean(sl):                              # in place, row blocks on all cores
         blk = S[sl]
-        if sgn > 0:
+        if conj:
             np.conjugate(blk, out=blk)
         if loaded is None:
             nonfinite = ~np.isfinite(blk)
@@ -787,9 +951,9 @@ def _read_cphd(cphd, sicd, channel, meta, regrid_tol, drop_flagged, troposphere,
             empty[sl] = ~blk.view(np.float32).any(axis=1)
     from .patches import _rows
     if raw is not None:
-        if sgn > 0:
+        if conj:
             raw.conjugate()
-    elif loaded is None or sgn > 0:
+    elif loaded is None or conj:
         _rows(clean, P, int(max(1, min(256, (1 << 21) // max(K, 1)))))
     if loaded is not None:
         empty[:] = loaded != 0
@@ -851,7 +1015,7 @@ def _read_cphd(cphd, sicd, channel, meta, regrid_tol, drop_flagged, troposphere,
         _phase_rows(S, freq, td, +1, linear=(sc0, scss), first=ka if sel else 0, total=Kfile if sel else None)
         notes.append(f'removed {what} at the SRP (mean {td.mean() * 1e9:.2f} ns, span {np.ptp(td) * 1e9:.3f} ns)')
     f0, df = float(np.median(sc0)), float(np.median(scss))
-    t1, t2 = pv('TOA1'), pv('TOA2')
+    t1, t2 = (None, None) if tg is not None else (pv('TOA1'), pv('TOA2'))
     if t1 is not None and t2 is not None:
         span = float(np.nanmax(np.asarray(t2, np.float64)[lo:hi] - np.asarray(t1, np.float64)[lo:hi])) * C / 2
         if span > C / (2 * df) * 1.001:
@@ -880,6 +1044,7 @@ def _read_cphd(cphd, sicd, channel, meta, regrid_tol, drop_flagged, troposphere,
     info = dict(tx_time=pv('TxTime')[lo:hi], rcv_time=pv('RcvTime')[lo:hi], pulses=(pa + lo, pa + hi),
                 polarization=pols[channel], channel=ids[channel], channel_index=channel,
                 mode=_mode_type(r, m, notes), cphd_version=str(getattr(r, 'cphd_version', '') or '') or None,
+                domain=domain,
                 start=_opt(m, 'Global.CollectStart' if v03 else 'Global.Timeline.CollectionStart', _start),
                 collector=_opt(m, f'{cpath}.CollectorName'), core_name=_opt(m, f'{cpath}.CoreName'))
     if not sel:
@@ -887,7 +1052,8 @@ def _read_cphd(cphd, sicd, channel, meta, regrid_tol, drop_flagged, troposphere,
     if signal_bytes is None:                    # read through the reader's own chips
         signal_bytes = (pb - pa) * K * 2 * (r.signal_map(channel).dtype.itemsize if hasattr(r, 'signal_map') else 4)
     info.update(samples=(k0, k1), signal_bytes=int(signal_bytes))
-    notes.append(f'read pulses {pa} to {pb - 1} of {int(ch.NumVectors)} and samples {k0} to {k1 - 1} of {Kfile}')
+    notes.append(f'read pulses {pa} to {pb - 1} of {int(ch.NumVectors)} and '
+                 f'{"frequency " if tg is not None else ""}samples {k0} to {k1 - 1} of {Kfile}')
     return _assemble(S, tx, rcv, srp, f0, df, notes, sicd, meta, info, first=ka, keep=(k0 - ka, k1 - ka), total=Kfile)
 
 

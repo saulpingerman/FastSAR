@@ -3,6 +3,29 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The date of a version is the day it
 was published on PyPI.
 
+## [Unreleased]
+
+### Added
+
+- Time-of-arrival (TOA) CPHD, versions 1.0.1 and 1.1.0: `io.read_cphd`, `form_cphd`, `process_cphd` and
+  `quicklook` take a file whose `Global.DomainType` is `TOA` (signal formats CF8, CI4 and CI2, either `SGN`) on
+  every backend. Each vector is transformed to the frequency domain as it is read, by the transform that the
+  standard's phase model fixes (NGA.STND.0068-1, sections 1.3, 4.2 and 4.5): the zero bin at
+  `fx_C = (FX1 + FX2) / 2` of the vector, the exponent of SGN's sign, the delay origin at the sample `SC0` puts at
+  zero delay, the frequencies outside `FX1 .. FX2` (the guard band) dropped. The standard gives no normalization;
+  a TOA sample is taken as the plain sum of the frequency samples, and `PTRef` and `PNRef`, which it defines per
+  domain, are converted accordingly ([docs/real-data.md](docs/real-data.md#reading-cphd)). A simulated collection
+  written as an FX file and as a TOA file gives the same history and the same images to float32 rounding (-125 to
+  -140 dB) by every former on the cpu, cuda and jax backends. The transform is one FFT per pulse on all cores in
+  the pass that reads the file; the CUDA quick look transforms the file's own samples on the GPU. `samples=`
+  counts in the frequencies kept, and `meta['domain']` says which domain the file is in. A TOA file of CPHD 0.3,
+  one sampled more coarsely than its band, and one with a compressed signal block are refused. No public TOA
+  file was found to check against (the open Capella, Umbra and ICEYE files are FX).
+- `fastsar.toa`: `to_fx` (TOA vectors as a NumPy, CuPy or JAX array to frequency samples on the array's device),
+  `from_fx` and `grid`. `sim.write_cphd(..., domain='TOA', sample_format='CF8' | 'CI4' | 'CI2', sgn=-1 | 1)`
+  writes a simulated collection in either domain, integer formats with `AmpSF`; the TOA files pass sarkit's
+  consistency checks.
+
 ## [0.3.1] - 2026-11-15
 
 The README and the docs carry the 0.3.1 release records: the three Umbra collections on the six devices,

@@ -222,12 +222,37 @@ def reference_levels(cphd_path, meta, channel=0):
     else:
         from .io import _open_cphd
         r = _open_cphd(str(cphd_path))
-    par = _parameters(r.cphd_meta, meta, int(meta.get('channel_index', channel)))
+    ch = int(meta.get('channel_index', channel))
+    return _levels(r, _parameters(r.cphd_meta, meta, ch), ch)
+
+
+def _toa(r, ch):
+    """The frequency grid the reader makes of a time-of-arrival channel (io._toa_grid), or None for a
+    frequency-domain file."""
+    m = r.cphd_meta
+    if str(getattr(getattr(m, 'Global', None), 'DomainType', 'FX')) != 'TOA':
+        return None
+    from .io import _toa_grid
+    return _toa_grid(r, ch, int(m.Data.Channels[ch].NumSamples))
+
+
+def _levels(r, par, ch):
+    """(PTRef, PNRef / BNRef) of a channel as the levels of its frequency samples, None for one the file does not
+    state. A time-of-arrival file states them for its own domain (CPHD 1.0.1, sections 7.2.9 and 7.2.10): PTRef is
+    the power at the peak of the compressed point, PNRef the noise power of a delay sample, on the fraction BNRef of
+    the sample bandwidth. The reader makes K frequency samples of a vector of N delay samples, each delay sample
+    their plain sum (fastsar.toa): a point of peak power PTRef has PTRef / K^2 in each of them, and noise of power
+    PNRef on BNRef N of the transform's N frequencies has PNRef / (BNRef N) in each."""
     pt = getattr(getattr(par, 'TgtRefLevel', None), 'PTRef', None)
     nl = getattr(par, 'NoiseLevel', None)
     pn = getattr(nl, 'PNRef', None)
-    return (None if pt is None else float(pt),
-            None if pn is None else float(pn) / float(getattr(nl, 'BNRef', None) or 1.0))
+    pt = None if pt is None else float(pt)
+    pn = None if pn is None else float(pn) / float(getattr(nl, 'BNRef', None) or 1.0)
+    tg = _toa(r, ch) if pt is not None or pn is not None else None
+    if tg is not None:
+        pt = None if pt is None else pt / float(tg['K']) ** 2
+        pn = None if pn is None else pn / float(tg['N'])
+    return pt, pn
 
 
 def _sicd_meta(sicd):
@@ -406,8 +431,8 @@ class Radiometry:
         self._blocks = dict(reader=r, ch=ch, pv=pv, fsel=fsel, history=history, tx=tx, rcv=rcv, srp=srp)
         self.pt_ref = self.sicd_rniirs = self._nesz_fixed = None
         self.scene_sigma0_db = float(scene_sigma0_db)
-        tgt, nl = getattr(par, 'TgtRefLevel', None), getattr(par, 'NoiseLevel', None)
-        pt = getattr(tgt, 'PTRef', None)
+        pt, pn = _levels(r, par, ch)
+        toa = _toa(r, ch) is not None
         sicd_nesz = None
         if sicd is not None:
             sicd_nesz, self.sicd_rniirs = _sicd_levels(sicd, self.notes)
@@ -418,15 +443,18 @@ class Radiometry:
             self.level_source, self._nesz_fixed = 'sicd', sicd_nesz
             self.notes.append(f'The noise-equivalent sigma zero at the reference point, {10 * np.log10(sicd_nesz):.2f} dB, '
                               'is the noise level of the SICD at its scene center point.')
-        elif pt is not None and getattr(nl, 'PNRef', None) is not None:
-            bn = float(getattr(nl, 'BNRef', None) or 1.0)
-            self.level_source, self.pt_ref, self.noise_per_sample = 'cphd', float(pt), float(nl.PNRef) / bn
+        elif pt is not None and pn is not None:
+            self.level_source, self.pt_ref, self.noise_per_sample = 'cphd', float(pt), float(pn)
             self.notes.append('The noise level is PNRef / BNRef of the file (the noise power per sample at the delay '
-                              'of the scene) and the signal level is its PTRef.')
+                              'of the scene) and the signal level is its PTRef.'
+                              + (' The file is in the time-of-arrival domain: both are its levels at the peak of a '
+                                 'compressed response, divided among the frequency samples its vectors are '
+                                 'transformed to.' if toa else ''))
         else:
-            if str(getattr(getattr(m, 'Global', None), 'DomainType', 'FX')) != 'FX' or not v1:
-                raise ValueError('the noise level can be measured only from a frequency-domain CPHD 1.x file; '
-                                 'give nesz_db or a SICD with a Radiometric block')
+            if not v1 or (toa and history is None):
+                raise ValueError('the noise level can be measured only from a frequency-domain CPHD 1.x file, or from '
+                                 'the history of a time-of-arrival one as read_cphd returns it; give nesz_db or a '
+                                 'SICD with a Radiometric block')
             K = int(m.Data.Channels[ch].NumSamples) if history is None else int(np.shape(history)[1])
             self.measurement = _measure_noise(r, ch, pv, fsel, K, history)
             self.noise_per_sample, self.clutter_per_sample = self.measurement['noise'], self.measurement['clutter']
@@ -1036,7 +1064,10 @@ def _measure_noise(r, ch, pv, fsel, K, history=None):
     starts = np.unique(np.rint(np.linspace(first, first + span - nb, nblk)).astype(int)) if nblk > 1 else \
         np.array([first + (span - nb) // 2])                        # one block: the middle of the aperture
     rows = np.concatenate([np.arange(p, p + nb) for p in starts])
-    scss = float(np.mean(_pvp(pv, 'SCSS')[rows]))
+    tg = _toa(r, ch)
+    if tg is not None and history is None:
+        raise ValueError('a time-of-arrival file is measured from its history as read_cphd returns it')
+    scss = float(np.mean(_pvp(pv, 'SCSS')[rows])) if tg is None else float(np.mean(tg['df'][rows]))
     Ku, k0 = int(K), 0
     tau = np.fft.fftfreq(Ku, scss)
     t1, t2 = float(np.mean(_pvp(pv, 'TOA1')[rows])), float(np.mean(_pvp(pv, 'TOA2')[rows]))

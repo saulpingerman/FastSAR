@@ -247,6 +247,9 @@ def geometry(source, channel=0):
     tx, rcv, srp = (np.asarray(vb[k], np.float64) for k in ('TxPos', 'RcvPos', 'SRPPos'))
     f0, fs = (np.asarray(vb[k], np.float64) for k in (('Fx0', 'Fx_SS') if v03 else ('SC0', 'SCSS')))
     K = int((m.Data.ArraySize if v03 else m.Data.Channels)[channel].NumSamples)
+    if not v03 and str(getattr(m.Global, 'DomainType', 'FX')) == 'TOA':       # the frequencies the reader makes of it
+        tg = io._toa_grid(r, channel, K)
+        f0, fs, K = tg['f0'], tg['df'], tg['K']
     P = len(tx)
     coll = getattr(m, 'CollectionID', None) or getattr(m, 'CollectionInfo', None)
     start = io._opt(m, 'Global.Timeline.CollectionStart') or io._opt(m, 'Global.CollectStart')

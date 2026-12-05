@@ -4,7 +4,8 @@
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://github.com/saulpingerman/FastSAR/blob/main/pyproject.toml)
 
 FastSAR forms synthetic aperture radar (SAR) images on x86 and ARM CPUs, Nvidia GPUs and Google Cloud TPUs from
-Python. It reads frequency-domain CPHD files (versions 1.0, 1.1 and 0.3) and NISAR, Sentinel-1 and ALOS PALSAR raw data, forms spotlight,
+Python. It reads CPHD files (versions 1.0 and 1.1 in the frequency and time-of-arrival domains, 0.3 in the frequency domain) and NISAR,
+Sentinel-1 and ALOS PALSAR raw data, forms spotlight,
 stripmap and sliding spotlight images by factorized backprojection, and provides autofocus, terrain-informed
 focusing, radiometric calibration, products of several collections of one scene, interferometry, geolocation,
 map GeoTIFFs and SICD and SIDD output.
@@ -153,7 +154,7 @@ time of each stage.
 | NISAR L0B (RRSD) | stripmap | `io.read_nisar`; corner reflectors placed against the survey and JPL's RSLC |
 | Sentinel-1 Level-0 | stripmap, wave | `io.read_sentinel1`; IW and EW bursts not split |
 | ALOS PALSAR level 1.0 | stripmap (FBS, FBD) | `io.read_palsar`; ScanSAR not handled |
-| TOA-domain CPHD | | not supported |
+| TOA-domain CPHD (1.0, 1.1) | those of the FX form | each vector transformed to the frequency domain on reading (`fastsar.toa`); checked on simulated files and on a Capella spotlight rewritten in the TOA domain, no public TOA file having been found |
 | Simulated echoes | stripmap, ScanSAR, TOPS, any track | `fastsar.stripmap`, `burst`, `patches` |
 
 | | CPU (`cpu`) | Nvidia GPU (`cuda`) | Cloud TPU (`tpu`) | Any JAX device (`jax`) |

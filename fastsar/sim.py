@@ -183,9 +183,9 @@ def beam_gain(col, pos, beam):
 
 def write_cphd(path, col, S, lat, lon, height=0.0, heading=0.0, speed=200.0, srp=None, scene=None, pol='VV',
                start='2026-01-01T00:00:00.000000Z', tropo=0.0, pt_ref=None, pn_ref=None, beam=None,
-               boresight=(0.0, 0.0)):
+               boresight=(0.0, 0.0), domain='FX', sample_format='CF8', sgn=-1, toa_samples=None, toa_osr=1.25):
     """Write a simulated phase history S [Np, K] (this module's convention: compensated to the scene center, phase
-    exp(-j 4 pi f dR / c)) as a monostatic frequency-domain CPHD 1.0.1 file, placed by to_ecf, with the pulses
+    exp(-j 4 pi f dR / c)) as a monostatic CPHD 1.0.1 file (frequency domain by default), placed by to_ecf, with the pulses
     `speed` m/s apart in time along the track. srp: per-pulse scene reference points [Np, 3] in the simulator's
     frame for a moving beam (S compensated to them), default the scene center. scene: side (m) of the square image
     area, default the extent the collection's frequency step leaves unambiguous. tropo: the two-way troposphere
@@ -196,10 +196,36 @@ def write_cphd(path, col, S, lat, lon, height=0.0, heading=0.0, speed=200.0, srp
     beam_gain (a spotlight: the boresight follows the scene center); S should hold that gain. None: no antenna.
     boresight: direction cosines along the antenna's X and Y by which the frames written are turned off the scene
     center, for a file whose stated pointing is not the beam's (S holds the gain of the beam on the scene center).
+    domain: 'FX', or 'TOA' for the same collection as a time-of-arrival file (CPHD 1.0.1 sections 4.2 and 4.5):
+    each vector is the transform of its frequency samples about fx_C = (FX1 + FX2) / 2 (fastsar.toa.from_fx: a TOA
+    sample is the plain sum of the frequency samples), toa_samples of them (default the least even count with
+    1 / (SCSS FX_BW) at least toa_osr) over one period 1 / df, the sample at dTOA = 0 in the middle; SC0 and SCSS
+    are then in seconds, and FX1, FX2, TOA1 and TOA2 are the FX file's. The reference levels are written as the
+    standard defines them for the domain (7.2.9, 7.2.10): PTRef the peak power of the compressed point, K^2 pt_ref,
+    and PNRef the noise power of a TOA sample, K pn_ref, on the fraction BNRef = K / toa_samples of the sample
+    bandwidth. sample_format: 'CF8', or 'CI4' or 'CI2' (16- and 8-bit integers, each vector scaled to the
+    format's range by its AmpSF, section 2.5). sgn: the file's SGN; +1 writes the conjugate samples.
     The file is written by fastsar._cphdxml.write_cphd."""
     from . import _cphdxml
     from .io import ecf_to_geodetic
+    if domain not in ('FX', 'TOA') or sample_format not in ('CF8', 'CI4', 'CI2') or sgn not in (-1, 1):
+        raise ValueError("domain 'FX' or 'TOA', sample_format 'CF8', 'CI4' or 'CI2', sgn -1 or 1")
     P, K = S.shape
+    sig, sc0, scss, nsamp = np.asarray(S), col.fmin, col.df, K
+    if domain == 'TOA':
+        from . import toa
+        sig, sc0, scss = toa.from_fx(sig, col.fmin, col.df, osr=toa_osr, n=toa_samples)
+        nsamp = sig.shape[1]
+        pt_ref = None if pt_ref is None else K * K * pt_ref
+        pn_ref = None if pn_ref is None else K * pn_ref
+    if sgn > 0:
+        sig = np.conj(sig)
+    amp = None
+    if sample_format != 'CF8':                      # each vector on the integers' range, its scale in AmpSF
+        top = 32767.0 if sample_format == 'CI4' else 127.0
+        amp = np.maximum(np.abs(sig.real).max(1), np.abs(sig.imag).max(1)) / top
+        amp[amp == 0] = 1.0
+        sig = sig / amp[:, None]
     ant = np.asarray(col.ant, np.float64)
     srp = np.zeros_like(ant) if srp is None else np.asarray(srp, np.float64)
     tx, sr = to_ecf(ant, lat, lon, height, heading), to_ecf(srp, lat, lon, height, heading)
@@ -217,8 +243,8 @@ def write_cphd(path, col, S, lat, lon, height=0.0, heading=0.0, speed=200.0, srp
     xyz = lambda tag, v: f'<{tag}><X>{g(v[0])}</X><Y>{g(v[1])}</Y><Z>{g(v[2])}</Z></{tag}>'
     m = P // 2
     geom = _reference_geometry(tx[m], vel[m], sr[m])
-    names = ['TxTime', 'TxPos', 'TxVel', 'RcvTime', 'RcvPos', 'RcvVel', 'SRPPos', 'aFDOP', 'aFRR1', 'aFRR2', 'FX1',
-             'FX2', 'TOA1', 'TOA2', 'TDTropoSRP', 'SC0', 'SCSS']
+    names = ['TxTime', 'TxPos', 'TxVel', 'RcvTime', 'RcvPos', 'RcvVel', 'SRPPos'] + ([] if amp is None else ['AmpSF']) + [
+        'aFDOP', 'aFRR1', 'aFRR2', 'FX1', 'FX2', 'TOA1', 'TOA2', 'TDTropoSRP', 'SC0', 'SCSS']       # (the schema's order)
     pvp, off = [], 0
     for n in names:
         size = 3 if n.endswith(('Pos', 'Vel')) else 1
@@ -227,7 +253,7 @@ def write_cphd(path, col, S, lat, lon, height=0.0, heading=0.0, speed=200.0, srp
     fmin, fmax = col.fmin, col.fmin + (K - 1) * col.df
     poly = lambda tag, v: f'<{tag} order1="0" order2="0"><Coef exponent1="0" exponent2="0">{g(v)}</Coef></{tag}>'
     levels = ('' if pt_ref is None else f'<TgtRefLevel><PTRef>{g(pt_ref)}</PTRef></TgtRefLevel>') + (
-        '' if pn_ref is None else f'<NoiseLevel><PNRef>{g(pn_ref)}</PNRef><BNRef>1.0</BNRef></NoiseLevel>')
+        '' if pn_ref is None else f'<NoiseLevel><PNRef>{g(pn_ref)}</PNRef><BNRef>{g(K / nsamp)}</BNRef></NoiseLevel>')
     chan_ant = antenna = ''
     if beam is not None:
         a_db, dcx, dcy = (float(b) for b in beam)
@@ -258,14 +284,14 @@ def write_cphd(path, col, S, lat, lon, height=0.0, heading=0.0, speed=200.0, srp
     xml = f"""<CPHD xmlns="http://api.nsgreg.nga.mil/schema/cphd/1.0.1">
 <CollectionID><CollectorName>FastSAR simulator</CollectorName><CoreName>SIMULATED</CoreName><CollectType>MONOSTATIC</CollectType>
 <RadarMode><ModeType>{'SPOTLIGHT' if not np.any(srp) else 'STRIPMAP'}</ModeType></RadarMode><Classification>UNCLASSIFIED</Classification><ReleaseInfo>UNRESTRICTED</ReleaseInfo></CollectionID>
-<Global><DomainType>FX</DomainType><SGN>-1</SGN><Timeline><CollectionStart>{start}</CollectionStart><TxTime1>{g(t[0])}</TxTime1><TxTime2>{g(t[-1])}</TxTime2></Timeline>
+<Global><DomainType>{domain}</DomainType><SGN>{sgn}</SGN><Timeline><CollectionStart>{start}</CollectionStart><TxTime1>{g(t[0])}</TxTime1><TxTime2>{g(t[-1])}</TxTime2></Timeline>
 <FxBand><FxMin>{g(fmin)}</FxMin><FxMax>{g(fmax)}</FxMax></FxBand><TOASwath><TOAMin>{g(-0.45 / col.df)}</TOAMin><TOAMax>{g(0.45 / col.df)}</TOAMax></TOASwath></Global>
 <SceneCoordinates><EarthModel>WGS_84</EarthModel><IARP>{xyz('ECF', s0)}<LLH><Lat>{g(lat)}</Lat><Lon>{g(lon)}</Lon><HAE>{g(height)}</HAE></LLH></IARP>
 <ReferenceSurface><Planar>{xyz('uIAX', ux)}{xyz('uIAY', uy)}</Planar></ReferenceSurface>
 <ImageArea><X1Y1><X>{g(-half)}</X><Y>{g(-half)}</Y></X1Y1><X2Y2><X>{g(half)}</X><Y>{g(half)}</Y></X2Y2></ImageArea>
 <ImageAreaCornerPoints>{''.join(f'<IACP index="{k + 1}"><Lat>{g(ll(c)[0])}</Lat><Lon>{g(ll(c)[1])}</Lon></IACP>' for k, c in enumerate(corners))}</ImageAreaCornerPoints></SceneCoordinates>
-<Data><SignalArrayFormat>CF8</SignalArrayFormat><NumBytesPVP>{8 * off}</NumBytesPVP><NumCPHDChannels>1</NumCPHDChannels>
-<Channel><Identifier>{pol}</Identifier><NumVectors>{P}</NumVectors><NumSamples>{K}</NumSamples><SignalArrayByteOffset>0</SignalArrayByteOffset><PVPArrayByteOffset>0</PVPArrayByteOffset></Channel><NumSupportArrays>0</NumSupportArrays></Data>
+<Data><SignalArrayFormat>{sample_format}</SignalArrayFormat><NumBytesPVP>{8 * off}</NumBytesPVP><NumCPHDChannels>1</NumCPHDChannels>
+<Channel><Identifier>{pol}</Identifier><NumVectors>{P}</NumVectors><NumSamples>{nsamp}</NumSamples><SignalArrayByteOffset>0</SignalArrayByteOffset><PVPArrayByteOffset>0</PVPArrayByteOffset></Channel><NumSupportArrays>0</NumSupportArrays></Data>
 <Channel><RefChId>{pol}</RefChId><FXFixedCPHD>true</FXFixedCPHD><TOAFixedCPHD>true</TOAFixedCPHD><SRPFixedCPHD>{'false' if np.any(srp) else 'true'}</SRPFixedCPHD>
 <Parameters><Identifier>{pol}</Identifier><RefVectorIndex>{m}</RefVectorIndex><FXFixed>true</FXFixed><TOAFixed>true</TOAFixed><SRPFixed>{'false' if np.any(srp) else 'true'}</SRPFixed>
 <Polarization><TxPol>{pol[0]}</TxPol><RcvPol>{pol[1]}</RcvPol></Polarization><FxC>{g(0.5 * (fmin + fmax))}</FxC><FxBW>{g(fmax - fmin)}</FxBW><TOASaved>{g(0.9 / col.df)}</TOASaved>
@@ -281,10 +307,12 @@ def write_cphd(path, col, S, lat, lon, height=0.0, heading=0.0, speed=200.0, srp
                                        8 * off))
     v['TxTime'], v['TxPos'], v['TxVel'] = t, tx, vel
     v['RcvTime'], v['RcvPos'], v['RcvVel'] = t + 2 * rng / C, tx, vel
-    v['SRPPos'], v['FX1'], v['FX2'], v['SC0'], v['SCSS'] = sr, fmin, fmax, fmin, col.df
+    v['SRPPos'], v['FX1'], v['FX2'], v['SC0'], v['SCSS'] = sr, fmin, fmax, sc0, scss
     v['TOA1'], v['TOA2'] = -0.45 / col.df, 0.45 / col.df
     v['TDTropoSRP'] = tropo
-    _cphdxml.write_cphd(path, xml, [v], [np.asarray(S, np.complex64)])
+    if amp is not None:
+        v['AmpSF'] = amp
+    _cphdxml.write_cphd(path, xml, [v], [sig if amp is not None else np.asarray(sig, np.complex64)])
 
 
 def raw_echoes(col, pos, amp, fs, chirp, r_near, n, lat, lon, height=0.0, heading=0.0, vel=None, troposphere=False):

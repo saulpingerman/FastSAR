@@ -140,7 +140,10 @@ the CPU), `'auto'`. Precision: `'float32'`, `'float16'` (CUDA, JAX),
   `nx, ny, spx, spy, e1, e2` with a SICD. `pulses`, `samples`: (first, last + 1) of the channel's vectors and of
   the samples of each; only those are read from the file, and `meta` then holds `samples` and `signal_bytes`
   ([real-data.md](real-data.md#reading-cphd)).
-  Reads CPHD 1.0.x, 1.1.0 and 0.3 in the frequency domain. `channel`: index, identifier or polarization (0.3 files
+  Reads CPHD 1.0.x and 1.1.0 in the frequency (FX) and time-of-arrival (TOA) domains, and 0.3 in the frequency
+  domain; a TOA file's vectors are transformed to the frequency domain as they are read (`fastsar.toa`,
+  [real-data.md](real-data.md#reading-cphd)), `samples` then counts in the frequencies of the band `FX1 .. FX2`,
+  and `meta['domain']` is `'TOA'`. `channel`: index, identifier or polarization (0.3 files
   have no channel identifiers, so their channels are identified by the index as a string, `'0'`, `'1'`, ...; their
   polarizations are taken from `RadarCollection.RcvChannels` only when it lists one per channel, or for a single
   channel from a `Polarization` or `Polarisation` parameter of `CollectionInfo`). `meta=True` also returns `tx`, `rcv`, `ref`, `R`, `origin`, `srp`, `tx_time`,
@@ -368,12 +371,27 @@ The stages after formation for a moving-beam image
   `burst.focus_burst(raw, bp, algorithm='omegak', ...)` returning `(image, r, x)`, `burst.mosaic(images, bursts,
   ...)`.
 
+## `fastsar.toa`
+
+- `toa.to_fx(x, sc0, scss, fx1, fx2, *, sgn=-1, samples=None, block=64 << 20)`: time-of-arrival vectors `x`
+  [pulses, N] (NumPy, CuPy or JAX; the result is of the same kind and on the same device) with their per-vector
+  parameters `SC0`, `SCSS` (s), `FX1`, `FX2` (Hz) -> `(S, f0, df)`: the frequency samples of each vector's band
+  at `f0 + k df`, in `form_image`'s convention, by the transform the CPHD standard's phase model fixes
+  ([real-data.md](real-data.md#reading-cphd)). `read_cphd` applies it to a TOA file.
+- `toa.from_fx(S, fmin, df, *, osr=1.25, n=None, sgn=-1, band=None)` -> `(x, sc0, scss)`: the TOA vectors of
+  frequency samples, over one period `1 / df`, with the sample at zero delay in the middle.
+- `toa.grid(sc0, scss, fx1, fx2, N)`: the frequency grid of TOA vectors of N samples (`K`, `f0`, `df`, the
+  band's samples of each vector).
+
 ## `fastsar.quality`, `fastsar.sim`
 
 - `quality.point_target(img, ij, d_az=1.0, d_rg=1.0, ...)`: resolution, PSLR, ISLR, peak. `quality.upsample`.
 - `sim.make_collect(...)`, `sim.simulate(col, pos, amp)` (needs finufft), `sim.simulate_brute(col, pos, amp)`.
-- `sim.write_cphd(path, col, S, lat, lon, height=0.0, heading=0.0, ..., pt_ref=None, pn_ref=None, beam=None)`: a
+- `sim.write_cphd(path, col, S, lat, lon, height=0.0, heading=0.0, ..., pt_ref=None, pn_ref=None, beam=None,
+  domain='FX', sample_format='CF8', sgn=-1, toa_samples=None, toa_osr=1.25)`: a
   simulated collection as a CPHD 1.0.1 file placed on the Earth, with the reference levels PTRef and PNRef and an
   antenna block when they are given (`boresight=` turns the frames written off the scene center, for a file
-  whose stated pointing is not the beam's). `sim.beam_gain(col, pos, beam)`: the two-way amplitude gain of
+  whose stated pointing is not the beam's). `domain='TOA'` writes the collection as a time-of-arrival file
+  (`toa.from_fx`), `sample_format` `'CI4'` or `'CI2'` as integers scaled per vector by `AmpSF`, `sgn=1` the
+  conjugate samples under `SGN` +1. `sim.beam_gain(col, pos, beam)`: the two-way amplitude gain of
   scatterers under that antenna. `sim.to_ecf(points, lat, lon, height=0.0, heading=0.0)`.
