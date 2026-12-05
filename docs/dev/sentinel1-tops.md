@@ -76,6 +76,19 @@ mixing them in put an EW1 burst 2 m off in range, which showed as a loss of cohe
 **Carrier.** 5.405000454334350 GHz, the radar frequency of ESA's products and of the deramping note's example (the
 reader used 5.405 GHz before; the 454 Hz difference is a phase of about 1 radian across an IW subswath).
 
+**Attitude.** After the 22 words of the position record, words 23 to 42 of each 64-packet cycle of the
+sub-commutated ancillary data hold the attitude: a quaternion (four float32, scalar first), the angular rates and a
+time stamp. The quaternion's rotation matrix has the body's axes as columns in the inertial frame of J2000: x along
+the Earth-fixed velocity (the zero-Doppler steering), z the antenna's mechanical boresight, about 30 degrees from
+nadir to the right. Taken to the Earth-fixed frame (precession, the four largest nutation terms, apparent sidereal
+time with UT1 as UTC), the angle of the geodetic nadir about the body's x axis is the roll of ESA's annotations to
+0.002 degrees (`sentinel1.attitude_from_packets`, `body_axes`, `measured_roll`).
+
+**Decoding.** A sample of FDBAQ data is a sign bit and a Huffman code of at most nine bits, so the next ten bits of
+the stream index a table (per bit rate code) of the code's length, sign and magnitude, and the 32 values a block
+can hold (sign, magnitude) are tabulated once from its bit rate code and threshold index. All the packets of a
+block of pulses decode in one call, which holds no lock, so the reader's blocks run on threads.
+
 ## Forming a burst
 
 **Exact backprojection** needs no deramping: it evaluates each pixel's own range history in the time domain, and the
@@ -188,30 +201,109 @@ iteration on the look angle): `height='grid'` for the annotation's geolocation-g
 (`tops.radiometry`), from first principles rather than by ESA's range-spreading law, which belongs to a processor
 whose azimuth compression preserves energy (power R^-3 for a point) and not to a sum over pulses (R^-2). A point's
 image is the sum of its echoes: N_az pulses (those that hold it in the processed band, from the beam geometry per
-pixel) of chirps of L samples compressed over the window's n samples, through the two-way elevation pattern g
-(AUX_CAL's at the look angle less the roll of AUX_INS's law, which reproduce ESA's annotated roll and elevation
-angle to 0.01 and 0.001 degrees), the receiver gain code of the packets, and 1 / R^2. Clutter of unit brightness
-then images with a point's power times the resolution cell, (B_az / v_g)(2 B_r / c) in cycles per metre along the
-track and in slant range, over the windows' mean squares. The factor
+pixel) of chirps of L samples compressed over the window's n samples, through the two-way elevation pattern g, the
+two-way pattern e of the antenna's elements at the angle the beam is steered to when it crosses the point, the
+receiver gain code of the packets, and 1 / R^2. Clutter of unit brightness then images with a point's power times
+the resolution cell, (B_az / v_g)(2 B_r / c) in cycles per metre along the track and in slant range, over the
+windows' mean squares. The factor
 
-    K (R / 800 km)^2 exp(-j arg g) / sqrt|g| / (g_rx L n N_az) sqrt(B_az / v_g  2 B_r / c / (<W_a^2> <W_r^2>))
+    K (R / 800 km)^2 exp(-j arg g) / sqrt(|g| e) / (g_rx L n N_az) sqrt(B_az / v_g  2 B_r / c / (<W_a^2> <W_r^2>))
 
-undoes all of it. K (`sentinel1.BETA_CALIBRATION`) is one number per mission, found on development bursts against
-ESA's SLCs and their betaNought (it carries what ESA's processor takes from the internal calibration's power-gain
-product and from the absolute level of the mission's AUX_CAL patterns; it does not follow the instrument's drift).
-Ground images are in beta nought; SLC bursts in ESA's digital numbers, |DN|^2 = beta nought times 237^2 (IW) or
-543^2 (EW). Nothing is fetched; without the files the images keep the pattern and their own gain, and the notes
-say so. `sentinel1.range_gain` remains ESA's correction as ESA defines it (DAD 6.1.2, 9.5, 9.6).
+undoes all of it. Ground images are in beta nought; SLC bursts in ESA's digital numbers, |DN|^2 = beta nought times
+237^2 (IW) or 543^2 (EW). Nothing is fetched; without the files the images keep the pattern and their own gain, and
+the notes say so. `sentinel1.range_gain` remains ESA's correction as ESA defines it (DAD 6.1.2, 9.5, 9.6).
 
-Three things set how well subswaths meet at a seam, where the pattern is steep. The angle into the pattern must
-be the surface's: a ground plane leaves the ellipsoid by a kilometre 110 km from where it touches, so for a ground
-image the look angle is that of the surface at the product's height at each pixel's range, not of the plane's
-point (100 m of height are 0.011 degrees and 0.1 dB at a seam; relief against one height remains, and a DEM in the
-angle is the next step). The roll is AUX_INS's steering law plus `sentinel1.ROLL_OFFSET` per mission: ESA's angles
-come from the measured attitude, which on Sentinel-1A sits 0.027 degrees from the law. And an unweighted azimuth
-band divided by the antenna pattern carries more noise at its edges, unevenly between subswaths (the pattern is 11
-dB down, two way, at the edge of IW1's band and 5 dB at IW2's), which shows as a few tenths of a dB at seams over
-dark scenes; ESA's Hamming window (`window=('hamming', 0.75)`) evens it.
+Four instrument terms come from ESA's auxiliary files. Each showed first as a residual against ESA's SLCs (ESA's
+power over ours along range and along azimuth, one burst per subswath) before its source was found:
+
+- *The receiver's gain over the sampling window.* AUX_INS holds ESA's model of it per swath and receive
+  polarisation: a gain trend against the time since the end of the transmitted pulse and an overshoot against the
+  time since the window opens (DAD 9.2.3). `read_sentinel1(aux_ins=)` divides it out of the raw samples
+  (`sentinel1.receiver_gain`). On Sentinel-1A the gain rises 0.4 dB across an IW window, which left in tilted
+  every subswath against ESA's by that much; on Sentinel-1C and 1D it stays within 0.05 dB.
+- *The elements.* A steered beam keeps the pattern of the antenna's tiles, so a burst fades toward its ends: 0.5
+  dB in IW and 0.9 dB in EW1 from the middle of a burst to where the next takes over. The factor divides by
+  AUX_CAL's azimuthAntennaElementPattern at the steering angle of the crossing (`sentinel1.element_gain`). Without
+  AUX_CAL a uniform element of 0.85 m stands in, which fits the files' patterns of three missions to 0.06 dB, so
+  an uncalibrated mosaic is descalloped too.
+- *The elevation angle.* The pattern is read at the look angle from nadir in the zero-Doppler plane, less the
+  antenna's roll. The roll comes from the attitude quaternions of the packets (sub-commutated words 23 to 42: the
+  body's axes in the inertial frame of J2000, taken to the Earth-fixed frame with precession, nutation and
+  sidereal time; `sentinel1.measured_roll`). It agrees with ESA's annotated roll to 0.002 degrees on five datatakes
+  of three missions, where the steering law of AUX_INS is 0.01 degrees off on Sentinel-1A. Which nadir the angle
+  is counted from is the processor's choice, and AUX_PP1 records it (geodeticElevationAnglesFlag): the ellipsoid's
+  normal on Sentinel-1D and on Sentinel-1C since 2025, the Earth's center on Sentinel-1A, 0.036 degrees less at 34
+  degrees of latitude. A mission's calibration was made with its convention (on the Sentinel-1A development
+  mosaic the geodetic angle leaves subswath gain steps of -0.15 and -0.37 dB where ESA's convention leaves +0.07
+  and -0.03), so FastSAR follows the flag; `nadir=` overrides it. For a ground image the angle is the surface's,
+  not the plane point's: a plane leaves the ellipsoid by a kilometre 110 km from where it touches, and relief does
+  the rest (100 m of height are 0.011 degrees, 0.08 dB at a subswath's edge). `form_sentinel1(dem=)` takes a DEM
+  function, and each node of the radiometric map finds the height of the surface at its range and place along the
+  track; without a DEM the surface is at the product's height. ESA reads its pattern at one terrain height per
+  antenna-pattern record, so a comparison with an ESA burst uses that height.
+- *The beams' calibration.* ESA's processor multiplies each swath and polarisation by a gain from AUX_PP1 (an SLC
+  annotation's processorScalingFactor is its square times the processed range band over the raw sampling rate).
+  The gain's square holds the swath's PRF, because ESA's azimuth compression is normalized per pulse and ours per
+  target, a level of the mode (EW's gains sit 2 to 3 dB above IW's after the PRF on every mission, which our
+  normalization does not need), and a calibration of the beam that no pattern carries: against IW2, -0.35 and
+  -0.54 dB for Sentinel-1A's IW1 and IW3, -0.19 and +0.04 dB for Sentinel-1D's, 0 to -0.24 dB for Sentinel-1C's EW
+  beams. With `aux_pp1=` the factor takes the last of these, the gain over the square root of the PRF relative to
+  its mean over the mode's swaths and the two like polarisations (`sentinel1.beam_gain`); without it the beams
+  keep those differences.
+
+With all four, FastSAR's bursts on ESA's grid have ESA's level along range and along azimuth to 0.1 dB (ESA's power
+over ours in 16 parts each way, less the burst's median; before: the largest of the terms above), and the
+subswaths of a datatake agree with ESA's to the spread in the last column:
+
+| development datatake | along range | along azimuth | ESA / ours across the subswaths |
+|---|---|---|---|
+| S1A IW1 to IW3 VV | -0.07 to +0.06 dB | -0.05 to +0.03 dB | spread 0.09 dB (0.51 dB without AUX_PP1) |
+| S1D IW1 to IW3 VV, two datatakes | -0.08 to +0.05 dB | -0.10 to +0.03 dB | 0.13 and 0.04 dB (0.14, 0.08 dB) |
+| S1C IW1 to IW3 VV | -0.03 to +0.03 dB | -0.02 to +0.03 dB | 0.07 dB (0.16 dB) |
+| S1C EW1 to EW5 HH | -0.11 to +0.09 dB | -0.06 to +0.03 dB | 0.16 dB (0.39 dB) |
+| S1D EW1 to EW5 HH | -0.02 to +0.02 dB | -0.03 to +0.03 dB | 0.14 dB |
+
+The constant K is one number per mission and mode (`sentinel1.BETA_CALIBRATION`, `beta_constant`), found on these
+bursts: 185.25 dB for Sentinel-1A in IW, 203.64 and 202.55 dB for Sentinel-1C in IW and EW, 203.72 and 202.63 dB
+for Sentinel-1D. It carries the absolute level of the mission's AUX_CAL patterns and what ESA's processor takes
+from the internal calibration's power-gain product, and it does not follow the instrument's drift. EW is 1.09 dB
+below IW on both missions that have both: Sentinel-1D's EW constant was predicted from its IW one and
+Sentinel-1C's difference before its EW datatake was formed, and the five EW bursts came out at +0.08 to -0.06 dB
+of ESA's. A mode with no datatake of its own (Sentinel-1A's EW) takes the other mode's constant with that
+difference, and the notes say so.
+
+**Seams.** Median step of the intensity across each subswath seam of the development mosaics (10 m by 4 m in IW,
+20 m by 10 m in EW; a DEM in the pattern's angle, AUX_PP1's gains; six looks of 100 m by 100 m either side of the
+seam in IW, 200 m by 250 m in EW), and the median of the absolute steps across burst seams with the worst one:
+
+| datatake | unweighted (default) | ESA's window (`window='esa'`) | burst seams, unweighted |
+|---|---|---|---|
+| S1A IW, Mojave: IW1-IW2 / IW2-IW3 | -0.35 / +0.17 dB | +0.02 / +0.09 dB | 0.07 (0.44) dB |
+| S1D IW, Mojave | -0.17 / +0.02 dB | +0.18 / -0.07 dB | 0.13 (0.40) dB |
+| S1D IW, Oklahoma | -0.28 / +0.21 dB | -0.04 / +0.14 dB | 0.12 (0.35) dB |
+| S1C EW, Svalbard: EW1-2 / 2-3 / 3-4 / 4-5 | -0.64 / -0.16 / -0.51 / -0.45 dB | -0.29 / -0.13 / -0.49 / -0.36 dB | 0.07 (0.36) dB |
+
+What is left at the seams is mostly the receiver's noise. The first RANK packets of every burst are noise-only
+windows; white noise of their power pushed through the same processing gives the noise-equivalent beta nought of
+the mosaic. Unweighted, the azimuth band is divided by the antenna pattern out to its edge (11 dB down, two way, in
+IW1, 5 dB in IW2, 9 dB in EW1), so the subswaths' noise floors differ at a seam: -18.4 against -20.3 dB at
+Sentinel-1A's IW1-IW2, -19.8 against -27.5 dB at EW1-EW2, under scenes of -9 to -10 dB. With that noise subtracted
+the steps are:
+
+| datatake | unweighted, noise subtracted | ESA's own SLCs in the subswath overlaps | the same, ESA's noise vectors subtracted |
+|---|---|---|---|
+| S1A IW, Mojave | -0.11 / +0.33 dB | +0.08 / +0.33 dB | +0.22 / +0.49 dB |
+| S1D IW, Mojave | +0.13 / +0.19 dB | -0.03 / -0.05 dB | +0.06 / +0.10 dB |
+| S1D IW, Oklahoma | -0.10 / +0.22 dB | | |
+| S1C EW, Svalbard | -0.26 / -0.11 / -0.35 / -0.21 dB | -0.36 / -0.04 / -0.29 / -0.34 dB | -0.22 / +0.02 / -0.14 / -0.18 dB |
+
+The last two columns compare ESA's SLCs of the same datatakes with themselves where two subswaths image the same
+ground: the larger steps that remain (Sentinel-1A's IW2-IW3, the EW seams over sea ice) are in ESA's products too.
+ESA's Hamming window keeps the band's edges down and is one keyword away (`window='esa'`: each subswath's
+coefficient; `range_window='esa'` likewise). For a band or window other than ESA's the factor also takes out what
+the antenna's azimuth pattern (AUX_CAL's, a little wider than the uniform 12.3 m aperture the kernel divides by)
+lets through beyond the pattern the constants were found under: 0.38 dB in an unweighted EW1 band, 0.03 to 0.11 dB
+in IW (`tops._band_gain`).
 
 **Range calibration.** The internal delay estimated from the calibration packets leaves FastSAR's IW images short
 in slant range against surveyed corner reflectors by a constant common to S1A and S1D and to IW1, IW2 and IW3 (so
@@ -235,20 +327,29 @@ former = fastsar.tops.BurstFormer(col, meta, backend='cuda')              # prof
 img = former.plane(origin, nx, ny, spx, spy, e1, e2)                      # any part of a ground plane
 
 out = fastsar.form_sentinel1(safe, orbit=poeorb, grid='ground', spacing=(10, 5), aux_cal=cal, aux_ins=ins,
+                             aux_pp1=pp1, dem=fastsar.products.read_dem(tiles, offset=geoid),
                              image='scene.npy')                           # all complete bursts, in beta nought
+out = fastsar.form_sentinel1(safe, orbit=poeorb, aux_cal=cal, aux_ins=ins, aux_pp1=pp1,
+                             window='esa')                                # ESA's window of each subswath
 fastsar.tops.write_ground(out, 'scene', formats=('sicd', 'geotiff'))
 slcs = fastsar.form_sentinel1(safe, orbit=poeorb, swaths=['IW2'], grid='slc', height=dem)   # or annotation=<ESA file>
 fastsar.tops.write_slc(slcs[0], 'iw2_b0')                                 # SICD (RGZERO) and sidecar
 ```
 
+`aux_cal`, `aux_ins` and `aux_pp1` are ESA's AUX_CAL, AUX_INS and AUX_PP1 products of the mission (the .SAFE
+directory, its zip or the XML file; the ones an SLC of the same date names in its manifest). The first two give beta
+nought; the third adds ESA's calibration of each beam and ESA's choice of nadir. `read_sentinel1(aux_ins=)` alone
+takes the receiver's gain variation out of a burst's samples. The reader keeps the headers and bursts of the last
+file opened (`io.sentinel1_release()` drops them).
+
 `read_sentinel1` refuses an IW or EW file without `burst=` and names `sentinel1_bursts`. `meta['burst']` holds the
 subswath, the steering fit, the residual centroid, the chirp (rate, length, samples), the window, the receiver gain,
 the internal delay, the ascending node time, the relative orbit and ESA's burst ID (`sentinel1.burst_id`, DAD 9.25;
 from the manifest's ascending node). `meta['beam']` holds the beam of each pulse, `meta['receive']` the receiver's
-velocity and reference delay. `form_sentinel1(grid='ground')` returns `form_cphd`'s keys (image, origin, e1, e2,
-spx, spy, meta, band, bandwidth, window) plus timing, regions (each burst's pixel box, pixels and seconds), the
-quicklook and its burst map, and notes. `grid='slc'` returns one dict per burst (image, grid, burst, notes, meta,
-points).
+velocity and reference delay, `meta['attitude']` the packets' attitude records (times and quaternions).
+`form_sentinel1(grid='ground')` returns `form_cphd`'s keys (image, origin, e1, e2, spx, spy, meta, band, bandwidth,
+window) plus timing, regions (each burst's pixel box, pixels and seconds), the quicklook and its burst map, and
+notes. `grid='slc'` returns one dict per burst (image, grid, burst, notes, meta, points).
 
 ## Validation
 
@@ -264,7 +365,13 @@ gating, kept profiles) on CPU and CUDA, the beam's raised-cosine edge against it
 processing gain against a point's raw echo for two chirps and PRFs, ESA's range gain on AUX_CAL and AUX_INS
 look-alikes, SLC points at heights per pixel, the SLC burst's azimuth spectrum where `slc_doppler` puts it and its
 RGZERO SICD projecting pixels back onto the grid's points, and two bursts on one ground plane (the selection, the
-coherent sum over the overlap, beta nought, the memory-mapped image, SICD, GeoTIFF and sidecar read back).
+coherent sum over the overlap, beta nought, the memory-mapped image, SICD, GeoTIFF and sidecar read back; ESA's
+window by name, a DEM of the plane's height, AUX_PP1's gain). For the radiometry: the receiver's gain model against
+its formula and divided out by the reader, the attitude words parsed and the roll of a body built 30.1 degrees from
+the geodetic nadir, the element pattern and the steering angle of the crossing, the pattern's angle on a DEM (one
+height, no data, a ramp along the track), AUX_PP1 look-alikes with and without the nadir's flag, and the two
+nadirs. The packet decoder (`tests/test_sentinel1.py`): random FDBAQ packets of every bit rate code and threshold
+index against one-block packets that list the codes, several packets in one call, and cut streams.
 
 Real data: a development pair of one datatake (Level-0 and ESA's IW SLC, precise orbit) over a reflector array,
 compared pixel by pixel on ESA's grid (coherence, phase difference against a model of misregistration, amplitude
@@ -281,10 +388,12 @@ Taken for milestone 2; each may change.
 
 1. Azimuth window. On ESA's SLC grid, ESA's processing: Hamming 0.75 (0.70 for IW1, 0.50 for EW1) over ESA's bands
    (327, 313, 314 Hz in IW; 233, 159, 156, 154, 159 Hz in EW), the antenna pattern divided out, so products compare
-   and interoperate. The ground image follows FastSAR's product defaults: unweighted over ESA's band, a window as an
-   option (`window=('hamming', 0.75)`).
-2. Radiometry: beta nought when AUX_CAL and AUX_INS are given (elevation pattern, range, processing and receiver
-   gains; one constant per mission); nothing fetched; uncalibrated otherwise, stated in the notes.
+   and interoperate. The ground image follows FastSAR's product defaults: unweighted over ESA's band; ESA's window of
+   each subswath is `window='esa'`, one coefficient for all `window=('hamming', 0.75)`. Both seam tables are above.
+2. Radiometry: beta nought when AUX_CAL and AUX_INS are given (elevation and element patterns, range, processing
+   and receiver gains, the receiver's gain variation; one constant per mission and mode), with ESA's gain of each
+   beam and ESA's nadir when AUX_PP1 is given too, and the pattern read at a DEM's surface when one is given;
+   nothing fetched; without the files uncalibrated but descalloped, stated in the notes.
 3. Corrections: receiver per pixel on; the chirp's Doppler range shift on; the troposphere model on for the ground
    image and off on ESA's SLC grid (as ESA's SLCs keep it); tides and ionosphere left to the user.
 4. Internal delay: our estimator, plus `sentinel1.RANGE_CALIBRATION` (one value for all missions, from the reflector
