@@ -654,6 +654,43 @@ def test_band_gain(tops, tmp_path):
     assert r(None, c) / r(None, plain) == pytest.approx(np.sqrt(g(ae) / g(1.0)), rel=1e-5)
 
 
+def test_noise_floor(tops, monkeypatch):
+    """The receiver's noise in a burst's image: a burst whose samples are white noise of known power, formed
+    unweighted and with windows, has the mean power noise_floor gives from that power, the range compression's
+    spectrum and the kernel's weights; the reader takes the power from the burst's first RANK packets; and
+    form_sentinel1(noise=True) puts it on the quicklook's looks."""
+    col, meta = io.read_sentinel1(tops['path'], swath='IW2', burst=0, meta=True, height=h0)
+    assert meta['burst']['noise_power'] == 0.0 and meta['burst']['noise_spectrum'].shape == (col['S'].shape[1],)   # empty windows
+    rng = np.random.default_rng(11)
+    sig2 = 3.0
+    real = s1.decode_user_data
+
+    def noise(data, hdr, sel):
+        z, bad = real(data, hdr, sel)
+        return ((rng.standard_normal(z.shape) + 1j * rng.standard_normal(z.shape)) * np.sqrt(sig2 / 2)).astype(np.complex64), bad
+    monkeypatch.setattr(s1, 'decode_user_data', noise)
+    coln, metan = io.read_sentinel1(tops['path'], swath='IW2', burst=0, meta=True, height=h0)
+    monkeypatch.undo()
+    assert metan['burst']['noise_power'] == pytest.approx(sig2, rel=0.03)
+    m2 = dict(meta, burst=dict(meta['burst'], noise_power=sig2))
+    origin, nx, ny, spx, spy, e1, e2 = _ground_grid(meta, 48, 256, 30.0, 4.0)
+    pts = (origin + (np.arange(nx)[:, None, None] * spx) * e1 + (np.arange(ny)[None, :, None] * spy) * e2).reshape(-1, 3)
+    mp = ftops._maps(meta, pts, BAND)
+    ok = (mp['az'] < 0.9) & (mp['rg'] < 0.9)
+    assert ok.sum() > 3000
+    for window, rw in ((None, None), (('hamming', 0.75), 0.75)):
+        f = ftops.BurstFormer(coln, meta, backend='cpu', bandwidth=BAND, window=window, range_window=rw)
+        got = np.abs(f.plane(origin, nx, ny, spx, spy, e1, e2).ravel()[ok]) ** 2
+        want = ftops.noise_floor(m2, mp, np.ones(len(pts)), bandwidth=BAND, window=window, range_window=rw)[ok]
+        assert got.mean() == pytest.approx(want.mean(), rel=0.06), window
+    assert ftops.noise_floor(dict(meta, burst=dict(meta['burst'], noise_power=None)), mp, np.ones(len(pts)), bandwidth=BAND) is None
+    with pytest.raises(ValueError, match='quicklook'):
+        ftops.form_sentinel1(tops['path'], bursts=[('IW2', 0)], grid='ground', spacing=(30.0, 8.0), height=h0, backend='cpu', noise=True)
+    out = ftops.form_sentinel1(tops['path'], bursts=[('IW2', 0)], grid='ground', spacing=(30.0, 8.0), height=h0, backend='cpu',
+                               noise=True, quicklook=(4, 4))
+    assert out['noise_quicklook'].shape == out['quicklook'].shape and not out['noise_quicklook'].any()      # the look-alike's windows are empty
+
+
 def test_range_gain_dem(tops, tmp_path):
     """The elevation pattern's angle for points off the surface: a DEM of one height is that height, a DEM without
     data is height 0, and a higher surface at the same range is seen farther from nadir."""

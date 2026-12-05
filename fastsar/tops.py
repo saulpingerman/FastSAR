@@ -620,6 +620,34 @@ def radiometry(meta, pts, aux_cal=None, aux_ins=None, *, bandwidth=None, window=
     return np.where(np.isfinite(f), f, 0).astype(np.complex64)
 
 
+def noise_floor(meta, maps, factor, *, bandwidth=None, window=None, range_window=None, antenna_length=12.3):
+    """The receiver's noise in a burst's image, as mean power per pixel after `factor` (radiometry's, at the points
+    of `maps`; in beta nought with the AUX files: the noise-equivalent beta nought), [M] float32. The burst's own
+    noise-only windows give the power of a raw sample (meta['burst']['noise_power'], the first RANK packets); a
+    sample of a range profile carries n times the sum of the range compression's power spectrum over the band
+    (noise_spectrum, with the range window's squares) of it; a pixel sums N_az pulses with the squares of the
+    kernel's weights, the window over the antenna pattern, whose mean over the band grows with the band's width
+    (11 dB of pattern at the edge of an unweighted IW1 band). None where the reader found no noise packets."""
+    b = meta['burst']
+    if b.get('noise_power') is None or b.get('noise_spectrum') is None:
+        return None
+    B = float(s1.AZIMUTH_BANDWIDTH[b['name']] if bandwidth is None else bandwidth)
+    spec = np.asarray(b['noise_spectrum'], np.float64)
+    K = len(spec)
+    wr = np.ones(K) if range_window is None else float(range_window) - (1 - float(range_window)) * np.cos(2 * np.pi * np.arange(K) / (K - 1))
+    profile = float(b['noise_power']) * float(b['samples']) * float(np.sum(spec * wr ** 2))
+    a = _hamming(window)
+    c0, c1 = meta['beam']['band']
+    u = np.linspace(-0.5, 0.5, 1001)
+    W = a + (1.0 - a) * np.cos(2.0 * np.pi * u)
+    R = np.asarray(maps['R'], np.float64)
+    rr = np.linspace(float(np.nanmin(R)), float(np.nanmax(R)), 5) if np.ptp(R) > 0 else np.array([float(R.flat[0])] * 2)
+    ant = (antenna_length or 0.0) * s1.F_CARRIER / C
+    mean_w2 = np.array([np.mean((W / np.sinc(ant * u * B * (c0 + c1 * r)) ** 2) ** 2) for r in rr])
+    nz = profile * 2.0 * np.asarray(maps['hw'], np.float64) * np.interp(R, rr, mean_w2) * np.abs(np.asarray(factor)) ** 2
+    return np.where(np.isfinite(nz), nz, 0).astype(np.float32)
+
+
 def _fine(xp, coarse, g0, h0, step, r0, r1, c0, c1):
     """coarse [a, b] at the nodes g0 + step i, h0 + step j (pixels), bilinear at the pixels [r0, r1) x [c0, c1)
     inside them -> [r1 - r0, c1 - c0] on xp (NumPy or CuPy)."""
@@ -682,7 +710,7 @@ def _reframe(col, meta, frame):
 def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=None, grid='ground', spacing=(10.0, 5.0),
                    height=None, backend='auto', window=None, range_window=None, troposphere=None, annotation=None, quicklook=None,
                    keep_image=True, image=None, progress=None, aux_cal=None, aux_ins=None, overlap='select', strip=1024,
-                   dem=None, aux_pp1=None, nadir=None):
+                   dem=None, aux_pp1=None, nadir=None, noise=False):
     """Sentinel-1 IW or EW bursts from a Level-0 product (path as io.read_sentinel1) formed by exact backprojection
     (BurstFormer; 'cpu' or 'cuda').
 
@@ -711,7 +739,10 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
     ellipsoid (products.read_dem's) for the surface under each pixel, at which the elevation pattern is read
     (default the plane's height everywhere: 0.08 dB at a subswath's edge per 100 m of relief). Without the AUX
     products the image keeps each subswath's elevation pattern and gain, and the notes say so; the scalloping along
-    the track is taken out either way.
+    the track is taken out either way. noise=True (with quicklook=): also the receiver's noise in the image on the
+    quicklook's looks, `noise_quicklook` (noise_floor: from each burst's own noise-only packets and the gains of
+    its processing; in beta nought the noise-equivalent beta nought), so that quicklook - noise_quicklook is the
+    scene's; unweighted, the noise differs across a subswath seam by 2 dB in IW and up to 8 dB in EW.
     -> dict(image [nx, ny] complex64 (None with keep_image=False; with image=<path> a memory map of that .npy file,
     Fortran order, so a datatake's image never has to fit in memory), quicklook (power in quicklook = (la, lr)
     looks, if asked (with overlap='sum' and no image kept, the sum of the bursts' looks); quicklook_burst the burst,
@@ -749,6 +780,8 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
         nadir = 'geodetic' if aux_pp1['geodetic'].get(listing[0]['name'][:2], True) else 'geocentric' 
     timing = dict(read=0.0, grid=0.0, maps=0.0, formation=0.0, select=0.0, profiles=0.0, kernel=0.0, gain=0.0, assemble=0.0)
     notes = []
+    if noise and (grid != 'ground' or not quicklook):
+        raise ValueError("noise=True gives the noise on the quicklook's looks of the ground image: pass quicklook=(la, lr)")
     if grid == 'slc':
         results = []
         for b in listing:
@@ -836,11 +869,19 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
         gain = radiometry(m, pts, aux_cal, aux_ins, bandwidth=band, window=win(m['burst']['name']),
                           range_window=rwin(m['burst']['name']), maps=mp, aux_pp1=aux_pp1, nadir=nadir,
                           height=height if dem is None else dem).reshape(len(gi), len(gj))
-        return dict(i0=i0, i1=i1, j0=j0, j1=j1, gi=int(gi[0]), gj=int(gj[0]), score=sc, gain=gain)
+        nz = None
+        if noise:
+            nz = noise_floor(m, mp, gain.ravel(), bandwidth=band, window=win(m['burst']['name']),
+                             range_window=rwin(m['burst']['name']))
+            nz = None if nz is None else nz.reshape(len(gi), len(gj))
+        return dict(i0=i0, i1=i1, j0=j0, j1=j1, gi=int(gi[0]), gj=int(gj[0]), score=sc, gain=gain, noise=nz)
     with ThreadPoolExecutor(host_threads) as pool:        # the bursts' maps side by side on the host, then to the device
         cm = list(pool.map(coarse, zip(metas, boxes)))
     for c in cm:
         c['score'], c['gain'] = xp.asarray(c['score']), xp.asarray(c['gain'])
+        c['noise'] = None if c['noise'] is None else xp.asarray(c['noise'])
+    if noise and any(c['noise'] is None for c in cm):
+        raise ValueError('noise=True: a burst has no noise-only packets (its first RANK packets) to take the noise from')
     timing['maps'] += time.perf_counter() - t0
     if image is not None:
         image = np.lib.format.open_memmap(str(image), mode='w+', dtype=np.complex64, shape=(nx, ny), fortran_order=True)
@@ -848,6 +889,7 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
         image = np.zeros((nx, ny), np.complex64)
     la, lr = quicklook if quicklook else (0, 0)
     ql = np.zeros((-(-nx // la), -(-ny // lr)), np.float64) if quicklook else None
+    qn = np.zeros(ql.shape, np.float64) if noise else None
     qk = np.full(ql.shape, -1, np.int16) if quicklook else None
     regions = []
     for k in np.argsort([m['burst']['t_mid'] for m in metas]):
@@ -908,11 +950,18 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
                 def looks(a, b):                             # pieces that end on look rows: no look is shared
                     s_, l0, l1 = _looks(np, img[a:b].real ** 2 + img[a:b].imag ** 2, r0 + a, c0, la, lr)
                     ql[l0:l0 + s_.shape[0], l1:l1 + s_.shape[1]] += s_
+                    if qn is not None:
+                        nz_ = np.where(mask[a:b], _fine(np, c['noise'], c['gi'], c['gj'], step, r0 + a, r0 + b, c0, c1), 0)
+                        s_, l0, l1 = _looks(np, nz_, r0 + a, c0, la, lr)
+                        qn[l0:l0 + s_.shape[0], l1:l1 + s_.shape[1]] += s_
                 _on_threads(looks, r1 - r0, piece, align=la, offset=r0)
             if ql is not None:
                 if xp is not np:
                     a, l0, l1 = _looks(xp, img.real ** 2 + img.imag ** 2, r0, c0, la, lr)
                     ql[l0:l0 + a.shape[0], l1:l1 + a.shape[1]] += a
+                    if qn is not None:
+                        nz_ = xp.where(mask, _fine(xp, c['noise'], c['gi'], c['gj'], step, r0, r1, c0, c1), 0)
+                        qn[l0:l0 + a.shape[0], l1:l1 + a.shape[1]] += _looks(xp, nz_, r0, c0, la, lr)[0]
                 else:
                     l0, l1 = r0 // la, c0 // lr
                     a = ql[l0:(r1 - 1) // la + 1, l1:(c1 - 1) // lr + 1]
@@ -955,6 +1004,7 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
                 ql[l0:l0 + a.shape[0], l1:l1 + a.shape[1]] += a
         cnt = np.outer(np.bincount(np.arange(nx) // la), np.bincount(np.arange(ny) // lr))
         ql = (ql / cnt).astype(np.float32)
+        qn = None if qn is None else (qn / cnt).astype(np.float32)
     bw = _ground_bandwidth(metas, origin + (nx / 2.0) * spx * e1 + (ny / 2.0) * spy * e2, e1, e2, height)
     order = np.argsort(np.concatenate([m['tx_time'] for m in metas]))
     meta = dict(frame)
@@ -978,7 +1028,8 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
         window = ('hamming', float(np.median([a for _, a in used])))
     if isinstance(image, np.memmap):
         image.flush()
-    return dict(image=image, quicklook=ql, quicklook_burst=qk, origin=origin, e1=e1, e2=e2, spx=spx, spy=spy, meta=meta, band=band,
+    return dict(image=image, quicklook=ql, quicklook_burst=qk, noise_quicklook=qn, origin=origin, e1=e1, e2=e2, spx=spx, spy=spy,
+                meta=meta, band=band,
                 bandwidth=bw, window=(window, None), mode='TOPS', timing=timing, regions=regions,
                 bursts=[(b['name'], b['index']) for b in listing], burst_ids=[m['burst'].get('burst_id') for m in metas],
                 notes=notes, overlap=overlap, troposphere=tropo, radiometry='beta0' if aux_cal is not None else None)

@@ -1565,6 +1565,24 @@ def read_sentinel1(path, polarization=None, meta=False, height=None, band_margin
             S[p0:p1] = blk
     if bad:
         notes.append(f'{bad} packets whose user data ended before their last code (samples partial)')
+    noise_power = noise_spectrum = None
+    if binfo is not None:
+        # the receiver's noise: the burst's first RANK packets are windows that close before its first echo returns
+        # (ESA takes its noise vectors from them); their mean power after the same gain correction, and the power
+        # spectrum the range compression gives a sample of white noise (one impulse through it)
+        lead = np.asarray(binfo['packets'][:int(binfo['rank'])])
+        lead = lead[(hdr['error_flag'][lead] == 0) & (hdr['quads'][lead] > 0) & (hdr['swst'][lead] == swst[0])] if len(lead) else lead
+        if len(lead):
+            zn, _ = s1.decode_user_data(data, hdr, lead)
+            zn = zn[:, :n]
+            if rxg is not None:
+                zn = zn * rxg[float(swst[0])][None, :zn.shape[1]]
+            noise_power = float(np.mean(np.abs(zn[:, 64:-64]) ** 2))
+            imp = np.zeros((1, n), np.complex64)
+            imp[0, n - 1] = 1.0                 # at the window's last sample its whole response lies inside the window
+            Si, _, _ = raw.fx_history(raw.range_compress(imp, chirp, workers=1), fs, s1.F_CARRIER, tau0[:1], tau_ref[:1], bw,
+                                      band_margin, workers=1)
+            noise_spectrum = (np.abs(Si[0]) ** 2).astype(np.float32)
     near_far = [raw.zero_doppler_points(tx_pos[[0, -1]], tx_vel[[0, -1]], r, 'right', height=height) for r in (r0[[0, -1]], r0[[0, -1]] + n_far * dr)]
     corners = np.stack([near_far[0][0], near_far[1][0], near_far[1][1], near_far[0][1]])
     beam = None
@@ -1591,6 +1609,7 @@ def read_sentinel1(path, polarization=None, meta=False, height=None, band_margin
                              burst_id=(s1.burst_id(t_mid, man['anx'], man['relative_orbit'], mode)
                                        if man['anx'] is not None and man['relative_orbit'] is not None and mode in s1.BURST_CYCLE else None),
                              steering=binfo['steering'], prf=1.0 / binfo['pri'], rank=binfo['rank'],
+                             noise_power=noise_power, noise_spectrum=noise_spectrum,
                              residual_doppler=beam.pop('residual_doppler'), coherence=beam.pop('coherence'))
     out = _assemble(S, tx_pos, rcv_pos, srp, fmin, df, notes, None, meta, info)
     if meta:
