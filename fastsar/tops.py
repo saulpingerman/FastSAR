@@ -22,6 +22,24 @@ from . import sentinel1 as s1
 C = 299792458.0
 
 
+def _on_threads(fn, n, chunk, align=1, offset=0):
+    """fn(a, b) for the rows [0, n) in pieces of about `chunk` rows on the threads the process may use (NumPy's
+    loops release the interpreter), the pieces' edges at rows r with (offset + r) a multiple of `align`."""
+    from concurrent.futures import ThreadPoolExecutor
+    from .exact import _threads
+    chunk = max(int(align), int(chunk) // int(align) * int(align))
+    first = (-offset) % align
+    edges = sorted({0, n} | set(range(first, n, chunk)))
+    pieces = [(edges[i], edges[i + 1]) for i in range(len(edges) - 1)]
+    nt = min(_threads(), len(pieces))
+    if nt <= 1:
+        for a, b in pieces:
+            fn(a, b)
+        return
+    with ThreadPoolExecutor(nt) as pool:
+        list(pool.map(lambda ab: fn(*ab), pieces))
+
+
 def _range_window(S, coefficient):
     """S [P, K] weighted by a generalized Hamming window over the band (coefficient a; None: unweighted)."""
     if coefficient is None:
@@ -130,7 +148,8 @@ class BurstFormer:
             m[:n0, :n1] = xp.asarray(mask)
             sel = xp.nonzero(m.reshape(nb0, a, nb1, b).any(axis=(1, 3)).ravel())[0]
             sel = sel.get() if xp is not np else sel
-        full = xp.zeros((nb0 * nb1, 256), np.complex64)
+        cpu32 = self.backend == 'cpu' and self.precision != 'float64'
+        full = None if cpu32 else xp.zeros((nb0 * nb1, 256), np.complex64)
         if self.backend == 'cpu' and len(sel):
             # along the track within a column of blocks: neighbours along the track read the same samples of the same
             # pulses' profiles (a megabyte a block), which then stay in the cache from one block to the next; across
@@ -154,7 +173,29 @@ class BurstFormer:
             if xp is not np:
                 xp.cuda.Device().synchronize()            # the kernel's time, for seconds
             self.seconds['kernel'] += time.perf_counter() - t0
-            full[sel] = res
+            if not cpu32:
+                full[sel] = res
+        if cpu32:
+            # the kernel's blocks (real and imaginary parts, in the order formed) into the image, a few rows of
+            # blocks at a time on threads
+            img = np.empty((nb0 * a, nb1 * b), np.complex64)
+            if len(sel):
+                ore, oim = res
+                order = np.argsort(sel, kind='stable')
+                rows = sel[order] // nb1
+            else:
+                order = rows = np.zeros(0, np.int64)
+
+            def put(i0, i1):
+                ks = order[np.searchsorted(rows, i0):np.searchsorted(rows, i1)]
+                tmp = np.zeros((i1 - i0, nb1, a, b), np.complex64)
+                if len(ks):
+                    br, bc = sel[ks] // nb1 - i0, sel[ks] % nb1
+                    tmp.real[br, bc] = ore[ks].reshape(-1, a, b)
+                    tmp.imag[br, bc] = oim[ks].reshape(-1, a, b)
+                img[i0 * a:i1 * a] = tmp.transpose(0, 2, 1, 3).reshape((i1 - i0) * a, nb1 * b)
+            _on_threads(put, nb0, max(1, 32 // a))
+            return img[:n0, :n1]
         return full.reshape(nb0, nb1, a, b).transpose(0, 2, 1, 3).reshape(nb0 * a, nb1 * b)[:n0, :n1]
 
     def _cuda(self, cen, pat, blo, bhi, chunks):
@@ -200,9 +241,7 @@ class BurstFormer:
             L.bp_blocks_beam_f32(rc, n, self.nfft, tx, ptr(rcv), ref, cen, d, 1, nb, self.inv_dr, self.kcyc, dv, sb, b['w0'],
                                  b['w1'], b['a'], b['antenna'], ptr(rv), ptr(rd), ptr(rs), b['edge'], blo.ctypes.data,
                                  bhi.ctypes.data, c * self.CHUNK, ore, oim)
-        out = np.empty((nb, 256), np.complex64)
-        out.real, out.imag = ore.reshape(nb, 256), oim.reshape(nb, 256)
-        return out
+        return ore.reshape(nb, 256), oim.reshape(nb, 256)
 
 
 def ground_burst(col, meta, origin, nx, ny, spx, spy, e1, e2, *, backend='auto', window=None, range_window=None,
@@ -503,6 +542,25 @@ def _ground_speed(meta, height=0.0):
     return float(np.linalg.norm(p[1] - p[0]))
 
 
+def _band_gain(meta, pattern, bandwidth, a, R, antenna_length=12.3):
+    """The power clutter takes through an azimuth band of `bandwidth` Hz weighted by a + (1 - a) cos(2 pi u) when
+    the antenna's two-way pattern is `pattern` (AUX_CAL's azimuthAntennaPattern: angles deg, power dB) and the
+    kernel divides by that of a uniform aperture: mean((W rho)^2) / mean(W^2), rho the true amplitude pattern over
+    the model's, at the ranges R [M] (the band's width in angle grows a little with range)."""
+    c0, c1 = meta['beam']['band']
+    ang, db = pattern
+    u = np.linspace(-0.5, 0.5, 1001)
+    W = a + (1.0 - a) * np.cos(2.0 * np.pi * u)
+    R = np.asarray(R, np.float64)
+    rr = np.linspace(float(np.nanmin(R)), float(np.nanmax(R)), 5) if np.ptp(R) > 0 else np.array([float(R.flat[0])])
+    out = []
+    for r in rr:
+        ds = u * float(bandwidth) * (c0 + c1 * r)
+        rho = 10.0 ** ((np.interp(np.degrees(np.arcsin(ds)), ang, db) - np.max(db)) / 20.0) / np.sinc(antenna_length * s1.F_CARRIER / C * ds) ** 2
+        out.append(np.mean((W * rho) ** 2) / np.mean(W ** 2))
+    return np.interp(R, rr, out) if len(rr) > 1 else np.full(R.shape, out[0])
+
+
 def radiometry(meta, pts, aux_cal=None, aux_ins=None, *, bandwidth=None, window=None, range_window=None, maps=None, height=None,
                aux_pp1=None, nadir=None):
     """The factor [M] (complex64) that takes a burst's backprojected image (BurstFormer, slc_burst with the same
@@ -522,6 +580,9 @@ def radiometry(meta, pts, aux_cal=None, aux_ins=None, *, bandwidth=None, window=
     SLCs), or with aux_pp1 (ESA's AUX_PP1, a path or sentinel1.read_aux_pp1's dict) sentinel1.BETA_GAIN of the mission
     times the processor's gain of the swath and polarisation over the square root of the PRF: ESA's calibration of
     each beam, without which the subswaths of a mission sit up to 0.5 dB apart. nadir: sentinel1.range_gain's.
+    The constants were found under ESA's band and window of each subswath; for another band or window the factor
+    also takes out what the antenna's azimuth pattern (AUX_CAL's) lets through beyond the uniform aperture's that
+    the kernel divides by (_band_gain: 0.3 dB for an unweighted EW1 band, 0.1 dB in IW).
     height: the surface's height for the elevation pattern's angle where the points are not on the surface
     (a ground plane's): a number or a function dem(lat, lon) (sentinel1.range_gain). Zero where the burst's pulses
     never hold the point.
@@ -543,6 +604,11 @@ def radiometry(meta, pts, aux_cal=None, aux_ins=None, *, bandwidth=None, window=
     el = s1.range_gain(meta, pts, aux_cal, aux_ins, pol, spreading=False, height=height, nadir=nadir)
     el = el / np.sqrt(s1.element_gain(m['psi'], None if az is None else az.get('element')))
     aw, rw = _hamming(window), 1.0 if range_window is None else float(range_window)
+    if az is not None and az.get('array') is not None and b['name'] in s1.ESA_PROCESSING:
+        # the kernel divides the band by a uniform aperture's pattern, and the antenna's is a little wider: the
+        # constants were found under ESA's band and window, so a different band or window takes the difference
+        be, ae, _ = s1.ESA_PROCESSING[b['name']]
+        el = el / np.sqrt(_band_gain(meta, az['array'], B, aw, m['R']) / _band_gain(meta, az['array'], be, ae, m['R']))
     w2 = (aw ** 2 + (1 - aw) ** 2 / 2) * (rw ** 2 + (1 - rw) ** 2 / 2)
     Br = abs(float(b['chirp_rate'])) * float(b['chirp_length'])
     mission = str(meta.get('collector', '')).upper()
@@ -718,6 +784,8 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
     if backend == 'cuda':
         import cupy as xp
     sync = (lambda: xp.cuda.Device().synchronize()) if xp is not np else (lambda: None)       # for the stage times
+    from .exact import _threads
+    host_threads = max(1, _threads())
     if isinstance(orbit, (str, bytes)) or hasattr(orbit, '__fspath__'):
         orbit = s1.orbit_from_file(orbit)                 # parsed once for all the bursts
     # ground: every burst read once, in the first burst's frame
@@ -791,17 +859,29 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
         for r0 in range(c['i0'], c['i1'], int(strip)):
             r1, c0, c1 = min(c['i1'], r0 + int(strip)), c['j0'], c['j1']
             t0 = time.perf_counter()
-            v = _fine(xp, c['score'], c['gi'], c['gj'], step, r0, r1, c0, c1)
-            mask = v <= 1.0
-            if overlap == 'select':
-                for j in nbrs:
-                    o = cm[j]
-                    q0, q1, s0_, s1_ = max(r0, o['i0']), min(r1, o['i1']), max(c0, o['j0']), min(c1, o['j1'])
-                    if q0 >= q1 or s0_ >= s1_:
-                        continue
-                    vj = _fine(xp, o['score'], o['gi'], o['gj'], step, q0, q1, s0_, s1_)
-                    sub = (slice(q0 - r0, q1 - r0), slice(s0_ - c0, s1_ - c0))
-                    mask[sub] &= (v[sub] < vj) | ((v[sub] == vj) & (k < j))
+
+            def select(ra, rb):                              # the pixels of rows [ra, rb) this burst supplies
+                v = _fine(xp, c['score'], c['gi'], c['gj'], step, ra, rb, c0, c1)
+                m = v <= 1.0
+                if overlap == 'select':
+                    for j in nbrs:
+                        o = cm[j]
+                        q0, q1, s0_, s1_ = max(ra, o['i0']), min(rb, o['i1']), max(c0, o['j0']), min(c1, o['j1'])
+                        if q0 >= q1 or s0_ >= s1_:
+                            continue
+                        vj = _fine(xp, o['score'], o['gi'], o['gj'], step, q0, q1, s0_, s1_)
+                        sub = (slice(q0 - ra, q1 - ra), slice(s0_ - c0, s1_ - c0))
+                        m[sub] &= (v[sub] < vj) | ((v[sub] == vj) & (k < j))
+                return m
+            if xp is np:                                     # on the host the passes over a strip run on threads
+                mask = np.empty((r1 - r0, c1 - c0), bool)
+                piece = max(8, (r1 - r0) // (2 * host_threads))
+
+                def fill(a, b):
+                    mask[a:b] = select(r0 + a, r0 + b)
+                _on_threads(fill, r1 - r0, piece)
+            else:
+                mask = select(r0, r1)
             n_k = int(mask.sum())
             timing['select'] += time.perf_counter() - t0
             if not n_k:
@@ -809,14 +889,29 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
             npix += n_k
             img = former.plane(origin + r0 * spx * e1 + c0 * spy * e2, r1 - r0, c1 - c0, spx, spy, e1, e2, mask=mask)
             t0 = time.perf_counter()
-            img = img * _fine(xp, c['gain'], c['gi'], c['gj'], step, r0, r1, c0, c1)
-            img = xp.where(mask, img, 0).astype(xp.complex64)
+            if xp is np:
+                def gain(a, b):
+                    g = _fine(np, c['gain'], c['gi'], c['gj'], step, r0 + a, r0 + b, c0, c1)
+                    img[a:b] = np.where(mask[a:b], img[a:b] * g, 0)
+                _on_threads(gain, r1 - r0, piece)
+            else:
+                img = img * _fine(xp, c['gain'], c['gi'], c['gj'], step, r0, r1, c0, c1)
+                img = xp.where(mask, img, 0).astype(xp.complex64)
             sync()
             timing['gain'] += time.perf_counter() - t0
             t0 = time.perf_counter()
+            if ql is not None and xp is np:
+                def looks(a, b):                             # pieces that end on look rows: no look is shared
+                    s_, l0, l1 = _looks(np, img[a:b].real ** 2 + img[a:b].imag ** 2, r0 + a, c0, la, lr)
+                    ql[l0:l0 + s_.shape[0], l1:l1 + s_.shape[1]] += s_
+                _on_threads(looks, r1 - r0, piece, align=la, offset=r0)
             if ql is not None:
-                a, l0, l1 = _looks(xp, img.real ** 2 + img.imag ** 2, r0, c0, la, lr)
-                ql[l0:l0 + a.shape[0], l1:l1 + a.shape[1]] += a
+                if xp is not np:
+                    a, l0, l1 = _looks(xp, img.real ** 2 + img.imag ** 2, r0, c0, la, lr)
+                    ql[l0:l0 + a.shape[0], l1:l1 + a.shape[1]] += a
+                else:
+                    l0, l1 = r0 // la, c0 // lr
+                    a = ql[l0:(r1 - 1) // la + 1, l1:(c1 - 1) // lr + 1]
                 ci_ = np.arange(l0, l0 + a.shape[0]) * la + la // 2 - r0
                 cj_ = np.arange(l1, l1 + a.shape[1]) * lr + lr // 2 - c0
                 ii, jj = np.nonzero((ci_ >= 0) & (ci_ < r1 - r0))[0], np.nonzero((cj_ >= 0) & (cj_ < c1 - c0))[0]
@@ -824,13 +919,19 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
                 mk = mk.get() if xp is not np else mk
                 tgt = qk[l0 + ii[:, None], l1 + jj[None, :]]
                 qk[l0 + ii[:, None], l1 + jj[None, :]] = np.where(mk, k, tgt)
-            if image is not None:
-                ih = img.get() if xp is not np else img
+            if image is not None and xp is np:
+                def put(a, b):
+                    if overlap == 'sum':
+                        image[r0 + a:r0 + b, c0:c1] += img[a:b]
+                    else:
+                        np.copyto(image[r0 + a:r0 + b, c0:c1], img[a:b], where=mask[a:b])
+                _on_threads(put, r1 - r0, piece)
+            elif image is not None:
+                ih = img.get()
                 if overlap == 'sum':
                     image[r0:r1, c0:c1] += ih
                 else:
-                    mh = mask.get() if xp is not np else mask
-                    np.copyto(image[r0:r1, c0:c1], ih, where=mh)
+                    np.copyto(image[r0:r1, c0:c1], ih, where=mask.get())
             timing['assemble'] += time.perf_counter() - t0
         timing['profiles'] += former.seconds['profiles']
         timing['kernel'] += former.seconds['kernel'] - former.seconds['profiles']

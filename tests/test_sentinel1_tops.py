@@ -617,6 +617,34 @@ def test_descalloping(tops, tmp_path):
     assert np.allclose(np.abs(tab[ok] / plain[ok]), want, rtol=1e-5)
 
 
+def test_band_gain(tops, tmp_path):
+    """What the antenna's azimuth pattern lets through a weighted band beyond the uniform aperture's that the kernel
+    divides by: nothing when the pattern is that aperture's, more for a wider pattern and more of it for an
+    unweighted band than a Hamming one; the radiometric factor takes the difference from ESA's band and window out."""
+    col, meta = io.read_sentinel1(tops['path'], swath='IW2', burst=0, meta=True, height=h0)
+    ang = np.arange(-1.0, 1.0001, 0.005)
+    lam = 299792458.0 / s1.F_CARRIER
+    model = (ang, 40 * np.log10(np.abs(np.sinc(12.3 / lam * np.sin(np.radians(ang)))) + 1e-30))
+    wide = (ang, 40 * np.log10(np.abs(np.sinc(11.6 / lam * np.sin(np.radians(ang)))) + 1e-30))
+    R = np.array([8.0e5, 8.5e5, 9.0e5])
+    be, ae, _ = s1.ESA_PROCESSING['IW2']
+    assert np.allclose(ftops._band_gain(meta, model, be, 1.0, R), 1.0, atol=2e-3)          # a table every 0.005 degrees
+    assert np.allclose(ftops._band_gain(meta, model, be, ae, R), 1.0, atol=2e-3)
+    flat, ham = ftops._band_gain(meta, wide, be, 1.0, R), ftops._band_gain(meta, wide, be, ae, R)
+    assert np.all(flat > ham) and np.all(ham > 1.0) and np.all(flat < 1.3)
+    # in the factor: an AUX_CAL look-alike with the wide pattern, unweighted against ESA's window
+    cal, ins = _aux_files(tmp_path)
+    c = s1.read_aux_cal(cal)
+    c[('azimuth', 'IW2', 'VV')] = dict(array=wide)
+    x = (sim.to_ecf(np.zeros((1, 3)), lat0, lon0, h0, heading) - meta['origin']) @ meta['R'].T
+    mp = ftops._maps(meta, x, be)
+    r = lambda w, cc: abs(ftops.radiometry(meta, x, cc, ins, bandwidth=be, window=w, maps=mp)[0])
+    g = lambda a: float(ftops._band_gain(meta, wide, be, a, mp['R'])[0])
+    plain = s1.read_aux_cal(cal)
+    assert r(('hamming', ae), c) == pytest.approx(r(('hamming', ae), plain), rel=1e-6)          # ESA's own: nothing to take out
+    assert r(None, c) / r(None, plain) == pytest.approx(np.sqrt(g(ae) / g(1.0)), rel=1e-5)
+
+
 def test_range_gain_dem(tops, tmp_path):
     """The elevation pattern's angle for points off the surface: a DEM of one height is that height, a DEM without
     data is height 0, and a higher surface at the same range is seen farther from nadir."""
