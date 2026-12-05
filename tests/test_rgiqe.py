@@ -343,7 +343,9 @@ def test_noise_from_the_doppler_band(sgn):
     assert abs(rad.noise_per_sample / 3.0 - 1) < 0.1 and abs(rad.clutter_per_sample / clutter - 1) < 0.05
     assert abs(float(rad.nesz_db(rad.ref_point, BA, N)) - 10 * np.log10(rad.noise_per_sample * BA / (N * 2e-3))) < 1e-9
     assert any('measured from 512 pulses' in n for n in rad.notes) and any('mean scene sigma zero' in n for n in rad.notes)
-    with pytest.raises(ValueError, match='frequency-domain'):
+    # the same stand-in labelled TOA is no time-of-arrival file (it has no SC0, and its SCSS is a frequency step):
+    # refused as one (tests/test_toa.py has the files that are read, and the measurement from their history)
+    with pytest.raises(ValueError, match='time-of-arrival CPHD without the per-vector parameter SC0'):
         col.reader.cphd_meta.Global.DomainType = 'TOA'
         rgiqe.Radiometry(col.reader, col.meta)
 

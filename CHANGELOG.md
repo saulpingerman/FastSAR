@@ -15,9 +15,11 @@ was published on PyPI.
   zero delay, the frequencies outside `FX1 .. FX2` (the guard band) dropped. The standard gives no normalization;
   a TOA sample is taken as the plain sum of the frequency samples, and `PTRef` and `PNRef`, which it defines per
   domain, are converted accordingly ([docs/real-data.md](docs/real-data.md#reading-cphd)). A simulated collection
-  written as an FX file and as a TOA file gives the same history and the same images to float32 rounding (-125 to
-  -140 dB) by every former on the cpu, cuda and jax backends. The transform is one FFT per pulse on all cores in
-  the pass that reads the file; the CUDA quick look transforms the file's own samples on the GPU. `samples=`
+  written as an FX file and as a TOA file gives the same history and the same images to float32 rounding (-124 to
+  -143 dB) by `form_cphd`, `process_cphd` and `quicklook`, and so does a Capella spotlight rewritten in the TOA
+  domain (-129 to -139 dB). The transform is one FFT per pulse on all cores in the pass that reads the file (a
+  read takes two to four times an FX file's); the CUDA quick look transforms the file's own samples on the GPU.
+  A quick look reads the pulses of its cut whole, since a band is cut from whole vectors. `samples=`
   counts in the frequencies kept, and `meta['domain']` says which domain the file is in. A TOA file of CPHD 0.3,
   one sampled more coarsely than its band, and one with a compressed signal block are refused. No public TOA
   file was found to check against (the open Capella, Umbra and ICEYE files are FX).

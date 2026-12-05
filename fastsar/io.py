@@ -424,11 +424,16 @@ def _toa_grid(r, channel, N):
     cache = getattr(r, '_toa_grids', None)
     if cache is not None and channel in cache:
         return cache[channel]
-    v = {n: r.read_pvp_variable(n, channel) for n in ('SC0', 'SCSS', 'FX1', 'FX2')}
+    if hasattr(r, 'read_pvp_variable'):
+        v = {n: r.read_pvp_variable(n, channel) for n in ('SC0', 'SCSS', 'FX1', 'FX2')}
+    else:                                           # a reader with the whole block alone
+        vb = r.read_pvp_array(channel)
+        v = {n: np.array(vb[n]) if n in vb.dtype.names else None for n in ('SC0', 'SCSS', 'FX1', 'FX2')}
     lacking = [n for n, a in v.items() if a is None]
     if lacking:
         raise ValueError(f'time-of-arrival CPHD without the per-vector parameter{"s" if len(lacking) > 1 else ""} '
-                         f'{", ".join(lacking)}, which place its samples in delay and its band in frequency')
+                         f'{", ".join(lacking)}: SC0 and SCSS place its samples in delay, FX1 and FX2 its band in '
+                         'frequency')
     g = toa.grid(v['SC0'], v['SCSS'], v['FX1'], v['FX2'], N)
     g['sc0'] = np.where(g['valid'], np.asarray(v['SC0'], np.float64), 0.0)
     try:
