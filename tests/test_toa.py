@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 import fastsar
-from fastsar import _cphdxml, io, quick, rgiqe, sim, toa
+from fastsar import _cphdxml, io, quick, rgiqe, sim, stack, toa
 
 LAT, LON = 35.0, -106.0
 TARGETS = np.array([[0.0, 0.0, 0.0], [40.0, 30.0, 0.0], [-40.0, 30.0, 0.0], [40.0, -30.0, 0.0], [-25.0, -35.0, 0.0]])
@@ -246,6 +246,8 @@ def test_history_of_the_two_files(pair):
     assert any('time-of-arrival file' in n and 'sections 4.2 and 4.5' in n for n in mb['notes'])
     assert any('removed the troposphere delay' in n for n in mb['notes'])
     assert not any('time-of-arrival' in n for n in ma['notes'])
+    ga, gb = stack.geometry(pair['fx']), stack.geometry(pair['toa'])        # a stack's plan: the band from the PVPs
+    assert np.allclose(ga['band'], gb['band'], rtol=1e-12) and np.array_equal(ga['ant'], gb['ant'])
 
 
 @pytest.mark.parametrize('fmt', ['CF8', 'CI4', 'CI2'])

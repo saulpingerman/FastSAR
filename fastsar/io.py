@@ -359,10 +359,11 @@ class RawSignal:
         p0, P, k0, K = self.window
         S, flags = np.empty((P, K), np.complex64), np.zeros(P, np.uint8)
         if self.toa is not None:                    # the reader's own transform (conjugated before it)
-            import types
-            sig = types.SimpleNamespace(filename=self.path, offset=self.offset, dtype=np.dtype(f'>{"f" if self.kind == 4 else "i"}{self.kind}'))
+            sig = np.memmap(self.path, dtype=f'>{"f" if self.kind == 4 else "i"}{self.kind}', mode='r', offset=self.offset,
+                            shape=(p0 + P, self.toa['N'], 2))
             flags = _toa_read(None, None, (sig, self.amp), dict(N=self.toa['N'], first=self.toa['first']), p0, P, 0, K,
                               self.conj, S)[0]
+            del sig
         else:
             fd = os.open(self.path, os.O_RDONLY)
             try:
@@ -439,66 +440,55 @@ def _toa_grid(r, channel, N):
     return g
 
 
+_TOA_BLOCK = 8            # megabytes of delay samples (complex64) a worker of _toa_read holds at a time
+
+
 def _toa_read(r, channel, direct, tg, pa, P, ka, K, conj, S):
     """The vectors pa .. pa + P - 1 of a time-of-arrival channel into S [P, K] complex64 as the frequency samples
     ka .. ka + K - 1 of the grid tg (_toa_grid), less the phase of the delay of sample 0, which is the caller's
-    ramp (fastsar.toa has the transform and its source in the standard). In blocks of pulses of about 256 MB: the
-    file's bytes read and converted on all cores (cphd_read: byte order, AmpSF with the transform's 1 / N, the
-    conjugation of a file with SGN = +1, zeros for samples that are not finite), one transform per vector on all
-    cores (scipy), and the band copied out; the whole vectors are never held. direct: _cphd1_samples' map and
-    scales, or None (a reader without a map: its read_chip). -> (empty [P] uint8, 1 for a vector that holds
-    nothing; the bytes read from the file)."""
-    import os
+    ramp (fastsar.toa has the transform and its source in the standard). In blocks of pulses on all cores, each
+    worker with its own few megabytes: the file's samples through the memory map to complex64 (byte order, AmpSF
+    with the transform's 1 / N, the conjugation of a file with SGN = +1, zeros for samples that are not finite),
+    one transform per vector, and the band's bins into S; a block stays in a core's cache from the file to S, and
+    the whole vectors are never held. (Blocks of 256 MB with each of the three passes on all cores in turn took
+    twice as long on a 2.9 GB file.) direct: _cphd1_samples' map and scales, or None (a reader without a map: its
+    read_chip). -> (empty [P] uint8, 1 for a vector that holds nothing; the bytes read from the file)."""
     import scipy.fft as sf
-    from .quick import _workers
+    from .patches import _ncpu, _rows_with
     N = int(tg['N'])
     m0 = tg['first'] + ka - N // 2                  # the first transform bin kept, the zero bin (fx_C) at 0
     nneg = int(min(max(-m0, 0), K))                 # the kept bins below the zero bin lie at the transform's end
     empty = np.zeros(P, np.uint8)
-    rows = int(max(1, min(P, (256 << 20) // (8 * N))))
-    buf = np.empty((rows, N), np.complex64)
-    lib, fd, nbytes, workers = _lib(), None, 0, _workers()
+    isz, isfloat = 4, True
     if direct is not None:
         sig, amp = direct
-        isz = sig.dtype.itemsize
+        isz, isfloat = sig.dtype.itemsize, sig.dtype.kind == 'f'
         scale = np.full(P, 1.0 / N, np.float32) if amp is None else (np.asarray(amp, np.float64) / N).astype(np.float32)
-        if lib is not None and hasattr(lib, 'cphd_read'):
-            fd = os.open(sig.filename, os.O_RDONLY)
-    try:
-        for r0 in range(0, P, rows):
-            n = min(rows, P - r0)
-            b = buf[:n]
-            if fd is not None:
-                got = lib.cphd_read(fd, sig.offset, isz, N, pa + r0, n, 0, N, scale.ctypes.data + 4 * r0, int(bool(conj)),
-                                    b.ctypes.data, empty.ctypes.data + r0)
-                if got != n * N * 2 * isz:
-                    raise ValueError(f'reading pulses {pa + r0} to {pa + r0 + n - 1} of the signal array failed: '
-                                     + (os.strerror(int(-got)) if got < 0 else f'{got} of {n * N * 2 * isz} bytes read'))
-                nbytes += got
-            else:
-                if direct is not None:
-                    b.view(np.float32).reshape(n, N, 2)[...] = sig[pa + r0:pa + r0 + n]
-                    b *= scale[r0:r0 + n, None]
-                    nbytes += n * N * 2 * isz
-                else:
-                    b[...] = r.read_chip((pa + r0, pa + r0 + n), (0, N), index=channel)
-                    b *= np.float32(1.0 / N)
-                    nbytes += n * N * 8
-                bad = ~np.isfinite(b)
-                if bad.any():
-                    b[bad] = 0
-                if conj:
-                    np.conjugate(b, out=b)
-                empty[r0:r0 + n] = ~b.view(np.float32).reshape(n, -1).any(axis=1)
-            F = sf.fft(b, axis=1, overwrite_x=True, workers=workers)
-            if nneg:
-                S[r0:r0 + n, :nneg] = F[:, N + m0:N + m0 + nneg]
-            if nneg < K:
-                S[r0:r0 + n, nneg:] = F[:, max(m0, 0):m0 + K]
-    finally:
-        if fd is not None:
-            os.close(fd)
-    return empty, int(nbytes)
+    rows = int(max(1, min((_TOA_BLOCK << 20) // (8 * N), -(-P // (2 * _ncpu())))))
+
+    def blk(sl, b):
+        n = sl.stop - sl.start
+        b = b[:n]
+        v = b.view(np.float32).reshape(n, N, 2)
+        if direct is not None:
+            v[...] = sig[pa + sl.start:pa + sl.stop]
+            v *= scale[sl, None, None]
+        else:
+            b[...] = r.read_chip((pa + sl.start, pa + sl.stop), (0, N), index=channel)
+            b *= np.float32(1.0 / N)
+        if isfloat and not np.isfinite(v.sum(dtype=np.float64)):
+            v[~np.isfinite(v)] = 0
+        if conj:
+            np.negative(v[..., 1], out=v[..., 1])
+        empty[sl] = ~v.reshape(n, -1).any(axis=1)
+        F = sf.fft(b, axis=1, overwrite_x=True, workers=1)
+        out = S[sl]
+        if nneg:
+            out[:, :nneg] = F[:, N + m0:N + m0 + nneg]
+        if nneg < K:
+            out[:, nneg:] = F[:, max(m0, 0):m0 + K]
+    _rows_with(blk, P, lambda: np.empty((rows, N), np.complex64), chunk=rows)
+    return empty, int(P) * N * 2 * isz
 
 
 def _phase_rows(S, f, coef, sign, linear=None, first=0, total=None):
