@@ -679,10 +679,12 @@ def _looks(xp, p, r0, c0, la, lr):
     return (a.get() if xp is not np else a), r0 // la, c0 // lr
 
 
-def _footprint(meta, height=0.0, dt=0.05):
+def _footprint(meta, height=0.0, dt=0.05, plane=None):
     """The corners [4, 3] (local frame) of the part of the ground a burst images with its whole processed band:
     the zero-Doppler times (to dt s) whose mid-range point the burst's pulses hold whole, at the window's near and
-    far ranges."""
+    far ranges, on the surface at `height`; or with plane=z where those times and ranges meet the plane of local
+    height z (an image's plane leaves the surface by kilometres across a wide swath or a long datatake, and a
+    range there lies kilometres across the track from the same range on the surface)."""
     b = meta['burst']
     r0 = C * b['window'][0] / 2
     r1 = r0 + C * (b['samples'] / b['fs'] - b['chirp_length']) / 2
@@ -693,7 +695,16 @@ def _footprint(meta, height=0.0, dt=0.05):
     full = (pc - hw >= 0) & (pc + hw <= len(t) - 1)
     if not full.any():
         raise ValueError(f"burst {b['name']} {b['index']}: no zero-Doppler time at mid range holds the whole processed band")
-    return zero_doppler_grid(meta, [cand[full][0] - dt, cand[full][-1] + dt], [r0, r1], height=height).reshape(-1, 3)
+    times, ranges = [cand[full][0] - dt, cand[full][-1] + dt], [r0, r1]
+    p = zero_doppler_grid(meta, times, ranges, height=height)
+    if plane is not None:
+        # each corner along its zero-Doppler circle to the plane: a metre of height above the ellipsoid is a metre
+        # of local height to a part in a thousand, so the iteration on the height converges at once
+        h = np.full((2, 2), float(height))
+        for _ in range(4):
+            h = h + (float(plane) - p[..., 2])
+            p = zero_doppler_grid(meta, times, ranges, height=h)
+    return p.reshape(-1, 3)
 
 
 def _reframe(col, meta, frame):
@@ -847,6 +858,12 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
     if np.mean((corners - mid) @ e2) < 0:
         e2 = -e2
     zc = float(np.median(corners[:, 2]))
+    # the bursts' boxes on the image's plane, not on the surface: the plane touches the surface near the first burst
+    # and is kilometres from it at the far end of a datatake and at the edges of an EW swath, where the same range
+    # lies kilometres across the track (boxes from the surface left strips between the subswaths unformed there)
+    with ThreadPoolExecutor(host_threads) as pool:
+        boxes = list(pool.map(lambda m: _footprint(m, height, plane=zc), metas))
+    corners = np.concatenate(boxes)
     a1, a2 = (corners - mid) @ e1, (corners - mid) @ e2
     spx, spy = (float(v) for v in spacing)
     nx = int(np.ceil((a1.max() - a1.min()) / spx)) + 1

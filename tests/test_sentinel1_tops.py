@@ -657,6 +657,20 @@ def test_band_gain(tops, tmp_path):
     assert r(None, c) / r(None, plain) == pytest.approx(np.sqrt(g(ae) / g(1.0)), rel=1e-5)
 
 
+def test_footprint_on_a_plane(tops):
+    """A burst's footprint where its zero-Doppler times and ranges meet a plane: the corners lie on the plane, at
+    the ranges of the surface's corners, across the track from them by about the height's difference over the
+    tangent of the look (a plane 3 km under the surface: kilometres)."""
+    col, meta = io.read_sentinel1(tops['path'], swath='IW2', burst=0, meta=True, height=h0)
+    surf = ftops._footprint(meta, h0)
+    z = float(np.median(surf[:, 2])) - 3000.0
+    flat = ftops._footprint(meta, h0, plane=z)
+    assert np.allclose(flat[:, 2], z, atol=1e-3)
+    assert np.allclose(ftops._zero_doppler_range(meta, flat), ftops._zero_doppler_range(meta, surf), atol=1e-3)
+    d = np.linalg.norm((flat - surf)[:, :2], axis=1)
+    assert np.all(d > 1500.0) and np.all(d < 6000.0)
+
+
 def test_noise_floor(tops, monkeypatch, tmp_path):
     """The receiver's noise in a burst's image: a burst whose samples are white noise of known power, formed
     unweighted and with windows, has the mean power noise_floor gives from that power, the range compression's
