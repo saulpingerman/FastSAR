@@ -556,7 +556,8 @@ RANGE_CALIBRATION = {'default': 3.27e-9}
 # the same amount where both were measured: EW is 1.09 dB below IW on Sentinel-1C and on Sentinel-1D (the second
 # was predicted from the first before it was measured, and came out within 0.01 dB). A mode without its own entry
 # takes the other mode's with EW_OVER_IW, and the notes say so. Other missions: 1 (relative radiometry only).
-BETA_CALIBRATION = {('S1A', 'IW'): 185.25, ('S1C', 'IW'): 203.64, ('S1C', 'EW'): 202.55, ('S1D', 'IW'): 203.72, ('S1D', 'EW'): 202.63}
+BETA_CALIBRATION = {('S1A', 'IW'): 185.25, ('S1C', 'IW'): 203.64, ('S1C', 'EW'): 202.55, ('S1D', 'IW'): 203.72,
+                    ('S1D', 'EW'): 202.63}
 EW_OVER_IW = -1.09              # dB: the constant of EW less that of IW (Sentinel-1C and 1D)
 # Hz, the PRF of each swath (the packets' PRI; the same on Sentinel-1A, 1C and 1D)
 SWATH_PRF = {'IW1': 1717.129, 'IW2': 1451.627, 'IW3': 1685.817, 'EW1': 1647.922, 'EW2': 1939.278, 'EW3': 1647.777, 'EW4': 1897.898,
@@ -573,7 +574,8 @@ def beta_constant(mission, mode):
     other = 'EW' if mode == 'IW' else 'IW'
     if (mission, other) in BETA_CALIBRATION:
         db = BETA_CALIBRATION[(mission, other)] + (EW_OVER_IW if mode == 'EW' else -EW_OVER_IW)
-        return 10.0 ** (db / 20.0), f'{mission} {other} with the difference between modes of Sentinel-1C and 1D (not checked on {mission})'
+        return (10.0 ** (db / 20.0),
+                f'{mission} {other} with the difference between modes of Sentinel-1C and 1D (not checked on {mission})')
     return 1.0, None
 
 
@@ -924,17 +926,16 @@ def range_gain(meta, points, aux_cal, aux_ins, polarisation, reference_range=800
             hk = np.arange(np.floor(min(hq.min(), 0.0) / 250.0) * 250.0 - 500.0, max(hq.max(), 0.0) + 1500.0, 250.0)
             tabs = np.stack([table(v) for v in hk])            # [heights, ranges, 3]
 
-            def surface(hv):
-                f = np.clip((hv - hk[0]) / 250.0, 0, len(hk) - 1 - 1e-9)
-                i = f.astype(int)
-                t = (f - i)[:, None]
-                out = np.empty((len(Rf), 3))
-                for j in np.unique(i):
-                    m = i == j
-                    lo_ = np.stack([np.interp(Rf[m], rk, tabs[j][:, c]) for c in range(3)], -1)
-                    hi_ = np.stack([np.interp(Rf[m], rk, tabs[j + 1][:, c]) for c in range(3)], -1)
-                    out[m] = lo_ * (1 - t[m]) + hi_ * t[m]
-                return out
+            fr = np.clip((Rf - rk[0]) / (rk[1] - rk[0]), 0, len(rk) - 1 - 1e-9)
+            ir = fr.astype(np.int64)
+            tr = (fr - ir)[:, None]
+
+            def surface(hv):                                    # bilinear in the table of (height, range)
+                fh = np.clip((hv - hk[0]) / 250.0, 0, len(hk) - 1 - 1e-9)
+                ih = fh.astype(np.int64)
+                th = (fh - ih)[:, None]
+                return ((tabs[ih, ir] * (1 - tr) + tabs[ih, ir + 1] * tr) * (1 - th)
+                        + (tabs[ih + 1, ir] * (1 - tr) + tabs[ih + 1, ir + 1] * tr) * th)
             for _ in range(3):                                  # the surface point at this range holds its own height
                 hq, hp = dem_at(surface(hq)), hq
             look = angle(surface(0.5 * (hq + hp))).reshape(R.shape)

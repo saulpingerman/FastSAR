@@ -556,7 +556,8 @@ def _band_gain(meta, pattern, bandwidth, a, R, antenna_length=12.3):
     out = []
     for r in rr:
         ds = u * float(bandwidth) * (c0 + c1 * r)
-        rho = 10.0 ** ((np.interp(np.degrees(np.arcsin(ds)), ang, db) - np.max(db)) / 20.0) / np.sinc(antenna_length * s1.F_CARRIER / C * ds) ** 2
+        true = 10.0 ** ((np.interp(np.degrees(np.arcsin(ds)), ang, db) - np.max(db)) / 20.0)
+        rho = true / np.sinc(antenna_length * s1.F_CARRIER / C * ds) ** 2
         out.append(np.mean((W * rho) ** 2) / np.mean(W ** 2))
     return np.interp(R, rr, out) if len(rr) > 1 else np.full(R.shape, out[0])
 
@@ -780,6 +781,7 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
     if backend == 'cuda':
         import cupy as xp
     sync = (lambda: xp.cuda.Device().synchronize()) if xp is not np else (lambda: None)       # for the stage times
+    from concurrent.futures import ThreadPoolExecutor
     from .exact import _threads
     host_threads = max(1, _threads())
     if isinstance(orbit, (str, bytes)) or hasattr(orbit, '__fspath__'):
@@ -803,7 +805,8 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
     e1 /= np.linalg.norm(e1)
     e2 = np.array([-e1[1], e1[0], 0.0])
     mid = tx_all[len(tx_all) // 2]
-    boxes = [_footprint(m, height) for m in metas]
+    with ThreadPoolExecutor(host_threads) as pool:        # the bursts' footprints side by side
+        boxes = list(pool.map(lambda m: _footprint(m, height), metas))
     corners = np.concatenate(boxes)
     if np.mean((corners - mid) @ e2) < 0:
         e2 = -e2
@@ -818,8 +821,9 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
     # each burst on a coarse grid of nodes over its footprint: its score, and its radiometric factor
     t0 = time.perf_counter()
     step = 32
-    cm = []
-    for k, (m, c) in enumerate(zip(metas, boxes)):
+
+    def coarse(mc):
+        m, c = mc
         b1_, b2_ = (c - origin) @ e1 / spx, (c - origin) @ e2 / spy
         i0, i1 = max(0, int(np.floor(b1_.min())) - 3 * step), min(nx, int(np.ceil(b1_.max())) + 3 * step + 1)
         j0, j1 = max(0, int(np.floor(b2_.min())) - step), min(ny, int(np.ceil(b2_.max())) + step + 1)
@@ -832,7 +836,11 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
         gain = radiometry(m, pts, aux_cal, aux_ins, bandwidth=band, window=win(m['burst']['name']),
                           range_window=rwin(m['burst']['name']), maps=mp, aux_pp1=aux_pp1, nadir=nadir,
                           height=height if dem is None else dem).reshape(len(gi), len(gj))
-        cm.append(dict(i0=i0, i1=i1, j0=j0, j1=j1, gi=int(gi[0]), gj=int(gj[0]), score=xp.asarray(sc), gain=xp.asarray(gain)))
+        return dict(i0=i0, i1=i1, j0=j0, j1=j1, gi=int(gi[0]), gj=int(gj[0]), score=sc, gain=gain)
+    with ThreadPoolExecutor(host_threads) as pool:        # the bursts' maps side by side on the host, then to the device
+        cm = list(pool.map(coarse, zip(metas, boxes)))
+    for c in cm:
+        c['score'], c['gain'] = xp.asarray(c['score']), xp.asarray(c['gain'])
     timing['maps'] += time.perf_counter() - t0
     if image is not None:
         image = np.lib.format.open_memmap(str(image), mode='w+', dtype=np.complex64, shape=(nx, ny), fortran_order=True)
