@@ -149,6 +149,34 @@ def wide_band():
 
 
 @pytest.mark.needs('finufft')
+def test_simulate_tolerance(monkeypatch):
+    """sim.simulate asks of the NUFFT the tolerance given (1e-12 by default), raised to the samples times machine
+    epsilon where that is larger: a transform of 24,000 samples cannot give 1e-12 (finufft 2.5 returned 2e-12,
+    finufft 2.6 refuses the request), and its history is the direct sum's to the sum's own rounding (2.6e-11 with
+    finufft 2.5.1 and 2.6.0, before and after); a narrow band keeps its 1e-12."""
+    import finufft
+    rng = np.random.default_rng(3)
+    asked = []
+    real = finufft.nufft1d1
+    monkeypatch.setattr(finufft, 'nufft1d1', lambda *a, **k: asked.append(k['eps']) or real(*a, **k))
+    for K, df, span, limit in ((24000, sim.C / 24000, 3000.0, 1e-10), (354, sim.C / 212.0, 50.0, 2e-11)):
+        y = (np.arange(6) - 2.5) * 40.0
+        ant = np.stack([np.full(6, -30e3 * np.cos(0.7)), y, np.full(6, 30e3 * np.sin(0.7))], 1)
+        col = sim.Collect(fmin=9.6e9 - (K // 2) * df, df=df, K=K, ant=ant, res=0.5)
+        pos = np.stack([(rng.random(60) - 0.5) * span, (rng.random(60) - 0.5) * 60, np.zeros(60)], 1)
+        amp = rng.standard_normal(60) + 1j * rng.standard_normal(60)
+        del asked[:]
+        S, ref = sim.simulate(col, pos, amp), sim.simulate_brute(col, pos, amp)
+        e = float(np.linalg.norm(S - ref) / np.linalg.norm(ref))
+        print(f'{K} samples: tolerance asked {asked[0]:.2e}; against the direct sum {e:.1e}')
+        assert asked == [max(1e-12, K * np.finfo(np.float64).eps)] * 6 and e < limit
+    assert asked[0] == 1e-12                                          # the narrow band's, as given
+    del asked[:]
+    sim.simulate(col, pos, amp, eps=1e-6)
+    assert asked == [1e-6] * 6
+
+
+@pytest.mark.needs('finufft')
 @pytest.mark.parametrize('window', [True, False])
 def test_range_gate(wide_band, window):
     """The phase history gated in range to the image's swath: fewer samples, a first level that decimates less,
