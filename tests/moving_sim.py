@@ -78,7 +78,7 @@ def unit(v):
 
 def collection(path, targets, amp=None, *, P=1400, dy=0.25, r0=5e3, graze_deg=30.0, lam0=0.03125, B=300e6, df=1.5e6,
                squint=0.0, slide=1.0, curve=0.0, phase=None, v=100.0, antenna=None, toa=None, toae=None, noise=0.0,
-               seed=0, beam=None, aspect=None):
+               seed=0, beam=None, aspect=None, crop=False, toa_stated=None):
     """Register the collection under `path` and return what the tests compare with: a namespace of the antenna and
     SRP positions [P, 3] (simulator frame), the targets, lam (center wavelength), fc, K, f0, df, dsin (the processed
     spread of sin(look) at 0.8 of the sampled band), ares, rres (the unweighted -3 dB to -3 dB reciprocal bands:
@@ -94,7 +94,11 @@ def collection(path, targets, amp=None, *, P=1400, dy=0.25, r0=5e3, graze_deg=30
     seen only while its sine of look from the beam center lies between lo and hi half processed spreads (dsin / 2:
     v from -1 to 1 over a pixel's band), with a sin^2 lobe over that interval, and whose echo carries q v^2 rad more
     than a point's (the specular point moves over the surface, so its range curves as that of the surface's center
-    of curvature does)."""
+    of curvature does).
+    crop: each pulse holds the echoes of one period c / (2 df) of slant range about its SRP and nothing of what
+    lies beyond (a producer that cut the compressed echo to that window before the transform to frequency); without
+    it a target beyond the period is in the samples, where it reads as one inside. toa_stated: (TOA1, TOA2) in
+    seconds, written as the file's delay window whatever the samples hold."""
     tg = np.atleast_2d(np.asarray(targets, np.float64)) + [0.0, r0 * np.tan(squint), 0.0]
     amp = np.ones(len(tg), np.complex128) if amp is None else np.asarray(amp, np.complex128)
     fc = C / lam0
@@ -133,6 +137,8 @@ def collection(path, targets, amp=None, *, P=1400, dy=0.25, r0=5e3, graze_deg=30
             dcy = np.einsum('ij,ij->i', w, ya) / R
             pat = pat * 10.0 ** (-0.1 * antenna[1] * dcy ** 2) * (ref / R) ** 2
         on = pat > 0
+        if crop:
+            on &= np.abs(R - ref) < C / (4 * df)
         S[on] += (a * pat[on] * own[on])[:, None] * np.exp(-4j * np.pi * f[None, :] / C * (R[on] - ref[on])[:, None])
     if phase is not None:
         S *= np.exp(1j * np.asarray(phase, np.float64))[:, None]
@@ -150,6 +156,8 @@ def collection(path, targets, amp=None, *, P=1400, dy=0.25, r0=5e3, graze_deg=30
               CollectionID=NS(CollectorName='SIMULATED', CoreName='SIMULATED', RadarMode=NS(ModeType='STRIPMAP')),
               SceneCoordinates=NS(IARP=NS(ECF=XYZ(ecf(srp[P // 2]))), ImageArea=None, ReferenceSurface=None),
               Antenna=None, SupportArray=None)
+    if toa_stated is not None:
+        pvp.update(TOA1=np.full(P, float(toa_stated[0])), TOA2=np.full(P, float(toa_stated[1])))
     if toa is not None:
         pvp.update(TOA1=np.full(P, -toa), TOA2=np.full(P, toa))
         if toae is not None:

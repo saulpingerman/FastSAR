@@ -364,10 +364,11 @@ def gate_bins(fx, ant, center, pts, lo, hi, margin=None, guard=None):
     return _gate_bins(a, np.linalg.norm(a - center, axis=1), center, pts, margin, K2, float(fx['df'])), K2
 
 
-def _gate_samples(f0, df, K2, N, band, guard):
+def _gate_samples(f0, df, K2, N, band, guard, wide=False):
     """The frequency samples of a history gated to N of its K2 range bins (all of them: no gate): -> (gate, df2,
-    f2 [N or K2], taper over them, k0, k1: the samples kept, those the taper does not zero)."""
-    gate = N < K2
+    f2 [N or K2], taper over them, k0, k1: the samples kept, those the taper does not zero). wide: a gate of K2
+    bins or more is a gate as well (a history with a range window, whose one period is laid among zeros)."""
+    gate = N < K2 or wide
     df2 = K2 * df / N if gate else df
     f2 = f0 + df2 * np.arange(N if gate else K2)
     T = _taper(f2, band, guard)
@@ -375,11 +376,51 @@ def _gate_samples(f0, df, K2, N, band, guard):
     return gate, df2, f2, T, int(keep[0]), int(keep[-1]) + 1
 
 
+def _window_bins(fx, lo, hi, shift, K2, N):
+    """The bins of a patch's range gate that the range window of fx (fx['window']: offset [P] of each pulse's
+    period's center from its reference range, and the period's width, m; io.range_window) holds: the gate's bin j
+    (j = -N/2 .. N/2 - 1 about the patch center's range) of pulse p lies shift[p] bins beyond the same bin about
+    the pulse's reference range (shift: the delay of the patch center's re-reference, in bins of c / (2 K2 df),
+    whole or not). -> (jlo, jhi) [hi - lo] int64, the bins jlo <= j < jhi of each pulse inside its period, or None
+    when fx has no window or every bin of every pulse is inside."""
+    win = fx.get('window')
+    if win is None:
+        return None
+    df = float(fx['df'])
+    half = 0.5 * float(win[1]) * 2 * K2 * df / C                        # half a period, in bins
+    o = np.asarray(win[0], np.float64)[lo:hi] * 2 * K2 * df / C         # the period's center from the reference, in bins
+    jlo = np.ceil(o - half + shift).astype(np.int64)
+    jhi = np.ceil(o + half + shift).astype(np.int64)
+    if N <= K2 and np.all(jlo <= -(N // 2)) and np.all(jhi >= N - N // 2):
+        return None
+    return jlo, jhi
+
+
+def window_cover(fx, ant, pts, lo, hi):
+    """The fraction of the pulses lo:hi (up to 513 of them, evenly spaced) on which the patch outlined by the
+    points pts [m, 3] reaches into the range window of fx (fx['window']; 1.0 without one): 0.0 for a patch that no
+    pulse's samples hold. The patch reaches as far as its points and an eighth of their extent in range beyond
+    them (a lattice of 9 points across a patch has that between neighbors)."""
+    win = fx.get('window')
+    if win is None:
+        return 1.0
+    k = lo + np.unique(np.linspace(0, hi - lo - 1, min(hi - lo, 513)).astype(np.int64))
+    a = np.asarray(ant, np.float64)[k]
+    dR = (np.linalg.norm(np.asarray(pts, np.float64)[None] - a[:, None], axis=2)
+          - (np.asarray(fx['ref'], np.float64)[k] + np.asarray(win[0], np.float64)[k])[:, None])
+    reach = 0.5 * float(win[1]) + np.ptp(dR, axis=1, keepdims=True) / 8
+    return float((np.abs(dR) < reach).any(axis=1).mean())
+
+
 def patch_history(fx, ant, center, pts, lo, hi, margin=None, guard=None, prof=None, gate_len=None):
     """Phase history of one patch: pulses lo:hi of fx re-referenced to center [3] and gated in range to the extent
     of the points pts [m, 3] (the patch outline) plus margin (m), with the guard taper. prof: range_profiles(fx, guard)
     computed once for all patches (faster; the same result up to the gate's edge samples). gate_len: maps the gate's
     length in range bins to a length at least as long (a wider gate), so that patches share frequency samples.
+    fx['window'] (offset [P], width; io.range_window): the range window of the samples, one period c / (2 df) of
+    slant range about each pulse's reference range plus its offset. The gate then takes each pulse's bins inside
+    its period and zeros for the others, where it would otherwise read the period again (the samples are periodic
+    in range), and a gate longer than the period is laid out among zeros on a finer frequency grid.
     -> (S [hi - lo, K'] complex128, ant - center, fmin', df')."""
     S, df = fx['S'], float(fx['df'])
     K = S.shape[1]
@@ -392,7 +433,9 @@ def patch_history(fx, ant, center, pts, lo, hi, margin=None, guard=None, prof=No
     N = _gate_bins(a, rc, center, pts, margin, K2, df)
     if gate_len is not None and N < K2:
         N = min(gate_len(N), K2)
-    gate, df2, f2, T, k0, k1 = _gate_samples(f0, df, K2, N, band, guard)
+    sbin = 2 * df * K2 * shift / C                        # the re-reference as a delay in range bins
+    wb = _window_bins(fx, lo, hi, np.rint(sbin), K2, N)   # (in whole bins of the profile, shared or the block's own)
+    gate, df2, f2, T, k0, k1 = _gate_samples(f0, df, K2, N, band, guard, wide=wb is not None)
     out = np.empty((hi - lo, k1 - k0), np.complex128)
     j = (np.arange(N) + N // 2) % N - N // 2
 
@@ -417,6 +460,8 @@ def patch_history(fx, ant, center, pts, lo, hi, margin=None, guard=None, prof=No
 
             def gather(sl):
                 uh[sl] = Q[lo + sl.start + np.arange(sl.stop - sl.start)[:, None], (j[None, :] - m[sl, None]) % K2]
+                if wb is not None:
+                    uh[sl] *= (j[None, :] >= wb[0][sl, None]) & (j[None, :] < wb[1][sl, None])
             _rows(gather, hi - lo, chunk=1024)
             tm('host gather')
         with prof['lock']:               # patches are prepared on several threads; the window is shared, and the
@@ -443,12 +488,17 @@ def patch_history(fx, ant, center, pts, lo, hi, margin=None, guard=None, prof=No
                 Q, lo_q = win['buf'], lo - win['w0']
             else:
                 lo_q = lo
+            on_device = u is None                # gathered here: the range window is still to be applied
             if u is None and isinstance(Q, np.ndarray):
                 u = cp.asarray(Q[lo + np.arange(hi - lo)[:, None], (j[None, :] - m[:, None]) % K2])
             elif u is None:
                 md = cp.asarray(m)
                 cols = (cp.asarray(j)[None, :] - md[:, None]) % K2
                 u = Q[cp.arange(lo_q, lo_q + hi - lo)[:, None], cols]
+                cols = None
+            if wb is not None and on_device:
+                jd = cp.asarray(j)[None, :]
+                u *= (jd >= cp.asarray(wb[0])[:, None]) & (jd < cp.asarray(wb[1])[:, None])
             tm('gather')
             # the gated spectrum alone is kept past each step, and the ramp and taper are applied in place: with the
             # window and the other workers' prepared histories on the device, the six whole-gate temporaries of the
@@ -468,11 +518,13 @@ def patch_history(fx, ant, center, pts, lo, hi, margin=None, guard=None, prof=No
             tm('ramp')
             return U, a - center, float(f2[k0]), float(df2)
 
-    if gate and prof is not None:
+    if gate and (prof is not None or wb is not None):
         # exp(-j 4 pi f shift / c) with f = f0 + k df is a delay of s = 2 df K2 shift / c bins of the profile times the
         # constant exp(-j 4 pi f0 shift / c): the integer part m selects the gate's bins, the fraction d is a phase
-        # ramp on the gated spectrum (frequencies f0 + k df2, k = 0 .. N - 1)
-        Q = prof['Q']
+        # ramp on the gated spectrum (frequencies f0 + k df2, k = 0 .. N - 1). Under a range window the bins are
+        # taken this way without shared profiles as well (each block of pulses transformed here), so that the
+        # window cuts the same bins of every pulse's profile whichever way the gate is made
+        Q = None if prof is None else prof['Q']
         s = 2 * df * K2 * shift / C
         m = np.rint(s).astype(np.int64); d = s - m
         cph = np.exp(-4j * np.pi * f0 * shift / C) * (K2 / N)
@@ -480,7 +532,15 @@ def patch_history(fx, ant, center, pts, lo, hi, margin=None, guard=None, prof=No
 
         def rows(sl):
             import scipy.fft
-            u = Q[lo + sl.start + np.arange(sl.stop - sl.start)[:, None], (j[None, :] - m[sl, None]) % K2]
+            if Q is None:
+                z = np.zeros((sl.stop - sl.start, K2), np.complex128)
+                z[:, npl:npl + K] = S[lo + sl.start:lo + sl.stop]
+                u = scipy.fft.ifft(z, axis=1, workers=1)[np.arange(sl.stop - sl.start)[:, None],
+                                                         (j[None, :] - m[sl, None]) % K2]
+            else:
+                u = Q[lo + sl.start + np.arange(sl.stop - sl.start)[:, None], (j[None, :] - m[sl, None]) % K2]
+            if wb is not None:
+                u *= (j[None, :] >= wb[0][sl, None]) & (j[None, :] < wb[1][sl, None])
             U = scipy.fft.fft(u, axis=1, workers=1)[:, k0:k1]
             ramp = np.exp((-2j * np.pi / N) * d[sl, None] * kk[None, :])
             out[sl] = U * (ramp * (cph[sl, None] * T[None, k0:k1]))
@@ -746,7 +806,8 @@ def form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
         """The frequency samples of a patch's history as patch_history gates it with no widening: (fmin, df, K)."""
         N, K2 = gate_bins(fx, ant, c, pts, lo, hi, margin, guard)
         g, band, npl, _, f0 = _padding(fx, guard)
-        _, df2, f2, _, k0, k1 = _gate_samples(f0, float(fx['df']), K2, N, band, g)
+        _, df2, f2, _, k0, k1 = _gate_samples(f0, float(fx['df']), K2, N, band, g,
+                                              wide=fx.get('window') is not None and N >= K2)
         return float(f2[k0]), float(df2), k1 - k0
 
     def span_of(i0, j0):
@@ -764,6 +825,8 @@ def form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
         if span is None:
             return None
         lo, hi = span
+        if window_cover(fx, ant, pts, lo, hi) == 0.0:      # beyond the range the samples hold: left empty
+            return None
         wt = None
         if beam is not None and awin is not None and not in_kernel:
             wt = weight_terms(wu(beam(slice(lo, hi), pts)), wtol_db)

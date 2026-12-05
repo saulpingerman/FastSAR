@@ -25,6 +25,13 @@ beam then weights every pulse of a patch by one, whatever the pixel, unless azim
 
 Azimuth band of a moving beam: the SICD's processed bandwidth (Grid.Col.ImpRespBW) when a SICD is given, else
 `azimuth_fraction` (default 0.8) of the Doppler band the PRF samples, 2 v sin(theta) / lambda in [-PRF/2, PRF/2].
+
+Range window. Frequency samples df apart hold one period c / (2 df) of slant range about each pulse's scene
+reference point (io.range_window) and repeat it beyond. Where a grid reaches past that period (a 2022 Capella
+dynamic stripmap's file holds 1.3 km of the 2.4 km its vendor imaged), the pixels beyond it are left empty: a
+mosaic's range gates take each pulse's samples inside its period alone, and a pixel whose range at its beam center
+lies outside is zero. A note says how much of the grid that is, and the product's range_window entry holds the
+period and the fraction of the grid inside it. backproject and form_image take the samples as periodic.
 """
 import numpy as np
 
@@ -102,6 +109,71 @@ def _image_area(cphd, meta, reader=None):
     return io.ecf_to_local(ecf, meta), ref
 
 
+def _center_pulse(beam, ksub, pts):
+    """The pulse at which a moving beam's center passes each of the points pts [m, 3], as a pulse number that need
+    not be whole: beam(idx, pts) -> u [len(idx), m] is the beam's azimuth coordinate (0 at its center), evaluated at
+    the pulses ksub (a sorted subset); the pulse of the subset nearest the center is taken, and the crossing
+    between it and its neighbor on the other side of the center read linearly. A point the center never passes
+    takes the nearest pulse of the subset."""
+    u = beam(ksub, pts)
+    m = np.arange(u.shape[1])
+    i = np.argmin(np.abs(u), axis=0)
+    best = ksub[i].astype(np.float64)
+    for n in (np.minimum(i + 1, len(ksub) - 1), np.maximum(i - 1, 0)):
+        cross = (n != i) & (u[n, m] * u[i, m] < 0)
+        step = u[i, m] / np.where(cross, u[i, m] - u[n, m], 1.0)
+        best = np.where(cross, ksub[i] + step * (ksub[n] - ksub[i]), best)
+    return best
+
+
+def _range_window(img, wcen, width, ant, origin, nx, ny, spx, spy, e1, e2, center_pulse, notes, step=128):
+    """Pixels beyond the range window of the samples (io.range_window) set to zero, in place: a pixel is held when
+    its range from the antenna at the pulse of its beam center (center_pulse(points [m, 3]) -> pulse numbers, whole
+    or not; None: the middle pulse, a spotlight's) lies within half the period `width` of that pulse's center
+    wcen [P]. The
+    distance from the center, in half periods, is evaluated every `step` pixels and read bilinearly between; a
+    lattice of 17 by 17 points decides first whether any pixel comes near the window's edge, and a grid that
+    stays inside costs no more than that. A mosaic has already left such pixels without samples
+    (patches.patch_history), up to the sidelobes of what lies inside; a spotlight, formed from the periodic
+    samples, holds a repetition of the scene there. -> the fraction of the grid held (1.0, and the image
+    untouched, when all of it is)."""
+    def dist(gi, gj):
+        pts = (origin + (gi * spx)[:, None, None] * e1 + (gj * spy)[None, :, None] * e2).reshape(-1, 3)
+        if center_pulse is None:
+            k = np.full(len(pts), float(len(ant) // 2))
+        else:
+            k = np.concatenate([center_pulse(pts[a:a + 4096]) for a in range(0, len(pts), 4096)])
+        # the antenna and the period's center at the (fractional) pulse of the beam center: under a moving beam the
+        # period's center moves with the pulses, a centimeter a pulse and more
+        k0 = np.clip(np.floor(k).astype(np.int64), 0, len(ant) - 2)
+        f = (k - k0)[:, None]
+        a = ant[k0] * (1 - f) + ant[k0 + 1] * f
+        w = wcen[k0] * (1 - f[:, 0]) + wcen[k0 + 1] * f[:, 0]
+        return ((np.linalg.norm(pts - a, axis=1) - w) / (0.5 * width)).reshape(len(gi), len(gj))
+
+    if np.abs(dist(np.linspace(0, nx - 1, min(nx, 17)), np.linspace(0, ny - 1, min(ny, 17)))).max() < 0.98:
+        return 1.0
+    gi = np.unique(np.concatenate([np.arange(0, nx, step), [nx - 1]])).astype(np.float64)
+    gj = np.unique(np.concatenate([np.arange(0, ny, step), [ny - 1]])).astype(np.float64)
+    s = dist(gi, gj)
+    if np.abs(s).max() < 1.0:
+        return 1.0
+    held = 0
+    cols = np.stack([np.interp(np.arange(ny), gj, row) for row in s])               # [lattice rows, ny]
+    for i0 in range(0, nx, 1024):
+        ii = np.arange(i0, min(nx, i0 + 1024))
+        a = np.clip(np.searchsorted(gi, ii, side='right') - 1, 0, max(len(gi) - 2, 0))
+        b = np.minimum(a + 1, len(gi) - 1)
+        t = ((ii - gi[a]) / np.maximum(gi[b] - gi[a], 1.0))[:, None]
+        ok = np.abs(cols[a] * (1 - t) + cols[b] * t) < 1.0
+        img[i0:i0 + len(ii)][~ok] = 0
+        held += int(ok.sum())
+    frac = held / float(nx * ny)
+    notes.append(f'range window: the samples hold {width:.0f} m of slant range about each pulse\'s reference range '
+                 f'(c / (2 df)); {100 * (1 - frac):.0f}% of the grid lies beyond it and is left empty')
+    return frac
+
+
 def form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spacing=None, channel=0, patch=1024,
               azimuth_fraction=0.8, extent=None, height=None, precision='float32', target_db=-40.0, info=None,
               autofocus=False, troposphere=None, reader_options=None, axes='track', aperture='auto',
@@ -151,7 +223,9 @@ def form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spac
     phase_error (autofocus: per pulse, rad, else None), meta (read_cphd's), notes, and the geometry of the grid:
     plane ('ground'), axes, center [3] (local), height (the plane's, local z), graze (rad, at the center), pulses
     (first, last + 1 of the pulses read that were used), dsin (a moving beam's processed spread of the sine of the
-    look angle about each pulse's SRP, else None); with grid=: grid (fastsar.stack.as_grid's dict, ECEF), shift,
+    look angle about each pulse's SRP, else None), range_window (dict(width: the period of slant range the samples
+    hold, m; held: the fraction of the grid inside it, the rest being zero), or None for a reader that states no
+    window); with grid=: grid (fastsar.stack.as_grid's dict, ECEF), shift,
     source (the file) and form_options (the arguments that form it again)). Pixel (i, j) lies at
     origin + i spx e1 + j spy e2 in the local frame (io.local_to_ecf for ECF; products.geolocate for latitude and
     longitude)."""
@@ -252,12 +326,16 @@ def form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spac
                              "collection's azimuth: the grid's second axis is "
                              f'{np.degrees(np.arctan2(abs(los @ e1), los @ e2)):.0f} degrees from its line of sight')
     ref_r = np.asarray(meta['ref'], np.float64)
+    # the range window of the samples (io.range_window): the center of each pulse's period (one-way range), its width
+    rw = meta.get('range_window')
+    wcen, wwid = (None, None) if rw is None else (np.asarray(rw, np.float64), float(meta['range_period']))
     used = (0, P)
     if not isinstance(aperture, str):                 # the pulses given (a pair on one azimuth interval: fastsar.stack)
         lo_, hi_ = (int(v) for v in aperture)
         if not spot or not 0 <= lo_ < hi_ - 1 < P:
             raise ValueError(f'aperture={aperture!r}: pulses (first, last + 1) of the {P} of a spotlight collection')
         S, ant, srp, ref_r = S[lo_:hi_], ant[lo_:hi_], srp[lo_:hi_], ref_r[lo_:hi_]
+        wcen = None if wcen is None else wcen[lo_:hi_]
         used = (lo_, hi_)
         notes.append(f'aperture: pulses {lo_} to {hi_ - 1} of {P}')
         P = hi_ - lo_
@@ -272,6 +350,7 @@ def form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spac
             keep = np.nonzero(np.abs(ang) <= want / 2)[0]
             lo_, hi_ = int(keep[0]), int(keep[-1]) + 1
             S, ant, srp, ref_r = S[lo_:hi_], ant[lo_:hi_], srp[lo_:hi_], ref_r[lo_:hi_]
+            wcen = None if wcen is None else wcen[lo_:hi_]
             used = (lo_, hi_)
             notes.append(f'aperture: the central {hi_ - lo_} of {P} pulses ({np.degrees(want):.2f} of {np.degrees(np.ptp(ang)):.2f} '
                          'degrees) for square resolution; give spacing= or a sicd for the whole aperture')
@@ -387,6 +466,8 @@ def form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spac
                           f'history need about {need / 2**30:.0f} GiB of host memory, {avail / 2**30:.0f} GiB is available: '
                           'give a smaller extent= or a coarser spacing=')
     fx = dict(S=S, fmin=f0, df=df, ref=ref_r, band=(f0, f0 + K * df))
+    if wcen is not None:
+        fx['window'] = (wcen - ref_r, wwid)
     if spot:
         # phase reference to the grid center, a grid centered on it (as ImageFormer takes it)
         c = origin + (nx / 2.0) * spx * e1 + (ny / 2.0) * spy * e2
@@ -411,6 +492,7 @@ def form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spac
             if former.range_gate is not None:
                 notes.append(former.range_gate['note'])
         origin = c - (nx / 2.0) * spx * e1 - (ny / 2.0) * spy * e2
+        center_pulse = None
     else:
         sp = ((srp - ant) * d).sum(1) / np.linalg.norm(srp - ant, axis=1)        # beam center: each pulse's SRP
         if plan.get('beam_sine') is not None:         # or the antenna's boresight (process_cphd: moving.plan)
@@ -430,6 +512,12 @@ def form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spac
                                   awin='none' if awin == 'uniform' else awin, amask=awin in ('taylor', 'uniform'),
                                   umax=1.0 + float(plan.get('azimuth_pad') or 0.0), backend=backend,
                                   target_db=target_db, info=info)
+        ksub = np.unique(np.linspace(0, P - 1, min(P, 513)).astype(np.int64))
+
+        center_pulse = lambda pts: _center_pulse(beam, ksub, pts)
+    held = None
+    if wcen is not None:
+        held = _range_window(img, wcen, wwid, ant, origin, nx, ny, spx, spy, e1, e2, center_pulse, notes)
     # on a grid: the grid, and what forms the collection again on it displaced (stack.register)
     on_grid = {} if gl is None else dict(grid=gl['grid'], shift=gl['shift'], source=cphd, form_options=dict(
         sicd=sicd, mode=mode, backend=backend, window=window, channel=channel, patch=patch,
@@ -442,4 +530,4 @@ def form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spac
                     (awin, 'taylor' if window else 'uniform') if awin else None),
                 phase_error=phi if autofocus else None, meta=meta, notes=notes, plane='ground', axes=axes,
                 center=origin + (nx / 2.0) * spx * e1 + (ny / 2.0) * spy * e2, height=float(hz), graze=float(graze),
-                pulses=used, dsin=dsin, **on_grid)
+                pulses=used, dsin=dsin, range_window=None if wcen is None else dict(width=wwid, held=held), **on_grid)
