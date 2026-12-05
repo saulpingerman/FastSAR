@@ -19,6 +19,12 @@ was published on PyPI.
   on a GPU and then made the CPU JAX's default device handed arrays on the CPU to the CUDA gather, and CuPy raised
   a `TypeError` (a known issue of 0.3.1; `tests/test_pfa_paths.py::test_program_choice` failed so on GPU
   instances).
+- `tests/test_quicklook.py::test_cuda_gives_the_device_back` failed in the full suite on an L4, an A100 and an
+  H100 (a known issue of 0.3.1): it limited CuPy's pool to 1.08 times the plan's need, which the formation's
+  allocations passed on the L4 and the H100, and the competing transform it set up needed no work area on the
+  A100. It now finds on the GPU at hand the least room, from 1.08 times the need in steps of 4%, in which a
+  formation keeps every array on the device and runs, and makes the competing plan from a length that asks for a
+  work area there, at a batch whose work area exceeds what that room leaves beside the need.
 
 ## [0.3.1] - 2026-11-15
 

@@ -1149,12 +1149,42 @@ def test_cuda_streams_what_does_not_fit(spot, squinted, monkeypatch, megabytes):
     assert len(quick._cuda_plan(g, True, False, 1 << 10, 1 << 8)['kept']) == 4
 
 
+def _competing_plan(cp, pool, cache, more_than):
+    """cupy.fft's plan cache left holding another caller's plan whose work area exceeds `more_than` bytes, made with
+    the pool's limit lifted: the first of a few lengths whose transform asks cuFFT for a work area on this GPU (13,500
+    does on an L4, not on an A100; a prime length goes by Bluestein's algorithm, which always does), at the batch
+    that makes the area large enough -> (length, batch, bytes)."""
+    limit = pool.get_limit()
+    pool.set_limit(size=0)
+    try:
+        for n in (13500, 13499, 65521):
+            rows = 8
+            while rows * n * 8 <= 1 << 30:
+                cache.clear()
+                cp.fft.fft(cp.zeros((rows, n), cp.complex64), axis=1)
+                held = cache.get_curr_memsize()
+                if held > more_than:
+                    return n, rows, held
+                if not held:                                            # no work area at this length
+                    break
+                rows *= 2
+        pytest.fail(f'no transform of a length tried asks for a work area of {more_than} bytes on this GPU')
+    finally:
+        cp.cuda.get_current_stream().synchronize()
+        pool.free_all_blocks()
+        pool.set_limit(size=limit)
+
+
 @pytest.mark.cuda
 def test_cuda_gives_the_device_back():
     """A second formation in a process plans with the memory the first one had. On a device that just holds the
-    arrays (CuPy's pool limited to that, with transforms long enough for cuFFT to ask for work areas), both calls
-    keep everything on the device and the pool holds no more after the second than after the first; work areas
-    another caller left in CuPy's plan cache are released before an array would be kept on the host."""
+    arrays (CuPy's pool limited to the least room, in steps of 4% from 1.08 times what the plan needs, in which a
+    formation keeps every array on the device and runs: the pool's rounding and cuFFT's work areas differ by GPU,
+    so the room is measured on the GPU at hand, with transforms long enough for cuFFT to ask for work areas), both
+    calls keep everything on the device and the pool holds no more after the second than after the first; work
+    areas another caller left in CuPy's plan cache, more than the room leaves beside the plan's need, are released
+    before an array would be kept on the host."""
+    import gc
     import cupy as cp
     rng = np.random.default_rng(11)
     col = sim.make_collect(res=0.3, scene=3600.0, r0=30e3)
@@ -1166,26 +1196,49 @@ def test_cuda_gives_the_device_back():
     quick._cuda()                                                              # the kernels and tables, loaded
     cache.clear()
     limit = pool.get_limit()
+
+    def form(correct):
+        info = {}
+        img = quick._pfa(S, ant, col.fmin, col.df, *grid, correct=correct, complex_image=False, backend='cuda', info=info)
+        cp.cuda.get_current_stream().synchronize()
+        assert isinstance(img, cp.ndarray)
+        del img
+        return info
+
     try:
         for correct in (True, False):
             g = quick._geometry(ant, col.fmin, col.df, K, *grid, correct, **quick._cuda_lengths(correct))
             assert g['Kf'] > 20000                                             # a length with a work area
             need = next(b for b in range(1 << 20, 1 << 30, 1 << 16)
                         if not quick._cuda_plan(g, correct, False, b, b // 4)['kept'])
+            pool.set_limit(size=0)
             pool.free_all_blocks()
-            pool.set_limit(size=pool.used_bytes() + int(1.08 * need / 0.9))   # 8%: the pool's rounding and cuFFT's
-                                                                               # work areas differ by GPU (an L4 took 4%)
+            base = pool.used_bytes()
+            tried = []
+            for f in 1.08 * 1.04 ** np.arange(36):                             # up to 4.3 times the need
+                room = int(f * need / 0.9)
+                pool.set_limit(size=base + room)
+                try:
+                    info = form(correct)
+                except cp.cuda.memory.OutOfMemoryError as e:
+                    tried.append((round(float(f), 3), str(e)[:120]))
+                    del e
+                    gc.collect()                                               # the failed call's arrays (its threads'
+                    pool.free_all_blocks()                                     # futures hold the traceback)
+                    continue
+                if info.get('stream') is None:
+                    break
+                tried.append((round(float(f), 3), info['stream']))
+            else:
+                pytest.fail(f'no room up to 4.3 times the need ({need} bytes) formed with every array on the device: {tried}')
+            print(f"\ncorrect={correct}: need {need / 1e6:.2f} MB; room {room / 1e6:.2f} MB ({f:.2f} times the need over 0.9); "
+                  f"{len(tried)} smaller rooms ran out of the pool")
             seen = []
             for call in range(3):
                 if call == 2:                                                  # another caller's plan, with its work area
-                    rows = max(8, int(0.15 * need / (13500 * 8)) + 1)          # a work area of 15% of the need,
-                    cp.fft.fft(cp.zeros((rows, 13500), cp.complex64), axis=1)  # past the 8% the limit leaves
-                    assert cache.get_curr_memsize() > 0.09 * need                # beyond the 8% the limit leaves
-                info = {}
-                img = quick._pfa(S, ant, col.fmin, col.df, *grid, correct=correct, complex_image=False, backend='cuda', info=info)
-                cp.cuda.get_current_stream().synchronize()
-                assert isinstance(img, cp.ndarray)
-                del img
+                    n, rows, held = _competing_plan(cp, pool, cache, room - need / 0.9 + 0.05 * need)
+                    print(f'  a plan of {rows} transforms of {n} samples left in the cache: {held / 1e6:.2f} MB')
+                info = form(correct)
                 seen.append((info.get('stream'), info['device'], pool.used_bytes(), cache.get_curr_memsize()))
             assert [s[0] for s in seen] == [None] * 3, seen                    # nothing kept on the host, any call
             assert seen[0][1]['on_host'] == [] and seen[1][1] == seen[0][1] and seen[2][1] == seen[0][1], seen
