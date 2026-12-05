@@ -56,10 +56,12 @@ compressed signal block are refused. Two things the standard leaves open are set
 - the micro parameters `aFDOP`, `aFRR1`, `aFRR2`, which FastSAR does not apply to an FX file either: with them
   the delay axis is conjugate to the received frequency `(1 + aFDOP) fx`, a factor within 1e-5 of one.
 
-The transform costs one FFT of the vector's length per pulse, on all cores, in the same pass that reads the file;
-the CUDA quick look sends the file's own samples up and transforms them on the GPU. A quick look of a TOA file
-reads the pulses of its cut whole, since a band is cut from whole vectors: the saving of the frequency cut in
-bytes read is an FX file's alone. No vendor publishes TOA files that we could find (Capella, Umbra and ICEYE
+The transform costs one FFT of the vector's length per pulse, on the host's threads, in the same pass that reads
+the file: a read takes about twice an FX file's (0.60 s against 0.29 s for 10,000 pulses of 36,450 delay samples
+on 12 threads). The CUDA quick look sends the file's own samples up and transforms them on the GPU (0.15 s
+against 0.08 s for a 2,048-pixel look of those pulses). A quick look of a TOA file reads the pulses of its cut
+whole, since a band is cut from whole vectors: the saving of the frequency cut in bytes read is an FX file's
+alone. No vendor publishes TOA files that we could find (Capella, Umbra and ICEYE
 open data are FX); the reader was checked on simulated collections written in both domains
 (`sim.write_cphd(domain='TOA')`), whose images agree to float32 rounding, and on a Capella spotlight rewritten
 in the TOA domain.

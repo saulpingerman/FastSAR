@@ -21,8 +21,8 @@ was published on PyPI.
   tpu backend needs nothing of its own; no TPU ran a TOA file. The transform is one FFT per pulse on the host's
   threads in the pass that reads the file: a read takes about twice an FX file's (0.60 s against 0.29 s for
   10,000 pulses of 36,450 samples on 12 threads). The CUDA quick look sends the file's own samples up and
-  transforms them on the GPU. A quick look reads the pulses of its cut whole, since a band is cut from whole
-  vectors. `samples=` counts in the frequencies kept, and `meta['domain']` says which domain the file is in. A
+  transforms them on the GPU (a 2,048-pixel look of those pulses in 0.15 s, against 0.08 s from the FX file).
+  A quick look reads the pulses of its cut whole, since a band is cut from whole vectors. `samples=` counts in the frequencies kept, and `meta['domain']` says which domain the file is in. A
   TOA file of CPHD 0.3, one sampled more coarsely than its band, and one with a compressed signal block are
   refused. No public TOA file was found to check against (the open Capella, Umbra and ICEYE files are FX).
 - `fastsar.toa`: `to_fx` (TOA vectors as a NumPy, CuPy or JAX array to frequency samples on the array's device),
