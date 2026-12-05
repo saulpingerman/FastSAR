@@ -23,11 +23,22 @@ along e2 to the slant ranges (resample.warp: FFT oversampling by two and a Kaise
 spacings this takes from the exact spectrum of the collection at points of the scene. to_ground is the reverse,
 for complex images or, with a cubic kernel, detected ones.
 
-Devices. deramp, to_slant and to_ground work where the image is: a NumPy array on the host, a CuPy array on its
-GPU (kernels in double: resample_cuda; their blocks are sized to the free device memory, _xp.cuda_block, and the
-intermediate image of a resampling is kept on the host when the device cannot hold it), a JAX array on JAX's
-device (float32 throughout, as a TPU needs: resample_jax), and the product holds an array of the same kind. The
-maps are computed on the host at the knots.
+Squint. The slant rectangle that bounds a ground rectangle is larger than its outline wherever the collection is
+squinted: lines across the line of sight on the ground keep their range and so lie along the slant azimuth, while
+lines along it cross the slant plane's range lines at an angle. to_slant leaves the slant pixels whose ground point
+lies outside the ground image at 0. footprint gives the ground rectangle on the same axes that holds the whole
+outline of a slant rectangle, the image to form when those corners are wanted (process_cphd(fill=True)), and
+unambiguous the extents about the scene center past which a backprojected image repeats the scene (its azimuth
+ambiguities, from the pulse spacing), where a fill stops.
+
+Detected products. regrid moves a slant-plane image to another sampling of its own plane (the same axes and scene
+center point; square pixels for a display product), with a cubic kernel for a detected image.
+
+Devices. deramp, to_slant, to_ground and regrid work where the image is: a NumPy array on the host, a CuPy array
+on its GPU (kernels in double: resample_cuda; their blocks are sized to the free device memory, _xp.cuda_block,
+and the intermediate image of a resampling is kept on the host when the device cannot hold it), a JAX array on
+JAX's device (float32 throughout, as a TPU needs: resample_jax), and the product holds an array of the same kind.
+The maps are computed on the host at the knots.
 """
 import numpy as np
 
@@ -36,7 +47,7 @@ from . import _xp, resample
 C = 299792458.0
 
 __all__ = ['coa', 'slant_frame', 'ground_to_slant', 'slant_to_ground', 'sampling', 'support', 'deramp', 'to_slant',
-           'to_ground']
+           'to_ground', 'regrid', 'footprint']
 
 
 def _unit(v):
@@ -239,6 +250,60 @@ def _slant_bounds(out, margin=0):
     return a.min(), a.max(), r.min(), r.max()
 
 
+def _outline(bounds, n=129):
+    """Points [4 n, 2] along the edges of a rectangle (lo1, hi1, lo2, hi2)."""
+    a0, a1, b0, b1 = (float(v) for v in bounds)
+    t = np.linspace(0.0, 1.0, n)
+    return np.concatenate([np.stack([a0 + (a1 - a0) * t, np.full(n, b0)], -1),
+                           np.stack([np.full(n, a1), b0 + (b1 - b0) * t], -1),
+                           np.stack([a1 - (a1 - a0) * t, np.full(n, b1)], -1),
+                           np.stack([np.full(n, a0), b1 - (b1 - b0) * t], -1)])
+
+
+def unambiguous(ant, center, e1, e2, f_hi, df):
+    """The extents (m) on the ground about center [3] that the sampling of a spotlight collection leaves
+    unambiguous: (across, along) the line of sight, along horizontal axes e1 (across) and e2 (along). ant [P, 3]:
+    the antenna positions of the pulses used, in order; f_hi: the highest frequency; df: the frequency step.
+
+    Across: the spatial frequency along e1 steps by (2 f / c) d(u.e1) from one pulse to the next (u the unit vector
+    from the antenna to center), so an image along e1 repeats every c / (2 f_hi d(u.e1)): a ground point farther
+    than half of that from the center shows the scene's azimuth ambiguities, as brightly as the scene itself,
+    defocused (backprojection reproduces the aliased history it samples there). The step is the 99th percentile
+    of the pulses' steps: a pulse missing here and there (two of 5,202 in an Umbra collection, a step twice the
+    others) adds no repetition of its own. Along: the frequency step does the same in range, every
+    c / (2 df max|u.e2|)."""
+    u = np.asarray(center, np.float64) - np.asarray(ant, np.float64)
+    u /= np.linalg.norm(u, axis=1, keepdims=True)
+    ux = u @ np.asarray(e1, np.float64)
+    step = float(np.quantile(np.abs(np.diff(ux)), 0.99)) if len(ux) > 1 else 0.0
+    across = C / (2 * float(f_hi) * step) if step > 0 else np.inf
+    return across, C / (2 * float(df) * float(np.abs(u @ np.asarray(e2, np.float64)).max()))
+
+
+def footprint(fr, center, e1, e2, bounds, pad=0.0):
+    """The slant rectangle of a ground rectangle, and the ground rectangle that holds the first's whole outline.
+
+    fr: the slant frame (slant_frame). center, e1, e2 [3]: a point of the ground plane (local, its height the
+    plane's) and horizontal orthonormal axes in it (form_cphd(axes='los')'s). bounds: (x0, x1, y0, y1), m from
+    center along e1 and e2. pad: m added to the slant rectangle on each side for the second (to_slant's grid
+    reaches up to a pixel past its bounds).
+    -> (slant, ground): slant = (a0, a1, r0, r1), the bounding rectangle of the ground rectangle in the slant plane
+    (m from the SCP along azimuth and range, to_slant's bounds); ground = (x0, x1, y0, y1), the bounding rectangle,
+    on the same ground axes, of the ground points that the slant rectangle (padded) shows, which holds the ground
+    rectangle given. A ground image formed over the second (and its interpolation margin) leaves no pixel of the
+    first at 0 in to_slant. The map between the planes carries edges to edges, so the outlines decide both."""
+    c, e1, e2 = (np.asarray(v, np.float64) for v in (center, e1, e2))
+    xy = _outline(bounds)
+    a, r = ground_to_slant(fr, c + xy[:, :1] * e1 + xy[:, 1:] * e2)
+    slant = (float(a.min()), float(a.max()), float(r.min()), float(r.max()))
+    ar = _outline((slant[0] - pad, slant[1] + pad, slant[2] - pad, slant[3] + pad))
+    g = slant_to_ground(fr, ar[:, 0], ar[:, 1], c[2]) - c
+    x, y = g @ e1, g @ e2
+    b = [float(v) for v in bounds]
+    return slant, (min(b[0], float(x.min())), max(b[1], float(x.max())), min(b[2], float(y.min())),
+                   max(b[3], float(y.max())))
+
+
 def _slant_shape(spacing, bounds):
     """The SCP's pixel (i0, j0) and the shape (na, nr) of the slant grid of to_slant."""
     sa, sr = (float(v) for v in np.broadcast_to(np.asarray(spacing, np.float64), (2,)))
@@ -333,6 +398,71 @@ def to_slant(out, spacing, bounds=None, *, margin=0, valid=None, taps=8, knots=3
                plane='slant', scp=scp, scp_pixel=(i0, j0), baseband=True, support=(sup['k1'], sup['k2']),
                bandwidth=(sup['k1_mid'][1] - sup['k1_mid'][0], sup['k2'][1] - sup['k2'][0]),
                ground=dict(origin=o, e1=e1, e2=e2, spx=spx, spy=spy, shape=(nx, ny), margin=mg))
+    return res
+
+
+def _regrid_shape(spacing, bounds):
+    """The scene center point's pixel (k0, l0) and the shape (m0, m1) of regrid's grid: the pixels of that spacing,
+    one of them on the scene center point, within the bounds."""
+    pa, pr = (float(v) for v in np.broadcast_to(np.asarray(spacing, np.float64), (2,)))
+    a0, a1, r0, r1 = (float(v) for v in bounds)
+    eps = 1e-9
+    k0, l0 = int(np.floor(-a0 / pa + eps)), int(np.floor(-r0 / pr + eps))
+    m0, m1 = k0 + int(np.floor(a1 / pa + eps)) + 1, l0 + int(np.floor(r1 / pr + eps)) + 1
+    if m0 < 2 or m1 < 2:
+        raise ValueError(f'bounds {tuple(bounds)} hold no pixel at spacing {pa} x {pr} m')
+    return (k0, l0), (m0, m1)
+
+
+def regrid(out, spacing, bounds=None, *, kernel=None, taps=8, pad=None, _cuda=None, _jax=None):
+    """A slant-plane image (to_slant's output, or one derived from it on the same grid: detected, apodized) on
+    another grid of its plane: the same axes and scene center point, the spacing given.
+
+    spacing: (azimuth, range) in m, or one number for square pixels. bounds: (a0, a1, r0, r1), the extent in m
+    from the scene center point; default the image's own. The grid holds the scene center point as a pixel and only
+    pixels within the bounds (rounded inward). kernel: 'cubic' (default for a real image), 'linear' or 'sinc'
+    (default for a complex one, which the new spacing must then sample); taps, pad: resample.lines's. Each axis is
+    one pass of the resampler, along azimuth at each range sample and then along range, with positions linear in
+    the pixel index. Pixels whose source is outside the image are 0.
+    -> the product dict on the new grid (plane 'slant', scp_pixel the scene center point's pixel)."""
+    if out.get('plane') != 'slant':
+        raise ValueError('regrid takes a slant-plane image')
+    img = out['image']
+    dev = resample._device(img)
+    kw_dev = {}
+    if _cuda is not None:                                            # process_cphd's placement (memory.cuda_plan)
+        from . import resample_cuda as dev
+        kw_dev = dict(place=(_cuda['mid'], _cuda['out']))
+    elif _jax is not None:
+        from . import resample_jax as dev
+        kw_dev = dict(place=(_jax['mid'], _jax['out']))
+    if dev is None:
+        img = np.asarray(img)
+    na, nr = img.shape
+    (i0, j0), sa, sr = out['scp_pixel'], float(out['spx']), float(out['spy'])
+    pa, pr = (float(v) for v in np.broadcast_to(np.asarray(spacing, np.float64), (2,)))
+    if not (pa > 0 and pr > 0):
+        raise ValueError(f'spacing must be positive lengths in meters, got {spacing!r}')
+    if bounds is None:
+        bounds = (-i0 * sa, (na - 1 - i0) * sa, -j0 * sr, (nr - 1 - j0) * sr)
+    (k0, l0), (m0, m1) = _regrid_shape((pa, pr), bounds)
+    if kernel is None:
+        kernel = 'cubic' if np.isrealobj(img) else 'sinc'
+    # source index = (new index - new SCP pixel) x new spacing / old spacing + old SCP pixel, on each axis
+    sx, sy = pa / sa, pr / sr
+    pos0 = resample.KnotMap(np.array([0.0, max(nr - 1, 1)]), np.array([0.0, m0 - 1.0]),
+                            np.tile(np.array([i0 - k0 * sx, i0 + (m0 - 1 - k0) * sx]), (2, 1)), m0)
+    pos1 = resample.KnotMap(np.array([0.0, m0 - 1.0]), np.array([0.0, m1 - 1.0]),
+                            np.tile(np.array([j0 - l0 * sy, j0 + (m1 - 1 - l0) * sy]), (2, 1)), m1)
+    kw = dict(kernel=kernel, pad=pad) if kernel != 'sinc' else dict(kernel='sinc', taps=taps, pad=pad)
+    res = {k: v for k, v in out.items() if k != 'image'}
+    if _cuda is not None or _jax is not None:                        # the image is given up: freed after pass 1
+        img, out['image'] = [img], None
+    img = dev.warp(img, pos0, pos1, (m0, m1), **kw, **kw_dev) if dev is not None else \
+        resample.warp(img, pos0, pos1, (m0, m1), **kw)
+    scp = np.asarray(out['scp'], np.float64)
+    e1, e2 = np.asarray(out['e1'], np.float64), np.asarray(out['e2'], np.float64)
+    res.update(image=img, origin=scp - k0 * pa * e1 - l0 * pr * e2, spx=pa, spy=pr, scp_pixel=(k0, l0))
     return res
 
 

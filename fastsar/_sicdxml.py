@@ -582,10 +582,35 @@ def image_to_ground(sm, im_points, projection_type='HAE', hae0=None, gref=None, 
         return _to_plane(r, rdot, a, v, gref, uz).reshape(shape + (3,))
     if kind != 'HAE':
         raise ValueError(f"projection_type {projection_type!r}: 'HAE' or 'PLANE'")
-    ref_hae = float(_geodetic(m.scp)[2])
+    return _to_hae(r, rdot, a, v, m.scp, hae0, tolerance, max_iterations).reshape(shape + (3,))
+
+
+def plane_to_hae(points, t_coa, arp, scp, hae0=None, tolerance=1e-6, max_iterations=20):
+    """The points of the surface of constant height above the ellipsoid that points [..., 3] (ECF) of an image
+    plane stand for: the same range and range rate from the aperture at the center of aperture time t_coa (one
+    time; arp: the X, Y, Z polynomial coefficients of the aperture position against time). This is the projection
+    of a SICD PLANE grid or of a SIDD PlaneProjection, on any plane. hae0: the height, default the scene center
+    point scp's [3] (ECF)."""
+    p = np.asarray(points, np.float64)
+    shape = p.shape[:-1]
+    p = p.reshape(-1, 3)
+    a = np.array([_polyval(np.asarray(c, np.float64), float(t_coa)) for c in arp])
+    v = np.array([_polyval(np.polynomial.polynomial.polyder(np.asarray(c, np.float64)), float(t_coa))
+                  if len(c) > 1 else 0.0 for c in arp])
+    d = a[None] - p
+    r = np.linalg.norm(d, axis=1)
+    a, v = np.broadcast_to(a, p.shape), np.broadcast_to(v, p.shape)
+    return _to_hae(r, np.einsum('ij,ij->i', v, d) / r, a, v, np.asarray(scp, np.float64), hae0, tolerance,
+                   max_iterations).reshape(shape + (3,))
+
+
+def _to_hae(r, rdot, a, v, scp, hae0, tolerance, max_iterations):
+    """Points [n, 3] (ECF) of range r and range rate rdot [n] from the aperture a [n, 3] moving at v [n, 3], at the
+    height hae0 above the ellipsoid (default the scene center point scp's), NaN where there is none."""
+    ref_hae = float(_geodetic(scp)[2])
     hae0 = ref_hae if hae0 is None else float(hae0)
-    uz = _up(m.scp)
-    g = np.broadcast_to(m.scp - (ref_hae - hae0) * uz, a.shape).copy()
+    uz = _up(scp)
+    g = np.broadcast_to(scp - (ref_hae - hae0) * uz, a.shape).copy()
     # planes tangent to the height surface, each through the last point moved to the height (Volume 3: projection
     # to a surface of constant height); the plane's normal follows the point, so the iteration ends on the surface
     uzn = np.broadcast_to(uz, a.shape).copy()
@@ -607,7 +632,7 @@ def image_to_ground(sm, im_points, projection_type='HAE', hae0=None, gref=None, 
         llh = _geodetic(p[ok])
         llh[:, 2] = hae0
         out[ok] = _ecf(llh)
-    return out.reshape(shape + (3,))
+    return out
 
 
 def ground_to_image(sm, coords, tolerance=1e-4, max_iterations=20):

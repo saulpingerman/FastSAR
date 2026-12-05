@@ -182,6 +182,92 @@ def test_to_ground(scene):
         planes.to_ground(out, g['origin'], g['e1'], g['e2'], px, n)
 
 
+def test_footprint(scene):
+    """The slant rectangle of a ground rectangle (to_slant's bounds) and the ground rectangle that shows all of it:
+    under squint the first holds ground outside the second, and the second holds every ground point of the first."""
+    out, fr = scene['out'], scene['fr']
+    nx, ny, o, e1, e2, spx, spy = planes._grid(out)
+    c = planes._scp(out)
+    b = ((o - c) @ e1, (o - c) @ e1 + (nx - 1) * spx, (o - c) @ e2, (o - c) @ e2 + (ny - 1) * spy)
+    sb, gb = planes.footprint(fr, c, e1, e2, b)
+    assert np.allclose(sb, planes._slant_bounds(out), atol=1e-3)
+    A, R = np.meshgrid(np.linspace(sb[0], sb[1], 301), np.linspace(sb[2], sb[3], 301), indexing='ij')
+    g = planes.slant_to_ground(fr, A, R, c[2]) - c
+    x, y = g @ e1, g @ e2
+    assert x.min() >= gb[0] - 1e-6 and x.max() <= gb[1] + 1e-6 and y.min() >= gb[2] - 1e-6 and y.max() <= gb[3] + 1e-6
+    assert max(abs(x.min() - gb[0]), abs(x.max() - gb[1])) < 0.05 * spx      # and no larger than that
+    outside = (x < b[0]) | (x > b[1]) | (y < b[2]) | (y > b[3])
+    assert 0.05 < outside.mean() < 0.5 and gb[0] < b[0] - 5 and gb[1] > b[1] + 5
+    sp, gp = planes.footprint(fr, c, e1, e2, b, pad=2.0)                 # the padded rectangle's ground
+    assert sp == sb and gp[0] < gb[0] and gp[1] > gb[1] and gp[2] < gb[2] and gp[3] > gb[3]
+
+
+def test_unambiguous_extent(tmp_path):
+    """The pulse spacing's unambiguous extent across the line of sight: a backprojected image that reaches past it
+    repeats each target there (defocused), and nowhere closer."""
+    col = sim.make_collect(res=0.5, scene=60.0, r0=6e3, graze_deg=35.0)
+    tg = np.array([[0.0, 0.0, 0.0], [10.0, 12.0, 0.0]])
+    path = str(tmp_path / 'c.cphd')
+    sim.write_cphd(path, col, sim.simulate(col, tg, np.ones(2)), LAT, LON, H0, heading=HEADING, scene=60.0)
+    got = {}
+
+    def plan(g):
+        got.update(g)
+        return dict(spacing=(0.4, 0.4), bounds=(-150.0, 150.0, -30.0, 30.0))
+    o = fastsar.form_cphd(path, axes='los', window=False, backend='cpu', _plan=plan)
+    K = got['S'].shape[1]
+    ua, ur = planes.unambiguous(got['ant'], got['center'], got['e1'], got['e2'], got['fmin'] + (K - 1) * got['df'],
+                                got['df'])
+    assert 90 < ua < 120 and ur > 100                                # make_collect: 1.77 times the scene
+    a = np.abs(o['image'])
+    for t in io.ecf_to_local(sim.to_ecf(tg, LAT, LON, H0, HEADING), o['meta']):
+        x, y = (t - o['origin']) @ o['e1'] / o['spx'], (t - o['origin']) @ o['e2'] / o['spy']
+        i, j = int(round(x)), int(round(y))
+        for k in (-1, 1):
+            xe = x + k * ua / o['spx']
+            w = a[int(round(xe)) - 12:int(round(xe)) + 13, j - 6:j + 7]
+            u = np.unravel_index(np.argmax(w), w.shape)[0] + int(round(xe)) - 12
+            assert abs(u - xe) < 0.03 * ua / o['spx'] and w.max() > 0.1 * a[i, j], (k, u - xe, w.max() / a[i, j])
+            h = int(round(x + k * 0.5 * ua / o['spx']))
+            mid = a[h - 12:h + 13, j - 6:j + 7]
+            assert mid.max() < 0.01 * a[i, j]                        # half way: nothing
+
+
+def test_regrid(scene):
+    """A detected slant image on square pixels of its plane (cubic): the targets where the slant plane's map puts
+    them; a complex image on its own grid (sinc) is itself; bounds keep the pixels within them."""
+    out, b, tg, fr = scene['out'], scene['b'], scene['tg'], scene['fr']
+    s2 = planes.to_slant(out, (0.48 / b['ba'], 0.48 / b['br']), margin=24)
+    det = dict(s2, image=np.abs(s2['image']))
+    px = 0.2
+    sq = planes.regrid(det, px)
+    assert sq['plane'] == 'slant' and sq['spx'] == sq['spy'] == px and sq['image'].dtype == np.float32
+    k0, l0 = sq['scp_pixel']
+    assert np.allclose(sq['origin'] + k0 * px * sq['e1'] + l0 * px * sq['e2'], sq['scp'])
+    assert np.allclose(sq['e1'], s2['e1']) and np.allclose(sq['e2'], s2['e2'])
+    i0, j0 = s2['scp_pixel']
+    extent = np.array([-i0 * s2['spx'], (s2['image'].shape[0] - 1 - i0) * s2['spx'],
+                       -j0 * s2['spy'], (s2['image'].shape[1] - 1 - j0) * s2['spy']])
+    got = np.array([-k0 * px, (sq['image'].shape[0] - 1 - k0) * px, -l0 * px, (sq['image'].shape[1] - 1 - l0) * px])
+    assert np.all(got[[0, 2]] >= extent[[0, 2]] - 1e-9) and np.all(got[[1, 3]] <= extent[[1, 3]] + 1e-9)
+    assert np.all(np.abs(got - extent) < px)
+    a, r = planes.ground_to_slant(fr, tg)
+    for k in range(len(tg)):
+        ie, je = a[k] / px + k0, r[k] / px + l0
+        m = quality.point_target(sq['image'], (int(round(ie)), int(round(je))), px, px, half=16)
+        assert abs(m['i'] - ie) < 0.25 and abs(m['j'] - je) < 0.25, (k, m['i'] - ie, m['j'] - je)
+    same = planes.regrid(s2, (s2['spx'], s2['spy']))
+    assert same['image'].shape == s2['image'].shape and same['scp_pixel'] == s2['scp_pixel']
+    assert np.abs(same['image'] - s2['image']).max() < 1e-4 * np.abs(s2['image']).max()
+    cut = planes.regrid(det, px, bounds=(-30.0, 40.0, -20.0, 25.0))
+    k0, l0 = cut['scp_pixel']
+    assert (k0, l0) == (150, 100) and cut['image'].shape == (351, 226)
+    with pytest.raises(ValueError, match='slant-plane'):
+        planes.regrid(out, px)
+    with pytest.raises(ValueError, match='no pixel'):
+        planes.regrid(det, px, bounds=(0.01, 0.02, 0.0, 1.0))
+
+
 DEVICES = [pytest.param('cupy', marks=pytest.mark.cuda), 'jax', 'jax-blocks']
 
 
@@ -255,6 +341,10 @@ def test_on_device(lib, need, jax_path):
     for kernel in ('cubic', 'sinc'):
         bk, bd = (planes.to_ground(o, g['origin'], g['e1'], g['e2'], 0.3, (800, 700), kernel=kernel) for o in (det, dd))
         assert bk['image'].dtype == np.float32
+        _close(bd['image'], bk['image'], lib, tol, rms)
+    for kernel, img in (('cubic', (det, dd)), ('sinc', (sl, sd))):  # regrid: square pixels of the slant plane
+        bk, bd = (planes.regrid(o, 0.2, kernel=kernel) for o in img)
+        assert bk['image'].shape == bd['image'].shape and bk['scp_pixel'] == bd['scp_pixel']
         _close(bd['image'], bk['image'], lib, tol, rms)
     planes.deramp(ref, sign=+1), planes.deramp(dev, sign=+1)
     assert not dev['baseband']

@@ -22,11 +22,18 @@ black_sigma0_db (-10 dB) sinks into the noise and the ambiguities (fastsar.rgiqe
 quality equation on the collection's own antenna pattern and noise; the RNIIRS kinds use the equation's own
 reference scene of 0 dB). The impulse response is the same over the whole image, the noise-equivalent sigma zero
 rises toward the edges, and pixels of the rectangular array outside the area are 0.
-Plane. 'ground' (the default) or 'slant' (a spotlight SICD). The image is always formed on the ground plane, on
-axes along the line of sight; a ground-plane SICD is the image as formed, a slant-plane SICD is that image
-resampled (fastsar.planes), and a SIDD is detected on the slant plane and projected to the ground. The one SICD
-that is on the slant plane without being asked is the apodized one (weighting='sva' with no plane given), since
-apodization runs there; a note in the product says so.
+Plane. 'ground' (the default) or 'slant' (a spotlight). The image is always formed on the ground plane, on axes
+along the line of sight; a ground-plane SICD is the image as formed, a slant-plane SICD is that image resampled
+(fastsar.planes). A SIDD is detected on the slant plane and projected to square ground pixels, or with
+plane='slant' resampled to square pixels of the slant plane (planes.regrid), which its plane projection then
+describes. The one SICD that is on the slant plane without being asked is the apodized one (weighting='sva' with
+no plane given), since apodization runs there; a note in the product says so.
+Fill (slant plane). The slant rectangle that bounds the area is larger than the area wherever the collection is
+squinted, and by default its pixels outside the ground formed are 0. fill=True forms the ground image over the
+footprint of the whole rectangle (planes.footprint) so that they hold image, as far as the extents the
+collection's sampling leaves unambiguous about the scene center (planes.unambiguous): beyond those the image would
+repeat the scene (its azimuth ambiguities, as bright as the scene), and they stay 0, with a note. The cost is the
+formation of the larger ground image; the scene center point and the axes are those of the product without fill.
 Autofocus. 'quadratic' (one quadratic phase error over the aperture, by map drift), 'pga', 'spatially_variant'
 or 'spatially_variant_pga' (a phase error that varies over the scene), or False (fastsar.autofocus.image_autofocus).
 Weighting. 'uniform' (none: the default for a SICD, which leaves the choice of an apodization to whoever uses the
@@ -92,7 +99,7 @@ def process_cphd(cphd, output=None, *, product='sicd', area='tasked', plane=None
                  remap='nrl', remap_args=None, spacing=None, extent=None, sicd=None, mode='auto', backend='auto',
                  precision='float32', shadows_down=True, nesz_db=None, scene_sigma0_db=-10.0, black_sigma0_db=-10.0,
                  height=None, channel=0, troposphere=None, reader_options=None, target_db=-40.0,
-                 dem=None, geoid=None, grid=None):
+                 dem=None, geoid=None, grid=None, fill=False):
     """Form the image of a CPHD collection and write it as a SICD or a SIDD (see the module docstring).
 
     cphd: path. output: the file to write (NITF), or None to return the product without writing it.
@@ -101,8 +108,13 @@ def process_cphd(cphd, output=None, *, product='sicd', area='tasked', plane=None
         the slant plane; a note says so). The default SICD is therefore a ground-plane
         SICD (Grid.Type PLANE, Grid.ImagePlane GROUND: the image as formed, rows along ground range away from the
         radar, columns so that the array is the view from above). Most producers deliver slant-plane SICDs, and
-        plane='slant' (a spotlight SICD only) gives one; a tool that assumes a slant plane without reading
-        Grid.ImagePlane needs it.
+        plane='slant' (a spotlight only) gives one; a tool that assumes a slant plane without reading
+        Grid.ImagePlane needs it. A SIDD with plane='slant' is on square pixels of the slant plane (its
+        PlaneProjection's product plane), rows along slant range away from the radar.
+    fill: for a slant-plane product (plane='slant', or an apodized SICD), form the ground over the footprint of the
+        whole slant rectangle, so that its corners hold image where the collection images the ground without
+        ambiguity (see the module docstring; the notes say how much more ground was formed and what stays 0).
+        False (the default): the pixels outside the ground of the area are 0. Refused for a ground-plane product.
     autofocus: 'quadratic', 'pga', 'spatially_variant', 'spatially_variant_pga' or False; None: 'quadratic'. A
         moving beam takes 'quadratic' and 'spatially_variant' (fastsar.moving.autofocus).
     weighting: 'uniform', 'taylor' or 'sva'; None: 'uniform' for a SICD (no weighting: an apodization can still be
@@ -113,10 +125,10 @@ def process_cphd(cphd, output=None, *, product='sicd', area='tasked', plane=None
     remap, remap_args: the SIDD's remap and its parameters (fastsar.sidd.to_display). shadows_down: lay a SIDD out
         with range increasing down the rows (False: the grid's own layout).
     spacing: the product's pixel spacing in meters: (azimuth, range) on the slant plane, (across, along the line of
-        sight) for a ground-plane SICD, one number (square pixels) for a ground-plane SIDD, (along, across) the
+        sight) for a ground-plane SICD, one number (square pixels) for a SIDD, (along, across) the
         track for a moving beam. None: 0.96 of the
-        reciprocal of the bandwidth for a complex product (half of it with 'sva'), 0.7 of the finer ground
-        resolution for a SIDD. Without a spacing or a vendor sicd, a spotlight uses the central part of the
+        reciprocal of the bandwidth for a complex product (half of it with 'sva'), 0.7 of the finer resolution of
+        its plane for a SIDD. Without a spacing or a vendor sicd, a spotlight uses the central part of the
         aperture that makes the azimuth resolution the ground range resolution (form_cphd's aperture='auto').
     extent: the tasked area's sides in meters about the scene center, for a collection that states no image area
         (and in place of the one it states): (across, along) the line of sight for a spotlight, (along, across)
@@ -179,6 +191,12 @@ def process_cphd(cphd, output=None, *, product='sicd', area='tasked', plane=None
             raise ValueError(f"remap {remap!r}: one of {sorted(k for k in _remap.REMAPS if k != 'linear')}, or a function")
     if weighting == 'sva' and product == 'sicd' and spacing is not None:
         raise ValueError("weighting='sva' sets the slant spacing itself (twice Nyquist): leave spacing=None")
+    if not isinstance(fill, (bool, np.bool_)):
+        raise ValueError(f'fill must be True or False, got {fill!r}')
+    fill = bool(fill)
+    if fill and (plane == 'ground' or (plane is None and not (product == 'sicd' and weighting == 'sva'))):
+        raise ValueError('fill=True fills the corners of a slant-plane product: give plane=\'slant\' (a ground-plane '
+                         'product is the ground rectangle itself)')
     if grid is not None:                                             # the grid is the area, the plane and the sampling
         for name, v, ok, why in (
                 ('area', area, isinstance(area, str) and area == 'tasked', 'the grid is the processed area'),
@@ -225,8 +243,9 @@ def process_cphd(cphd, output=None, *, product='sicd', area='tasked', plane=None
                               "applied: it sets its own sampling, and the image is formed on the grid given. The "
                               "image has weighting='taylor' instead.")
         if not spot:
-            if plane == 'slant':
-                raise ValueError(f'plane={plane!r} is for spotlight collections; this one has a moving beam')
+            if plane == 'slant' or fill:
+                raise ValueError(f"plane='slant'{' and fill=True' if fill else ''} are for spotlight collections; this "
+                                 'one has a moving beam')
             from . import moving
             return moving.plan(g, st, dict(
                 product=product, weighting=wt, fallback=None if weighting or grid is not None else 'taylor',
@@ -265,8 +284,6 @@ def process_cphd(cphd, output=None, *, product='sicd', area='tasked', plane=None
         if product == 'sicd' and pl == 'ground' and wt == 'sva':
             raise ValueError("weighting='sva' is applied on the slant plane, so a ground-plane SICD cannot have it: "
                              "leave plane unset or give plane='slant'")
-        if product == 'sidd' and pl == 'slant':
-            raise ValueError("a SIDD is written on the ground plane: plane='ground'")
         from . import rgiqe
         K = g['S'].shape[1]
         band = (g['fmin'], g['fmin'] + (K - 1) * g['df'])
@@ -329,8 +346,53 @@ def process_cphd(cphd, output=None, *, product='sicd', area='tasked', plane=None
                                       f'({need[0]:.3f} x {need[1]:.3f} m): the image is aliased')
         m = _MARGIN if via_slant else 0
         st.update(spot=True, plane=pl, weighting=wt, autofocus=af, sampling=s, bounds=b, kept=kept, valid=valid,
-                  via_slant=via_slant, margin=m, ground=(c, e1, e2))
-        return dict(spacing=sp, bounds=(b[0] - m * sp[0], b[1] + m * sp[0], b[2] - m * sp[1], b[3] + m * sp[1]),
+                  via_slant=via_slant, margin=m, ground=(c, e1, e2), data_bounds=b)
+        formed = b
+        if fill:
+            # the ground image over the whole footprint of the slant rectangle, sampled for that larger area; the
+            # scene center point stays the one of the image without fill (the center pixel of form_cphd's grid
+            # over the area), so that the slant grid is the same and only its corners change
+            bm = np.array([b[0] - m * sp[0], b[1] + m * sp[0], b[2] - m * sp[1], b[3] + m * sp[1]])
+            a1, a2 = c @ e1 + bm[:2], c @ e2 + bm[2:]                # form_cphd's grid over the area (cphd.py)
+            n0 = (int(np.ceil((a1.max() - a1.min()) / sp[0])) + 1, int(np.ceil((a2.max() - a2.min()) / sp[1])) + 1)
+            scp = c + bm[0] * e1 + bm[2] * e2 + (n0[0] // 2) * sp[0] * e1 + (n0[1] // 2) * sp[1] * e2
+            # padded by the coarsest slant pixel the product can have: its grid reaches up to a pixel past the bounds
+            pad = max(0.96 / s['ba'], 0.96 / s['br'], *(np.ravel(spacing) if spacing is not None else ()))
+            frs = planes.slant_frame(g['meta'], scp, g['pulses'])
+            sb, formed = planes.footprint(frs, c, e1, e2, b, pad)
+            # where the collection images the ground: within the extents its sampling leaves unambiguous about the
+            # scene center (beyond them the image repeats the scene: its azimuth ambiguities, as bright as it is);
+            # the area itself is formed whatever its size, as without fill
+            ua, ur = planes.unambiguous(g['ant'], c, e1, e2, band[1], g['df'])
+            fb = np.array([min(b[0], max(formed[0], -ua / 2)), max(b[1], min(formed[1], ua / 2)),
+                           min(b[2], max(formed[2], -ur / 2)), max(b[3], min(formed[3], ur / 2))])
+            t1, t2 = np.linspace(fb[0], fb[1], 5), np.linspace(fb[2], fb[3], 5)
+            pts = c + (t1[:, None, None] * e1 + t2[None, :, None] * e2).reshape(-1, 3)
+            s = planes.sampling(fr, g['ant'], band, pts, e1, e2)
+            sp = (0.96 / s['bx'], 0.96 / s['by'])
+            # the share of the slant rectangle that still shows no ground formed
+            A, R = np.meshgrid(np.linspace(sb[0], sb[1], 201), np.linspace(sb[2], sb[3], 201), indexing='ij')
+            q = planes.slant_to_ground(frs, A, R, c[2]) - c
+            x, y = q @ e1, q @ e2
+            left = 1.0 - float(((x >= fb[0]) & (x <= fb[1]) & (y >= fb[2]) & (y <= fb[3])).mean())
+            was = 1.0 - float(((x >= b[0]) & (x <= b[1]) & (y >= b[2]) & (y <= b[3])).mean())
+            frac = (fb[1] - fb[0]) * (fb[3] - fb[2]) / ((b[1] - b[0]) * (b[3] - b[2]))
+            note = (f'fill: the ground image is formed over {fb[1] - fb[0]:.0f} x {fb[3] - fb[2]:.0f} m, '
+                    f'{frac:.2f} times the area of {b[1] - b[0]:.0f} x {b[3] - b[2]:.0f} m, so that the slant '
+                    f'rectangle that bounds the area holds image beyond it ({100 * was:.0f}% of the rectangle lies '
+                    'outside the area)')
+            if left > 0.005:
+                past = [f'{ua / 2:.0f} m across the line of sight (half the extent the pulse rate leaves unambiguous)'
+                        ] if formed[0] < -ua / 2 or formed[1] > ua / 2 else []
+                past += [f'{ur / 2:.0f} m along it (half the extent the frequency step leaves unambiguous)'
+                         ] if formed[2] < -ur / 2 or formed[3] > ur / 2 else []
+                note += (f'; {100 * left:.0f}% stays 0: it lies more than {" or ".join(past)} from the scene center, '
+                         "where the image would repeat the scene's ambiguities")
+            g['notes'].append(note)
+            formed = tuple(fb)
+            st.update(sampling=s, scp=scp, slant_bounds=sb, data_bounds=formed, fill_left=left)
+        f = formed
+        return dict(spacing=sp, bounds=(f[0] - m * sp[0], f[1] + m * sp[0], f[2] - m * sp[1], f[3] + m * sp[1]),
                     window=wt == 'taylor')
 
     out = form_cphd(cphd, sicd, mode=mode, backend=backend, channel=channel, height=height, precision=precision,
@@ -411,12 +473,13 @@ def _radiometric(out, st, cphd, channel, area, black_sigma0_db):
         notes.append(f'No Radiometric block: {why}')
         return None
     bw_area, n, tasked, coherent, noise, clutter = st['radio']
-    (c, e1, e2), b = st['ground'], st['bounds']
+    (c, e1, e2), b = st['ground'], st['data_bounds']
     model, bw_model = st['valid'][:2] if st['valid'] is not None else (None, None)
 
     def region(pts):
         """The pixels that hold data: inside the ground rectangle that was formed (a slant-plane image is its
-        bounding rectangle in the slant plane, zero beyond it), and inside the quality area when one was asked."""
+        bounding rectangle in the slant plane, zero beyond it unless fill=True formed its whole footprint), and
+        inside the quality area when one was asked."""
         d = pts - c
         x, y = d @ e1, d @ e2
         with np.errstate(invalid='ignore'):
@@ -511,7 +574,8 @@ def _cuda_place(out, sizes, **stages):
     if not plan['fits']:
         names = dict(ground='the image as formed', mid='the intermediate image of the slant resampling',
                      slant='the slant image', detected='the detected slant image',
-                     ground_mid='the intermediate image of the ground projection', product='the product image')
+                     ground_mid="the intermediate image of the projection to the product's grid",
+                     product='the product image')
         held = [names[k] for k, v in plan['place'].items() if v == 'host']
         af = stages.get('autofocus') and plan['place']['ground'] == 'host'
         out['notes'].append(
@@ -533,7 +597,8 @@ def _jax_place(out, sizes, **stages):
     if not plan['fits']:
         names = dict(ground='the image as formed', mid='the intermediate image of the slant resampling',
                      slant='the slant image', detected='the detected slant image',
-                     ground_mid='the intermediate image of the ground projection', product='the product image')
+                     ground_mid="the intermediate image of the projection to the product's grid",
+                     product='the product image')
         out['notes'].append(
             f"the JAX device has {plan['budget'] / 1e9:.1f} GB for the stages after formation, which take "
             f"{plan['need'] / 1e9:.1f} GB with every image of this product on it: kept on the host and passed "
@@ -595,18 +660,25 @@ def _spotlight(out, st, product, area, spacing, lap, cuda, jaxdev=False, black_s
             sp = (0.96 / s['ba'], 0.96 / s['br'])
         if product == 'sicd' and spacing is not None:
             sp = tuple(float(v) for v in np.broadcast_to(np.asarray(spacing, np.float64), (2,)))
-        res = 0.886 / max(s['bx'], s['by'])
+        if st.get('scp') is not None:                                # fill: the scene center point of the area
+            out['scp'] = st['scp']
+        sbounds = st.get('slant_bounds') or planes._slant_bounds(out, mg)
+        slant_sidd = product == 'sidd' and st['plane'] == 'slant'
+        # a SIDD's square pixels: 0.7 of the finer resolution, on the ground or in the slant plane
+        res = 0.886 / (max(s['ba'], s['br']) if slant_sidd else max(s['bx'], s['by']))
         px = 0.7 * res if spacing is None or product == 'sicd' else float(np.ravel(spacing)[0])
         b = st['bounds']
-        shape = (int(np.ceil((b[1] - b[0]) / px)) + 1, int(np.ceil((b[3] - b[2]) / px)) + 1)
+        shape = planes._regrid_shape(px, sbounds)[1] if slant_sidd else \
+            (int(np.ceil((b[1] - b[0]) / px)) + 1, int(np.ceil((b[3] - b[2]) / px)) + 1)
     place, tight, release = None, False, lambda: None
     if cuda or jaxdev:
         sizes = dict(ground=8 * nx * ny, valid=0 if st['valid'] is None else nx * ny)
         if st['via_slant']:
-            na, nr = planes._slant_shape(sp, planes._slant_bounds(out, mg))[1]
+            na, nr = planes._slant_shape(sp, sbounds)[1]
             sizes.update(mid=8 * na * ny, slant=8 * na * nr)
-            if product == 'sidd':
-                sizes.update(detected=4 * na * nr, ground_mid=4 * na * shape[1], product=4 * shape[0] * shape[1],
+            if product == 'sidd':                                    # the projection to the product's grid: along
+                mid = shape[0] * nr if slant_sidd else na * shape[1]  # azimuth first in the slant plane
+                sizes.update(detected=4 * na * nr, ground_mid=4 * mid, product=4 * shape[0] * shape[1],
                              display=shape[0] * shape[1])
     if jaxdev:
         place = _jax_place(out, sizes, autofocus=bool(st['autofocus']), sva=wt == 'sva')
@@ -664,7 +736,7 @@ def _spotlight(out, st, product, area, spacing, lap, cuda, jaxdev=False, black_s
         out['notes'].append(f"spacing {sp[0]:.3f} x {sp[1]:.3f} m is coarser than the band of the data allows "
                             f"({1 / s['ba']:.3f} x {1 / s['br']:.3f} m): the image is aliased")
     ground = {k: out[k] for k in ('origin', 'e1', 'e2', 'spx', 'spy')}
-    sl = planes.to_slant(out, sp, margin=mg, valid=valid,
+    sl = planes.to_slant(out, sp, st.get('slant_bounds'), margin=mg, valid=valid,
                          **({'_cuda' if cuda else '_jax': dict(mid=place['mid'], out=place['slant'])} if place else {}))
     out['image'] = None                                              # the caller's dict too: the ground image is freed
     del out, valid
@@ -707,6 +779,18 @@ def _spotlight(out, st, product, area, spacing, lap, cuda, jaxdev=False, black_s
     if px > res:
         sl['notes'].append(f'pixel {px:.3f} m is coarser than the resolution ({res:.3f} m): the detected image is not '
                            'filtered before it is resampled, and speckle aliases')
+    if slant_sidd:
+        # a slant-plane SIDD: the detected slant image on square pixels of its own plane, over the slant rectangle
+        g = planes.regrid(sl, px, sbounds, **(
+            {'_cuda' if cuda else '_jax': dict(mid=place['ground_mid'], out=place['product'])} if place else {}))
+        del sl
+        if _xp.kind(g['image']) == 'jax':
+            g['image'] = _xp.module(g['image']).maximum(g['image'], 0)
+        else:
+            _xp.module(g['image']).maximum(g['image'], 0, out=g['image'])
+        release()
+        lap('regrid', g['image'])
+        return g, tight
     o = ground['origin'] + mg * ground['spx'] * ground['e1'] + mg * ground['spy'] * ground['e2']
     g = planes.to_ground(sl, o, ground['e1'], ground['e2'], px, shape, **(
         {'_cuda' if cuda else '_jax': dict(mid=place['ground_mid'], out=place['product'])} if place else {}))

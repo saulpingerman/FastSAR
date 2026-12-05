@@ -298,11 +298,75 @@ def test_write_sidd_options(scene):
                       (dict(remap='linear'), 'remap')):
         with pytest.raises(ValueError, match=match):
             sidd.write_sidd(str(path), out, **kw)
-    with pytest.raises(ValueError, match='slant'):
-        sidd.write_sidd(str(path), dict(out, plane='slant'))
 
 
-def test_devices(scene, device):
+@pytest.fixture(scope='module')
+def slant(scene):
+    """The slant-plane SIDD products of process_cphd for the collection flown both ways (detected amplitude on
+    square pixels of the slant plane, not yet remapped)."""
+    return {side: fastsar.process_cphd(str(scene.tmp / f'{side}.cphd'), product='sidd', plane='slant', autofocus=False,
+                                       height=h0, backend='cpu') for side in ('right', 'left')}
+
+
+@pytest.mark.parametrize('side', ['right', 'left'])
+def test_write_slant_sidd(scene, slant, side):
+    """A slant-plane SIDD through sarpy: its plane projection on the slant plane puts the targets' peaks on the
+    targets and the targets on the peaks, the corners are the ground points the corner pixels show (at the scene
+    center point's height), and the exploitation angles are those of sarkit's SIDD Volume 1 calculations for the
+    same plane."""
+    from sarpy.geometry import point_projection
+    out = slant[side]
+    assert out['plane'] == 'slant' and out['spx'] == out['spy'] and out['image'].dtype == np.float32
+    path = scene.tmp / f'slant_{side}.nitf'
+    written = sidd.write_sidd(str(path), out)
+    rd, sd, a = read_sidd(path)
+    lay = sidd.shadows_down(out)
+    assert np.array_equal(a, sidd.to_display(out)) and written.version == '3.0.0'
+    sm = products.sicd_meta(out)[0]
+    scp, arp, vel = (v.get_array() for v in (sm.GeoData.SCP.ECF, sm.SCPCOA.ARPPos, sm.SCPCOA.ARPVel))
+    pp = sd.Measurement.PlaneProjection
+    urow, ucol = pp.ProductPlane.RowUnitVector.get_array(), pp.ProductPlane.ColUnitVector.get_array()
+    los = (scp - arp) / np.linalg.norm(scp - arp)
+    normal = np.cross(urow, ucol)
+    assert urow @ los > 1 - 1e-9 and abs(normal @ vel) < 1e-9 * np.linalg.norm(vel) and normal @ scp > 0
+    assert np.allclose(pp.SampleSpacing.get_array(), out['spx'])
+    # the targets: measured peaks on the laid out amplitude against sarpy's projection, both ways
+    rc, _, _ = point_projection.ground_to_image(scene.ecf, sd)
+    img = np.ascontiguousarray(lay['image'])
+    m = [quality.point_target(img, (int(round(r)), int(round(c))), lay['row_ss'], lay['col_ss'], half=16)
+         for r, c in rc]
+    p = np.array([(k['i'], k['j']) for k in m])
+    assert np.abs(rc - p).max() < 0.1, np.abs(rc - p).max()
+    err = np.linalg.norm(point_projection.image_to_ground(p, sd, projection_type='HAE', hae0=h0) - scene.ecf, axis=1)
+    assert err.max() < 0.1 * out['spx'], err
+    # the corners at the scene center point's height
+    edge = np.array([[-0.5, -0.5], [-0.5, a.shape[1] - 0.5], [a.shape[0] - 0.5, a.shape[1] - 0.5],
+                     [a.shape[0] - 0.5, -0.5]])
+    hae = float(io.ecf_to_geodetic(scp)[2])
+    corners = io.geodetic_to_ecf(*sd.GeoData.ImageCorners.get_array(dtype=np.float64).T, hae)
+    proj = point_projection.image_to_ground(edge, sd, projection_type='HAE', hae0=hae)
+    assert np.linalg.norm(corners - proj, axis=1).max() < 0.05
+    # the angles of Volume 1 for the slant plane: sarkit's calculations
+    skc = pytest.importorskip('sarkit.sidd.calculations.exploitation_features')
+    want = skc.compute_angles(scp, arp, vel, urow, ucol, convention='3.0')
+    f = sd.ExploitationFeatures
+    g, ph = f.Collections[0].Geometry, f.Collections[0].Phenomenology
+    for name, got, ref in (('graze', g.Graze, want.Graze), ('tilt', g.Tilt, want.Tilt), ('slope', g.Slope, want.Slope),
+                           ('shadow', ph.Shadow.Angle, want.Shadow), ('shadow size', ph.Shadow.Magnitude,
+                                                                      want.ShadowMagnitude),
+                           ('multipath', ph.MultiPath, want.MultiPath), ('track', ph.GroundTrack, want.GroundTrack),
+                           ('north', f.Products[0].North, want.North)):
+        assert abs((got - ref + 180.0) % 360.0 - 180.0) < 1e-6, (name, got, ref)
+    assert ph.Layover.Magnitude < 1e-6 and ph.Layover.Angle == 0.0     # along the slant plane's normal: none in it
+    lean = (ph.Shadow.Angle - 90.0 + 180.0) % 360.0 - 180.0          # SIDD 3: 90 degrees is down the rows
+    shadow = sd.Display.InteractiveProcessing[0].GeometricTransform.Orientation.ShadowDirection
+    assert shadow == ('DOWN' if abs(lean) < 1.0 else 'ARBITRARY'), (shadow, lean)
+    assert abs(lean) < 0.5                                           # broadside: the slant plane is not tilted
+    print(f'slant SIDD ({side}): projection of the peaks within {err.max() * 100:.2f} cm of the targets, '
+          f'{np.abs(rc - p).max():.3f} px; shadow {lean:+.2f} degrees from the rows')
+
+
+def test_devices(scene, slant, device):
     """A product whose image is a CuPy or JAX array: the layout and the display values come back as arrays of that
     kind, the display values the host's but for values on a rounding boundary (one count at most, on at most one
     pixel in 1,000), and write_sidd writes those pixels with the host product's metadata."""
@@ -337,8 +401,10 @@ def test_devices(scene, device):
     with pytest.raises(ValueError, match='valid mask'):
         sidd.to_display(dev, valid=disk[:-1])
     # the files: the pixels, and the metadata of the host product's file (but for the time of writing)
+    sl = slant['right']
     for name, a, b, kw in (('whole', dev, out, {}), ('zeros', dict(cut, image=put(cut['image'])), cut, {}),
-                           ('density', dev, out, dict(remap='density', shadows_down=False, version=2))):
+                           ('density', dev, out, dict(remap='density', shadows_down=False, version=2)),
+                           ('slant', dict(sl, image=put(sl['image'])), sl, {})):
         paths = [scene.tmp / f'{kind}_{k}.nitf' for k in ('device', 'host')]
         sidd.write_sidd(str(paths[0]), a, **kw)
         sidd.write_sidd(str(paths[1]), b, **kw)
@@ -366,18 +432,19 @@ def test_polygon_and_corner_fields():
         '404736N0775140W' '110000N0003000E' '000000S1800000E' '333000S0001500W'
 
 
-def test_sarkit_consistency(scene, need):
+def test_sarkit_consistency(scene, slant, need):
     if sys.version_info < (3, 11):
         pytest.skip('sarkit needs Python 3.11 or later')
     skv = need('sarkit.verification')
-    out = scene.out['left']
+    out, sl = scene.out['left'], slant['left']
     i, j = np.mgrid[:out['image'].shape[0], :out['image'].shape[1]]
     cases = {'SIDD 3': dict(), 'SIDD 2': dict(version=2), 'product layout': dict(shadows_down=False),
              'with its SICD': dict(sicd=products.sicd_meta(out)[0]),
-             'masked': dict(valid=(i - 150) ** 2 + (j - 170) ** 2 <= 120 ** 2)}
+             'masked': dict(valid=(i - 150) ** 2 + (j - 170) ** 2 <= 120 ** 2),
+             'slant plane': dict(product=sl), 'slant plane, SIDD 2': dict(product=sl, version=2)}
     for name, kw in cases.items():
         path = scene.tmp / 'sarkit.nitf'
-        sidd.write_sidd(str(path), out, **kw)
+        sidd.write_sidd(str(path), kw.pop('product', out), **kw)
         with open(path, 'rb') as fh:
             con = skv.SiddConsistency.from_file(fh)
         con.check()

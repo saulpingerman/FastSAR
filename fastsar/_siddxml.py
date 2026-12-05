@@ -89,6 +89,30 @@ def _angle(y, x, version):
     return float(np.degrees(np.arctan2(x, y)) % 360.0)
 
 
+def _slant_axes(sm):
+    """The slant plane at the scene center point (Volume 1, 7.2): x toward the radar, z its upward normal, y = z x x;
+    and the Earth tangent plane's normal there."""
+    unit = _sicdxml._unit
+    scp = sm.GeoData.SCP.ECF.get_array()
+    arp, vel = sm.SCPCOA.ARPPos.get_array(), sm.SCPCOA.ARPVel.get_array()
+    sx = unit(arp - scp)
+    sz = unit(np.cross(sx, vel))
+    if sz @ arp < 0:
+        sz = -sz
+    return sx, np.cross(sz, sx), sz, _sicdxml._up(scp)
+
+
+def shadow(sm, urow, ucol):
+    """The shadow vector of Volume 1 (7.6.1) in the product plane with unit vectors urow, ucol [3] (ECF): the
+    displacement in the image of a point's shadow per unit of height, carried to the plane along the slant plane's
+    normal. On a ground plane it points along ground range away from the radar; on the slant plane it leans from
+    slant range by an angle that grows with the tilt of the slant plane."""
+    sx, sy, sz, etp = _slant_axes(sm)
+    nrm = _sicdxml._unit(np.cross(urow, ucol))
+    s = etp - sx / (sx @ etp)
+    return s - (s @ nrm) / (sz @ nrm) * sz
+
+
 def exploitation(sm, urow, ucol, version=3):
     """The ExploitationFeatures values of a product on the plane with unit vectors urow, ucol [3] (ECF) made from
     the complex image with SICD metadata sm (its SCPCOA block gives the collection geometry) -> dict(geometry,
@@ -99,12 +123,7 @@ def exploitation(sm, urow, ucol, version=3):
     arp, vel = sm.SCPCOA.ARPPos.get_array(), sm.SCPCOA.ARPVel.get_array()
     row, col = unit(urow), unit(ucol)
     nrm = unit(np.cross(row, col))
-    sx = unit(arp - scp)                               # slant plane axes: toward the radar, across, and the normal
-    sz = unit(np.cross(sx, vel))
-    if sz @ arp < 0:
-        sz = -sz
-    sy = np.cross(sz, sx)
-    etp = _sicdxml._up(scp)
+    sx, sy, sz, etp = _slant_axes(sm)                  # slant plane axes: toward the radar, across, and the normal
     c = _sicdxml.scpcoa(scp, 0.0, arp, vel, np.zeros(3))
     look = 1.0 if c['SideOfTrack'] == 'L' else -1.0
     ua = unit(arp)
@@ -120,12 +139,15 @@ def exploitation(sm, urow, ucol, version=3):
 
     def ang(v):
         return _angle(col @ v, row @ v, version)
-    shadow = on_plane(etp - sx / (sx @ etp))
+    shade = shadow(sm, row, col)
     layover = nrm - sz / (sz @ nrm)
     lat, lon = (np.radians(v) for v in _sicdxml._geodetic(scp)[:2])
     north = np.array([-np.sin(lat) * np.cos(lon), -np.sin(lat) * np.sin(lon), np.cos(lat)])
-    phenomenology = dict(Shadow=(ang(shadow), float(np.linalg.norm(shadow))),
-                         Layover=(ang(layover), float(np.linalg.norm(layover))),
+    phenomenology = dict(Shadow=(ang(shade), float(np.linalg.norm(shade))),
+                         # on the slant plane the layover vector has no length and its direction is rounding
+                         # residue: stated as 0
+                         Layover=(ang(layover) if np.linalg.norm(layover) > 1e-6 else 0.0,
+                                  float(np.linalg.norm(layover))),
                          MultiPath=ang(on_plane(sx)), GroundTrack=ang(vel - (vel @ nrm) * nrm))
     rng, az = slant_resolution(sm)
     # the product plane's resolution from the slant plane's (Volume 1): the range direction's angle in the image,
