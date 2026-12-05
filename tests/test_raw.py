@@ -203,7 +203,8 @@ def test_form_palsar(palsar):
 def sentinel1(tmp_path_factory):
     """The same scene at 2 m resolution written as a Sentinel-1 Level-0 measurement file look-alike."""
     rng = np.random.default_rng(13)
-    col = sim.make_collect(res=2.0, scene=120.0, r0=20e3, fc=5.405e9)           # Sentinel-1's carrier, which the reader assumes
+    from fastsar import sentinel1 as s1
+    col = sim.make_collect(res=2.0, scene=120.0, r0=20e3, fc=s1.F_CARRIER)      # Sentinel-1's carrier, which the reader assumes
     gx, gy = np.meshgrid([-40.0, -5.0, 35.0], [-38.0, 2.0, 42.0], indexing='ij')
     tg = np.stack([gx.ravel()[:8], gy.ravel()[:8], np.zeros(8)], 1)
     amp = np.ones(8) * np.exp(1j * rng.uniform(0, 2 * np.pi, 8))

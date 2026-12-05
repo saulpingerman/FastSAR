@@ -426,7 +426,7 @@ def build(f):
     collector, core_name, mode ('SPOTLIGHT', 'STRIPMAP', 'DYNAMIC STRIPMAP'), application, created (the creation
     time, 'YYYY-MM-DDThh:mm:ss.ffffffZ'), rows, cols, scp_pixel (row, col), scp [3] (ECF, m), plane ('GROUND' or
     'SLANT'), t_coa (s), row and col (each dict(u [3] ECF, ss (m), wid (m), bw, kctr, k1, k2, dk (cycles/m), window
-    (None, 'hann', 'taylor' or 'sva'))), start (the collection start, as created), duration (s), arp [3, n] (the
+    (None, 'hann', 'taylor', 'sva' or ('hamming', a)))), start (the collection start, as created), duration (s), arp [3, n] (the
     polynomial coefficients of X, Y and Z in t), f0, f1 (Hz), pol ('V:V' or 'UNKNOWN'), t0, t1 (the processed
     times, s), autofocus ('NO', 'GLOBAL' or 'SV'))."""
     wgt = {None: [el('WindowName', 'UNIFORM')], 'hann': [el('WindowName', 'HANNING')],
@@ -437,7 +437,9 @@ def build(f):
         return el(tag, [el('UVectECF', np.asarray(a['u'], np.float64)), el('SS', float(a['ss'])),
                         el('ImpRespWid', float(a['wid'])), el('Sgn', -1), el('ImpRespBW', float(a['bw'])),
                         el('KCtr', float(a['kctr'])), el('DeltaK1', float(a['k1'])), el('DeltaK2', float(a['k2'])),
-                        poly('DeltaKCOAPoly', [[float(a['dk'])]]), el('WgtType', wgt[a['window']])])
+                        poly('DeltaKCOAPoly', [[float(a['dk'])]]),
+                        el('WgtType', wgt[a['window']] if not isinstance(a['window'], tuple) else
+                           [el('WindowName', 'HAMMING'), el('Parameter', f"{a['window'][1]:g}", name='COEFFICIENT')])])
     pol = f['pol']
     arp = np.asarray(f['arp'], np.float64)
     root = el('SICD', [
@@ -465,6 +467,80 @@ def build(f):
                               el('ImageFormAlgo', 'OTHER'), el('STBeamComp', 'NO'), el('ImageBeamComp', 'NO'),
                               el('AzAutofocus', f['autofocus']), el('RgAutofocus', 'NO')])])
     return derive(SICD(root))
+
+
+def hamming_width(a):
+    """The 3 dB width of the impulse response of a band weighted by a + (1 - a) cos(2 pi x), |x| <= 1/2, times the
+    bandwidth (0.886 for a = 1, 1.30 for the Hamming window a = 0.54)."""
+    x = np.linspace(-0.5, 0.5, 4097)
+    k = np.linspace(0, 2, 20001)
+    h = np.abs(np.trapezoid((float(a) + (1 - float(a)) * np.cos(2 * np.pi * x))[None] * np.cos(2 * np.pi * k[:, None] * x[None]), x, axis=1))
+    return float(2 * k[np.argmax(h < h[0] / np.sqrt(2))])
+
+
+def build_rgzero(f):
+    """SICD 1.3.0 metadata of an image on a grid of slant range by zero-Doppler time (Grid.Type RGZERO, the RMA
+    block's INCA parameters), with its derived fields. f: dict(collector, core_name, mode, application, created,
+    rows, cols, scp_pixel, scp [3] (ECF), start, duration, arp [3, n], f0, f1, pol, t0, t1 as for build, and
+    t_coa [m, n] (the center of aperture time's polynomial in the row and column coordinates, m), row and col (each
+    dict(u, ss, wid, bw, kctr, k1, k2, dk (a number or a polynomial [m, n], cycles/m), window)), r_ca (the SCP's
+    range at closest approach, m), t_ca [n] (the time of closest approach against the column coordinate), drsf
+    [m, n] (the Doppler rate scale factor), doppler [m, n] (the Doppler centroid at the center of aperture, Hz),
+    freq_zero (Hz), beam ('NO' or 'SV': ImageBeamComp), beta (BetaZeroSFPoly's constant, or None), ipp (start, end, pulses:
+    one set of pulses uniformly spaced from start to one interval before end, or None))."""
+    def axis(tag, a):
+        w = a['window']
+        wt = ([el('WindowName', 'UNIFORM')] if w is None else
+              [el('WindowName', 'HAMMING'), el('Parameter', f"{float(w[1] if isinstance(w, tuple) else w):g}", name='COEFFICIENT')])
+        return el(tag, [el('UVectECF', np.asarray(a['u'], np.float64)), el('SS', float(a['ss'])),
+                        el('ImpRespWid', float(a['wid'])), el('Sgn', -1), el('ImpRespBW', float(a['bw'])),
+                        el('KCtr', float(a['kctr'])), el('DeltaK1', float(a['k1'])), el('DeltaK2', float(a['k2'])),
+                        poly('DeltaKCOAPoly', np.atleast_2d(np.asarray(a['dk'], np.float64))), el('WgtType', wt)])
+    pol = f['pol']
+    arp = np.asarray(f['arp'], np.float64)
+    blocks = [
+        el('CollectionInfo', [el('CollectorName', f['collector']), el('CoreName', f['core_name']),
+                              el('CollectType', 'MONOSTATIC'), el('RadarMode', [el('ModeType', f['mode'])]),
+                              el('Classification', 'UNCLASSIFIED')]),
+        el('ImageCreation', [el('Application', f['application']), el('DateTime', f['created'])]),
+        el('ImageData', [el('PixelType', 'RE32F_IM32F'), el('NumRows', int(f['rows'])), el('NumCols', int(f['cols'])),
+                         el('FirstRow', 0), el('FirstCol', 0),
+                         el('FullImage', [el('NumRows', int(f['rows'])), el('NumCols', int(f['cols']))]),
+                         el('SCPPixel', [el('Row', int(f['scp_pixel'][0])), el('Col', int(f['scp_pixel'][1]))])]),
+        el('GeoData', [el('EarthModel', 'WGS_84'), el('SCP', [el('ECF', np.asarray(f['scp'], np.float64))])]),
+        el('Grid', [el('ImagePlane', 'SLANT'), el('Type', 'RGZERO'), poly('TimeCOAPoly', np.atleast_2d(f['t_coa'])),
+                    axis('Row', f['row']), axis('Col', f['col'])]),
+        el('Timeline', [el('CollectStart', f['start']), el('CollectDuration', float(f['duration']))] + (
+            [] if f.get('ipp') is None else [el('IPP', [el('Set', [
+                el('TStart', float(f['ipp'][0])), el('TEnd', float(f['ipp'][1])), el('IPPStart', 0), el('IPPEnd', int(f['ipp'][2]) - 1),
+                poly('IPPPoly', [-float(f['ipp'][0]) * f['ipp'][2] / (f['ipp'][1] - f['ipp'][0]),
+                                 f['ipp'][2] / (f['ipp'][1] - f['ipp'][0])])], index=1)], size=1)])),
+        el('Position', [el('ARPPoly', [poly(k, arp[i]) for i, k in enumerate('XYZ')])]),
+        el('RadarCollection', [el('TxFrequency', [el('Min', float(f['f0'])), el('Max', float(f['f1']))]),
+                               el('TxPolarization', pol[0] if pol != 'UNKNOWN' else 'OTHER'),
+                               el('RcvChannels', [el('ChanParameters', [el('TxRcvPolarization', pol)], index=1)],
+                                  size=1)]),
+        el('ImageFormation', [el('RcvChanProc', [el('NumChanProc', 1), el('ChanIndex', 1)]),
+                              el('TxRcvPolarizationProc', pol), el('TStartProc', float(f['t0'])),
+                              el('TEndProc', float(f['t1'])),
+                              el('TxFrequencyProc', [el('MinProc', float(f['f0'])), el('MaxProc', float(f['f1']))]),
+                              el('ImageFormAlgo', 'RMA'), el('STBeamComp', 'SV'), el('ImageBeamComp', f.get('beam', 'NO')),
+                              el('AzAutofocus', 'NO'), el('RgAutofocus', 'NO')])]
+    if f.get('beta') is not None:
+        blocks.append(el('Radiometric', [poly('BetaZeroSFPoly', [[float(f['beta'])]])]))
+    blocks.append(el('RMA', [el('RMAlgoType', 'RG_DOP'), el('ImageType', 'INCA'),
+                             el('INCA', [poly('TimeCAPoly', np.asarray(f['t_ca'], np.float64)), el('R_CA_SCP', float(f['r_ca'])),
+                                         el('FreqZero', float(f['freq_zero'])), poly('DRateSFPoly', np.atleast_2d(f['drsf'])),
+                                         poly('DopCentroidPoly', np.atleast_2d(f['doppler'])), el('DopCentroidCOA', 'true')])]))
+    sm = derive(SICD(el('SICD', blocks)))
+    # RadarCollection.Area: the image's corners with the scene center's height (optional in the standard; sarpy's
+    # validity check wants it)
+    hae = float(_geodetic(np.asarray(f['scp'], np.float64))[2])
+    acp = []
+    for i, (lat, lon) in enumerate(np.asarray(sm.GeoData.ImageCorners.get_array(), np.float64)):
+        acp.append(el('ACP', [el('Lat', float(lat)), el('Lon', float(lon)), el('HAE', hae)], index=i + 1))
+    sm.element.find('RadarCollection').append(el('Area', [el('Corner', acp)]))
+    return SICD(sm.element)
 
 
 # ---------------------------------------------------------------------------------------------- projection

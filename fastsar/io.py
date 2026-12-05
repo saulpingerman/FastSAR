@@ -1821,8 +1821,92 @@ def read_ers(path, meta=False, height=None, band_margin=1.0, block=1024, troposp
     return out
 
 
+def _sentinel1_data(path, polarization):
+    """(measurement bytes or memory map, its file name) of a Level-0 product, its zip or one .dat file."""
+    import os
+    import zipfile
+    s = str(path)
+    if s.lower().endswith('.zip'):
+        zf = zipfile.ZipFile(s)
+        names = [n for n in zf.namelist() if n.lower().endswith('.dat') and '-annot' not in n and '-index' not in n]
+        pick = _pick_measurement(names, polarization)
+        return np.frombuffer(zf.read(pick), np.uint8), pick
+    if os.path.isdir(s):
+        names = [os.path.join(s, n) for n in os.listdir(s) if n.lower().endswith('.dat') and '-annot' not in n and '-index' not in n]
+        pick = _pick_measurement(names, polarization)
+        return np.memmap(pick, np.uint8, 'r'), pick
+    return np.memmap(s, np.uint8, 'r'), s
+
+
+def sentinel1_manifest(path):
+    """Fields of a Sentinel-1 Level-0 product's manifest.safe (path: the .SAFE directory, its zip, or a file in the
+    directory): dict(anx: GPS seconds of the ascending node, relative_orbit, absolute_orbit, mode, pass), with None
+    for what is missing (or for a file with no manifest beside it)."""
+    import os
+    import re
+    import zipfile
+    s = str(path)
+    txt = None
+    if s.lower().endswith('.zip'):
+        with zipfile.ZipFile(s) as z:
+            m = [n for n in z.namelist() if n.endswith('manifest.safe')]
+            txt = z.read(m[0]).decode('utf-8', 'replace') if m else None
+    else:
+        d = s if os.path.isdir(s) else os.path.dirname(os.path.abspath(s))
+        f = os.path.join(d, 'manifest.safe')
+        txt = open(f, encoding='utf-8', errors='replace').read() if os.path.exists(f) else None
+    out = dict(anx=None, relative_orbit=None, absolute_orbit=None, mode=None, pass_=None)
+    if txt is None:
+        return out
+    g = lambda pat: (re.search(pat, txt).group(1) if re.search(pat, txt) else None)
+    anx = g(r'<s1:ascendingNodeTime>([^<]+)<')
+    if anx:
+        out['anx'] = gps_seconds(anx)
+    for k, pat in (('relative_orbit', r'relativeOrbitNumber type="start">(\d+)<'), ('absolute_orbit', r'orbitNumber type="start">(\d+)<')):
+        v = g(pat)
+        out[k] = int(v) if v else None
+    out['mode'] = g(r'<s1sar:mode>([^<]+)<')
+    out['pass_'] = g(r'<s1:pass>([^<]+)<')
+    return out
+
+
+def gps_seconds(utc):
+    """GPS seconds (the packets' time scale, from 1980-01-06) of a UTC time 'YYYY-MM-DDThh:mm:ss.ffffff[Z]' after
+    2017 (GPS - UTC = 18 s)."""
+    t = np.datetime64(str(utc).rstrip('Z'), 'ns')
+    return float((t - np.datetime64('1980-01-06T00:00:00', 'ns')) / np.timedelta64(1, 's')) + 18.0
+
+
+def sentinel1_slc_delay(annotation):
+    """The internal time delay (s) an ESA Sentinel-1 SLC annotation file records (replicaInformation/referenceReplica/
+    timeDelay): read_sentinel1(internal_delay=<that file>) removes it instead of the estimate."""
+    import xml.etree.ElementTree as ET
+    r = ET.parse(annotation).getroot()
+    e = r.find('generalAnnotation/replicaInformationList/replicaInformation/referenceReplica/timeDelay')
+    if e is None:
+        raise ValueError(f'{annotation}: no replicaInformation/referenceReplica/timeDelay')
+    return float(e.text)
+
+
+def sentinel1_bursts(path, polarization=None):
+    """The bursts of a Sentinel-1 Level-0 product (a .SAFE directory, its zip or one measurement .dat file) as
+    fastsar.sentinel1.bursts lists them, without the packet arrays: dict(name ('IW1', ...), swath (number), index
+    (the burst's place among its subswath's bursts in the file; read_sentinel1's burst=), n (echoes), t0, t1 (GPS
+    seconds), prf, rank, complete, steering_rate (deg/s, positive from backward to forward)). Stripmap and wave
+    products have one run per swath."""
+    from . import sentinel1 as s1
+    data, _ = _sentinel1_data(path, polarization)
+    out = []
+    for b in s1.bursts(s1.parse_packets(data)):
+        out.append(dict(name=b['name'], swath=b['swath'], index=b['index'], n=b['n'], t0=b['t0'], t1=b['t1'],
+                        prf=1.0 / b['pri'], rank=b['rank'], complete=b['complete'],
+                        steering_rate=float(np.degrees(b['steering']['rate']))))
+    return out
+
+
 def read_sentinel1(path, polarization=None, meta=False, height=None, band_margin=1.0, block=512, pulses=None, swath=None,
-                   internal_delay=None, troposphere='model', reference_range=None, orbit=None):
+                   internal_delay=None, troposphere='model', reference_range=None, orbit=None, burst=None,
+                   range_calibration=True):
     """A Sentinel-1 Level-0 product (a .SAFE directory or its zip, or one measurement .dat file) as read_cphd returns
     a CPHD: the echo packets of one polarization (default the first measurement file; 'HH', 'HV', 'VV' or 'VH'
     picks the file), decoded (fastsar.sentinel1: FDBAQ, BAQ or bypass), range compressed with the replica of the
@@ -1834,28 +1918,26 @@ def read_sentinel1(path, polarization=None, meta=False, height=None, band_margin
     pulses: (first, last) packet indices among the echo packets to read a part of the collection. swath: the swath
     number to keep when the file holds several (default the most frequent). internal_delay: the instrument's
     internal time delay (s, two way) subtracted from the echoes' delays as ESA's processor subtracts it; default
-    estimated from the product's calibration packets (fastsar.sentinel1.internal_delay, about 0.43 us), 0 none.
-    troposphere: 'model' (default) removes the standard atmosphere's delay (troposphere_delay), None keeps it (ESA's
+    estimated from the product's calibration packets (fastsar.sentinel1.internal_delay, about 0.43 us), 0 none, or
+    the path of an ESA SLC annotation file to take ESA's value (sentinel1_slc_delay). range_calibration: in IW and
+    EW bursts with the estimated internal delay, add fastsar.sentinel1.RANGE_CALIBRATION (the offset found against
+    surveyed corner reflectors) to the echoes' delays; False leaves the estimate alone. troposphere: 'model' (default) removes the standard atmosphere's delay (troposphere_delay), None keeps it (ESA's
     products do). reference_range: as read_nisar. orbit: state vectors in place of the packets' own records (which
     agree with ESA's precise orbit to 1.4 m on a 2014 datatake): the path of an ESA orbit file (AUX_POEORB or
     AUX_RESORB .EOF, fastsar.sentinel1.orbit_from_file) or (time, position, velocity) in GPS seconds and ECEF.
-    Stripmap (S1 to S6) and wave products; the bursts of IW and EW products need fastsar.burst."""
+    Stripmap (S1 to S6) and wave products, and one burst of an IW product at a time:
+    burst: the burst of an IW (TOPS) file to read, its index among the bursts of the subswath given by swath (a
+    number or 'IW1', 'IW2', 'IW3'; io.sentinel1_bursts lists them). The burst's echoes are its packets after the
+    first RANK (whose windows close before the burst's first echo returns), pulses= counts within them, and with
+    meta=True the meta gains burst (the subswath, index, steering rate and the residual Doppler centroid estimated
+    from the data) and beam: the beam center of each pulse for fastsar.backproject's per-pixel azimuth window
+    (fastsar.sentinel1.tops_beam): d [P, 3] the direction of flight in the local frame, s [P] the sine of the
+    steered beam center's look angle from broadside (forward positive; the steering from the packets' azimuth beam
+    addresses, fit_steering, plus the residual centroid), and the geometry that converts a processed Doppler band
+    to a band of that sine."""
     import os
-    import zipfile
     from . import raw, sentinel1 as s1
-    s = str(path)
-    if s.lower().endswith('.zip'):
-        zf = zipfile.ZipFile(s)
-        names = [n for n in zf.namelist() if n.lower().endswith('.dat') and '-annot' not in n and '-index' not in n]
-        pick = _pick_measurement(names, polarization)
-        data = np.frombuffer(zf.read(pick), np.uint8)
-    elif os.path.isdir(s):
-        names = [os.path.join(s, n) for n in os.listdir(s) if n.lower().endswith('.dat') and '-annot' not in n and '-index' not in n]
-        pick = _pick_measurement(names, polarization)
-        data = np.memmap(pick, np.uint8, 'r')
-    else:
-        pick = s
-        data = np.memmap(s, np.uint8, 'r')
+    data, pick = _sentinel1_data(path, polarization)
     base = os.path.basename(pick)
     pol = base.split('-')[4].upper() if base.count('-') >= 5 else '?'       # s1a-s3-raw-s-hh-...
     hdr = s1.parse_packets(data)
@@ -1863,10 +1945,29 @@ def read_sentinel1(path, polarization=None, meta=False, height=None, band_margin
     if echo.size == 0:
         raise ValueError(f'{base}: no echo packets')
     sw = hdr['swath'][echo]
+    if isinstance(swath, str):
+        names = {v.upper(): k for k, v in s1.SWATH_NAMES.items()}
+        if swath.upper() not in names:
+            raise ValueError(f'swath {swath!r}: give a swath number or one of {sorted(names)}')
+        swath = names[swath.upper()]
     if swath is None:
         vals, counts = np.unique(sw, return_counts=True)
         swath = int(vals[np.argmax(counts)])
-    echo = echo[sw == swath]
+    swath = int(swath)
+    tops = swath in s1.SWATH_NAMES
+    binfo = None
+    if tops or burst is not None:
+        bl = [b for b in s1.bursts(hdr) if b['swath'] == swath]
+        if burst is None:
+            raise ValueError(f'{base}: subswath {s1.SWATH_NAMES.get(swath, swath)} is read one burst at a time: pass burst=k, '
+                             f'k < {len(bl)} (io.sentinel1_bursts lists them)')
+        if not 0 <= int(burst) < len(bl):
+            raise ValueError(f'burst {burst}: the file holds {len(bl)} bursts of swath {s1.SWATH_NAMES.get(swath, swath)}')
+        binfo = bl[int(burst)]
+        e = binfo['echoes']
+        echo = e[(hdr['error_flag'][e] == 0) & (hdr['quads'][e] > 0)]
+    else:
+        echo = echo[sw == swath]
     if pulses is not None:
         lo, hi = int(pulses[0]), int(pulses[1])
         echo = echo[lo:hi]
@@ -1903,15 +2004,24 @@ def read_sentinel1(path, polarization=None, meta=False, height=None, band_margin
              f'chirp {bw / 1e6:.1f} MHz over {txpl * 1e6:.1f} us, PRI {pri[0] * 1e6:.1f} us, rank {int(rank[0])}; '
              f'{len(ot)} {osrc} at {np.diff(ot).mean():.1f} s']
     if internal_delay is None:
-        internal_delay, ncal = s1.internal_delay(data, hdr, k)
+        internal_delay, ncal = s1.internal_delay(data, hdr, k, mission=base.split('-')[0].upper())
         if internal_delay is None:
             internal_delay = 0.0
             notes.append('no calibration packets: the internal time delay is not removed')
         else:
             notes.append(f'internal time delay {internal_delay * 1e9:.1f} ns from {ncal} calibration packets removed')
+    elif isinstance(internal_delay, (str, bytes)) or hasattr(internal_delay, '__fspath__'):
+        internal_delay = sentinel1_slc_delay(internal_delay)
+        notes.append(f'internal time delay {internal_delay * 1e9:.1f} ns from the SLC annotation removed')
     else:
         internal_delay = float(internal_delay)
         notes.append(f'internal time delay {internal_delay * 1e9:.1f} ns removed' if internal_delay else 'no internal time delay removed')
+        range_calibration = False
+    if range_calibration and tops and notes[-1].endswith('calibration packets removed'):
+        mission = base.split('-')[0].upper()
+        cal = s1.RANGE_CALIBRATION.get(mission, s1.RANGE_CALIBRATION['default'])
+        internal_delay = internal_delay - cal
+        notes.append(f'range calibration {cal * 1e9:+.2f} ns ({cal * s1.C / 2:+.2f} m) added to the echo delays')
     # two-way delay of sample 0 after that pulse: the window opens SWST after the transmit event, the decimation
     # filter's transient is dropped, and the instrument's internal delay makes echoes arrive late
     tau0 = rank * pri + swst + s1.T_SUPPRESSED - internal_delay
@@ -1928,33 +2038,71 @@ def read_sentinel1(path, polarization=None, meta=False, height=None, band_margin
     if reference_range is not None:
         notes.append(f'zero-Doppler reference points at {r_mid / 1e3:.1f} km slant range')
     srp = raw.zero_doppler_points(tx_pos, tx_vel, r_mid, 'right', height=height)
-    rcv_pos, _ = ephem(tx_time + 2.0 * np.linalg.norm(srp - tx_pos, axis=1) / C)
+    rcv_delay = 2.0 * np.linalg.norm(srp - tx_pos, axis=1) / C
+    rcv_pos, rcv_vel = ephem(tx_time + rcv_delay)
     tau_ref = (np.linalg.norm(tx_pos - srp, axis=1) + np.linalg.norm(rcv_pos - srp, axis=1)) / C
     tau0 = tau0 - _tropo(troposphere, tx_pos, rcv_pos, srp, notes)
-    S = None
-    bad = 0
-    for p0 in range(0, P, block):
+    # the blocks of pulses side by side on the threads the process may use (decoding, the transforms and the phase
+    # ramp release the interpreter), each block's transforms on its share of them
+    from concurrent.futures import ThreadPoolExecutor
+    from .exact import _threads
+    starts = list(range(0, P, block))
+    pool_n = max(1, min(len(starts), _threads(), 8))
+    fft_n = max(1, _threads() // pool_n)
+
+    def one(p0):
         p1 = min(P, p0 + block)
         z, b = s1.decode_user_data(data, hdr, echo[p0:p1])
-        bad += b
         if z.shape[1] < n:
             z = np.pad(z, ((0, 0), (0, n - z.shape[1])))
-        blk, fmin, df = raw.fx_history(raw.range_compress(z, chirp), fs, s1.F_CARRIER, tau0[p0:p1], tau_ref[p0:p1], bw, band_margin)
-        if S is None:
-            S = np.empty((P, blk.shape[1]), np.complex64)
-        S[p0:p1] = blk
+        return (p0, p1, b) + raw.fx_history(raw.range_compress(z, chirp, workers=fft_n), fs, s1.F_CARRIER, tau0[p0:p1],
+                                            tau_ref[p0:p1], bw, band_margin, workers=fft_n)
+    S = None
+    bad = 0
+    with ThreadPoolExecutor(pool_n) as pool:
+        for p0, p1, b, blk, fmin, df in pool.map(one, starts):
+            bad += b
+            if S is None:
+                S = np.empty((P, blk.shape[1]), np.complex64)
+            S[p0:p1] = blk
     if bad:
         notes.append(f'{bad} packets whose user data ended before their last code (samples partial)')
     near_far = [raw.zero_doppler_points(tx_pos[[0, -1]], tx_vel[[0, -1]], r, 'right', height=height) for r in (r0[[0, -1]], r0[[0, -1]] + n_far * dr)]
     corners = np.stack([near_far[0][0], near_far[1][0], near_far[1][1], near_far[0][1]])
+    beam = None
+    if binfo is not None:
+        bl_c = [b for b in bl if b['complete'] and b['steering']['rate'] != 0]
+        beam, bnote = _sentinel1_beam(binfo, bl_c, S, tx_time, tx_pos, tx_vel, rank * pri, ephem, (r0.min(), r0.max() + n_far * dr), height)
+        notes.append(bnote)
     info = dict(tx_time=tx_time, rcv_time=tx_time + tau_ref, pulses=(int(echo[0]), int(echo[-1]) + 1), polarization=pol, channel=pol,
-                channel_index=0, mode='STRIPMAP', start=f'GPS {tx_time[0]:.6f} s', collector=base.split('-')[0].upper(),
+                channel_index=0, mode='TOPS' if tops else 'STRIPMAP', start=f'GPS {tx_time[0]:.6f} s', collector=base.split('-')[0].upper(),
                 core_name=base.rsplit('.', 1)[0])
+    info['orbit'] = (ot, op, ov)                   # the state vectors used (GPS seconds, ECF), for zero-Doppler geometry
+    if binfo is not None:
+        man = sentinel1_manifest(path)
+        t_mid = 0.5 * (binfo['t0'] + binfo['t1'])
+        mode = binfo['name'][:2]
+        info['burst'] = dict(swath=swath, name=binfo['name'], index=int(burst), echoes=binfo['n'], complete=binfo['complete'],
+                             chirp_rate=txprr, chirp_length=txpl, chirp_samples=len(chirp), fs=fs, samples=n,
+                             rx_gain_db=float(hdr['rx_gain_db'][k]), t_first=binfo['t0'], t_last=binfo['t1'],
+                             t_mid=t_mid, window=(float((rank * pri + swst + s1.T_SUPPRESSED).min() - internal_delay),
+                                                   float((rank * pri + swst + s1.T_SUPPRESSED).max() - internal_delay)),
+                             internal_delay=float(internal_delay), anx=man['anx'], relative_orbit=man['relative_orbit'],
+                             burst_id=(s1.burst_id(t_mid, man['anx'], man['relative_orbit'], mode)
+                                       if man['anx'] is not None and man['relative_orbit'] is not None and mode in s1.BURST_CYCLE else None),
+                             steering=binfo['steering'], prf=1.0 / binfo['pri'], rank=binfo['rank'],
+                             residual_doppler=beam.pop('residual_doppler'), coherence=beam.pop('coherence'))
     out = _assemble(S, tx_pos, rcv_pos, srp, fmin, df, notes, None, meta, info)
     if meta:
         col, info = out
         info['image_area'] = (corners - info['origin']) @ info['R'].T
         info['refpt'] = np.zeros(3)
+        if beam is not None:
+            beam['d'] = beam['d'] @ info['R'].T
+            info['beam'] = beam
+        # the receiver's velocity and the delay at which its position was taken (mid swath), for receivers moved to
+        # each pixel's own delay (fastsar.backproject's beam rcv_vel and rcv_delay)
+        info['receive'] = dict(vel=rcv_vel @ info['R'].T, delay=rcv_delay)
         return col, info
     return out
 
@@ -2144,6 +2292,68 @@ def read_radarsat1(path, meta=False, height=None, band_margin=1.0, block=1024, t
         info['refpt'] = np.zeros(3)
         return col, info
     return out
+
+
+def _sentinel1_beam(b, complete, S, tx_time, tx_pos, tx_vel, rank_pri, ephem, ranges, height):
+    """The beam center of each pulse of a TOPS burst b (fastsar.sentinel1.bursts) for read_sentinel1: the steering
+    angle psi = rate (t - t_c) at the time t midway between the pulse's transmission and its echo's reception (the
+    beam of the transmit PRI and of the receive PRI, RANK intervals apart, each as its packet's beam address), t_c the
+    time at which the fitted address of the burst equals the mean mid-burst address of the complete bursts of the
+    subswath; the residual Doppler centroid f_r of the data after the steering's Doppler history is removed
+    (sentinel1.doppler_centroid on S), added as the sine lambda f_r / (2 |v|). -> (dict(d [P, 3] ECF direction of
+    flight, s [P], t [P], t_c, rate (rad/s), residual_doppler (Hz), coherence, band: (c0, c1) with the band of the
+    sine dsin = B (c0 + c1 r) for a processed Doppler band B (Hz) at range r (m), speed [P]), a note)."""
+    from . import raw, sentinel1 as s1
+    st = b['steering']
+    rate = st['rate']
+    t = tx_time + 0.5 * rank_pri
+    if rate != 0 and complete:
+        mids = []
+        for c in complete:
+            tm = 0.5 * (c['t0'] + c['t1'])
+            mids.append(c['steering']['aba_ref'] + c['steering']['rate'] / s1.ABA_STEP * (tm - c['steering']['t_ref']))
+        t_c = st['t_ref'] + (np.mean(mids) - st['aba_ref']) / (rate / s1.ABA_STEP)
+    else:
+        t_c = 0.5 * (t[0] + t[-1])
+    psi = rate * (t - t_c)
+    speed = np.linalg.norm(tx_vel, axis=1)
+    d = tx_vel / speed[:, None]
+    lam = C / s1.F_CARRIER
+    # the steering's Doppler history, removed before the correlation of neighbouring pulses
+    fdc = 2.0 * speed * np.sin(psi) / lam
+    phase = 2.0 * np.pi * np.r_[0.0, np.cumsum(0.5 * (fdc[1:] + fdc[:-1]) * np.diff(t))]
+    prf = 1.0 / float(np.median(np.diff(tx_time)))
+    acc, e0, e1 = 0j, 0.0, 0.0
+    P = len(S)
+    for p0 in range(0, P - 1, 256):
+        p1 = min(P, p0 + 257)
+        z = S[p0:p1] * np.exp(-1j * phase[p0:p1])[:, None].astype(np.complex64)
+        acc += complex(np.sum(z[1:] * np.conj(z[:-1])))
+        e0 += float(np.sum(np.abs(z[1:]) ** 2))
+        e1 += float(np.sum(np.abs(z[:-1]) ** 2))
+    f_r = float(np.angle(acc) * prf / (2.0 * np.pi))
+    coh = float(abs(acc) / np.sqrt(e0 * e1)) if e0 > 0 and e1 > 0 else 0.0
+    s = np.sin(psi) + lam * f_r / (2.0 * speed)
+    # the band of the sine a processed Doppler band takes at each range: a target's sine falls at rate_t (its Doppler
+    # rate over 2 |v| / lambda) and the beam's rises at the steering rate, so the target stays in a band dsin for
+    # dsin / (rate_t + rate_s) and its Doppler sweeps B = (2 |v| / lambda) rate_t dsin / (rate_t + rate_s)
+    m = len(t) // 2
+    rr = np.linspace(ranges[0], ranges[1], 5)
+    X = raw.zero_doppler_points(np.repeat(tx_pos[m][None], 5, 0), np.repeat(tx_vel[m][None], 5, 0), rr, 'right', height=height)
+    h = 0.05
+    sines = []
+    for dt in (-h, h):
+        a, v = ephem(np.array([tx_time[m] + dt]))
+        u = X - a
+        sines.append((u @ (v[0] / np.linalg.norm(v[0]))) / np.linalg.norm(u, axis=1))
+    rate_t = np.abs(sines[1] - sines[0]) / (2 * h)
+    per_hz = lam / (2.0 * speed[m]) * (1.0 + abs(rate) * np.cos(psi[m]) / rate_t)
+    c1, c0 = np.polyfit(rr, per_hz, 1)
+    note = (f'TOPS burst {b["name"]} {b["index"]}: steering {np.degrees(rate):.4f} deg/s from {st["kept"]} beam address changes '
+            f'(largest misfit {st["residual"]:.2f}); residual Doppler centroid {f_r:+.1f} Hz (correlation {coh:.2f}) after the '
+            f'steering, swept {fdc.min():.0f} to {fdc.max():.0f} Hz')
+    return dict(d=d, s=s, t=t, t_c=float(t_c), rate=float(rate), residual_doppler=f_r, coherence=coh, band=(float(c0), float(c1)),
+                speed=speed), note
 
 
 def _pick_measurement(names, polarization):

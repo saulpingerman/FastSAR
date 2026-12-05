@@ -1,0 +1,523 @@
+"""Sentinel-1 IW (TOPS) Level-0: burst segmentation and the steering law from the packets' azimuth beam addresses, the
+reader's burst path on a look-alike with a steered beam (sim.write_sentinel1_tops), and the per-pixel azimuth window
+of exact backprojection (bp.backproject's beam) on every backend."""
+import os
+
+import numpy as np
+import pytest
+
+from fastsar import io, sim, sentinel1 as s1
+from fastsar.api import available_backends
+from fastsar.bp import backproject
+
+lat0, lon0, h0, heading = 34.8, -118.07, 660.0, 193.0          # a descending pass over the Mojave
+BURSTS = ((10, 160), (11, 400), (12, 160), (10, 160))
+TARGETS = np.array([[-40.0, -800.0, 0.0], [20.0, 0.0, 0.0], [50.0, 800.0, 0.0]])
+BAND = 300.0                                                     # Hz, the processed azimuth band of the tests
+
+
+def _err_db(a, b):
+    return 20 * np.log10(np.linalg.norm(np.asarray(a) - b) / np.linalg.norm(b))
+
+
+def _have(backend):
+    if backend == 'jax':
+        try:
+            import jax  # noqa: F401
+            return True
+        except ImportError:
+            return False
+    return backend in available_backends()
+
+
+@pytest.fixture(scope='module')
+def tops(tmp_path_factory):
+    rng = np.random.default_rng(5)
+    amp = np.exp(1j * rng.uniform(0, 2 * np.pi, len(TARGETS)))
+    path = os.path.join(tmp_path_factory.mktemp('s1iw'), 's1z-iw-raw-s-vv-sim.dat')
+    info = sim.write_sentinel1_tops(path, TARGETS, amp, lat0, lon0, h0, heading, bursts=BURSTS, range_decimation=0)
+    truth = sim.to_ecf(TARGETS, lat0, lon0, h0, heading)
+    return dict(path=path, info=info, amp=amp, truth=truth)
+
+
+def test_fit_steering():
+    """A staircase of addresses at 122.5 per second, two leading values of another setting: the rate and the
+    reference come back, the outliers are dropped."""
+    t = 1e9 + np.arange(1500) / 1451.6
+    a = np.floor(60 + 122.5 * (t - t[0])).astype(int)
+    a[:8] = [250, 250, 250, 250, 251, 251, 251, 251]
+    st = s1.fit_steering(t, a)
+    assert st['rate'] == pytest.approx(np.radians(0.008) * 122.5, rel=2e-3)
+    assert st['residual'] < 1.0 and st['kept'] == len(np.unique(a)) - 2
+    assert s1.fit_steering(t, np.full(len(t), 33))['rate'] == 0.0
+
+
+def test_bursts_from_headers():
+    """Runs of echo packets split where the swath number changes or the PRI count skips; calibration and noise
+    packets between them are not echoes; a short first run is incomplete."""
+    sw = np.r_[np.full(50, 10), np.full(5, 43), np.full(80, 11), np.full(80, 12), np.full(100, 10), np.full(8, 10), np.full(100, 10)]
+    st = np.r_[np.zeros(50), np.full(5, 9), np.zeros(80), np.zeros(80), np.zeros(100), np.ones(8), np.zeros(100)].astype(int)
+    pc = np.arange(len(sw))
+    pc[-100:] += 13                                   # a gap in the PRI count before the last run
+    n = len(sw)
+    hdr = dict(signal_type=st, swath=sw, pri_count=pc, rank=np.full(n, 8), pri=np.full(n, 6.9e-4), time=1e9 + pc * 6.9e-4,
+               azimuth_beam=(pc % 100) + 60)
+    b = s1.bursts(hdr)
+    assert [(x['name'], x['index'], len(x['packets'])) for x in b] == [('IW1', 0, 50), ('IW2', 0, 80), ('IW3', 0, 80), ('IW1', 1, 100),
+                                                                     ('IW1', 2, 100)]
+    assert [x['complete'] for x in b] == [False, True, True, True, True]
+    assert b[1]['n'] == 72 and np.array_equal(b[1]['echoes'], b[1]['packets'][8:])
+
+
+def test_doppler_centroid():
+    eta = np.arange(512) / 1450.0
+    z = np.exp(2j * np.pi * 123.0 * eta)[:, None] * np.ones((1, 16))
+    f, c = s1.doppler_centroid(z, 1450.0)
+    assert f == pytest.approx(123.0, abs=1e-6) and c == pytest.approx(1.0)
+    f, _ = s1.doppler_centroid(z, 1450.0, phase=2 * np.pi * 100.0 * eta)
+    assert f == pytest.approx(23.0, abs=1e-6)
+
+
+def test_tops_bursts_listed(tops):
+    b = io.sentinel1_bursts(tops['path'])
+    rank = tops['info']['rank']
+    assert [(x['name'], x['index'], x['n']) for x in b] == [('IW1', 0, 160 - rank), ('IW2', 0, 400 - rank), ('IW3', 0, 160 - rank),
+                                                           ('IW1', 1, 160 - rank)]
+    for x in b:
+        assert x['steering_rate'] == pytest.approx(1.0, rel=0.02) and x['rank'] == rank
+    with pytest.raises(ValueError, match='burst=k'):
+        io.read_sentinel1(tops['path'], swath='IW2')
+    with pytest.raises(ValueError, match='holds 2 bursts'):
+        io.read_sentinel1(tops['path'], swath='IW1', burst=2)
+
+
+def test_tops_reader(tops):
+    """The IW2 burst: its echoes after the first RANK packets, the steering law and the beam of each pulse."""
+    col, meta = io.read_sentinel1(tops['path'], swath='IW2', burst=0, meta=True, height=h0)
+    rank = tops['info']['rank']
+    P = 400 - rank
+    assert col['S'].shape[0] == P and meta['mode'] == 'TOPS' and np.isfinite(col['S']).all()
+    b = meta['burst']
+    assert b['name'] == 'IW2' and b['swath'] == 11 and b['echoes'] == P and b['complete']
+    assert b['steering']['rate'] == pytest.approx(np.radians(1.0), rel=0.01)
+    assert abs(b['residual_doppler']) < 20.0                       # Hz: the steering explains the data's centroid
+    beam = meta['beam']
+    assert beam['d'].shape == (P, 3) and beam['s'].shape == (P,)
+    # the beam's sine against the simulator's steering of the same echoes (within half an address and the rank offset)
+    steer = tops['info']['steer'][tops['info']['bursts'][1][1] + rank:][:P]
+    assert np.abs(beam['s'] - np.sin(steer)).max() < 3e-4
+    # receive geometry for the per-pixel receiver
+    assert meta['receive']['vel'].shape == (P, 3) and np.all(meta['receive']['delay'] > 5e-3)
+
+
+def _focus(tops, backend):
+    col, meta = io.read_sentinel1(tops['path'], swath='IW2', burst=0, meta=True, height=h0, troposphere='model')
+    beam = s1.tops_beam(meta, bandwidth=BAND)
+    out = []
+    for X, a in zip(tops['truth'], tops['amp']):
+        xl = (X - meta['origin']) @ meta['R'].T
+        # a grid along the track (sim y) and across it (sim x) around the target, in the local frame
+        ey = (sim.to_ecf(np.array([[0.0, 1.0, 0.0]]), lat0, lon0, h0, heading) - sim.to_ecf(np.zeros((1, 3)), lat0, lon0, h0, heading))[0] @ meta['R'].T
+        ex = (sim.to_ecf(np.array([[1.0, 0.0, 0.0]]), lat0, lon0, h0, heading) - sim.to_ecf(np.zeros((1, 3)), lat0, lon0, h0, heading))[0] @ meta['R'].T
+        dy, dx = np.arange(-12.0, 12.01, 0.5), np.arange(-3.0, 3.01, 0.25)
+        pts = xl + dy[:, None, None] * ey + dx[None, :, None] * ex
+        img = backproject(col['S'], meta['tx'], col['fmin'], col['df'], pts, rcv=meta['rcv'], ref=meta['ref'], backend=backend,
+                          beam=beam)
+        i, j = np.unravel_index(np.argmax(np.abs(img)), img.shape)
+        at = backproject(col['S'], meta['tx'], col['fmin'], col['df'], xl[None], rcv=meta['rcv'], ref=meta['ref'], backend=backend,
+                         beam=beam)[0]
+        out.append((dy[i], dx[j], np.angle(at * np.conj(a)), np.abs(at) / np.abs(img).max()))
+    return out
+
+
+@pytest.mark.parametrize('backend', ['cpu', 'jax', 'cuda'])
+def test_tops_focus(tops, backend):
+    """Each target of the burst focuses at its position (along the track within 1 m of a 28 m resolution, across
+    within 0.25 m) with its own phase, up to one phase for all (the carrier phase of the instrument's internal delay
+    and of the troposphere, whose delays the reader removes from the echoes' timing but not from their phase, as
+    ESA's SLCs keep them)."""
+    if not _have(backend):
+        pytest.skip(f'{backend} not available')
+    res = _focus(tops, backend)
+    for dy, dx, ph, rel in res:
+        assert abs(dy) <= 1.0 and abs(dx) <= 0.25, (dy, dx)
+        assert abs(np.angle(np.exp(1j * (ph - res[0][2])))) < 0.1 and rel > 0.95, (ph, rel)
+
+
+def test_beam_weight_formula():
+    """One pulse: the image with the beam window is the image without it times the window, divided by the antenna
+    pattern, at each pixel's place in the beam; zero outside the band; the backends agree."""
+    rng = np.random.default_rng(3)
+    K = 64
+    S = (rng.standard_normal((2, K)) + 1j * rng.standard_normal((2, K))).astype(np.complex64)
+    S[1] = 0                                          # one pulse that counts; the formers take two at least
+    ant = np.array([[-600e3, -1000.0, 650e3], [-600e3, -995.0, 650e3]])
+    pts = np.stack([rng.uniform(-50, 50, 40), rng.uniform(-3000, 3000, 40), np.zeros(40)], 1)
+    d = np.array([[0.0, 1.0, 0.0]] * 2)
+    sb = np.array([0.0008, 0.0008])
+    w0, w1, a, L = 1.5e-3, 1e-9, 0.75, 221.7
+    beam = dict(d=d, s=sb, width=(w0, w1), window=a, antenna=L)
+    ref = np.linalg.norm(ant, axis=1)
+    kw = dict(ref=ref, window=False)
+    plain = backproject(S, ant, 5.4e9, 1e5, pts, backend='cpu', **kw)
+    u = pts - ant[0]
+    R = np.linalg.norm(u, axis=1)
+    sn = u[:, 1] / R
+    x = (sn - sb[0]) / (w0 + w1 * R)
+    W = np.where(np.abs(x) <= 0.5, a + (1 - a) * np.cos(2 * np.pi * x), 0.0) / np.sinc(L * (sn - sb[0])) ** 2
+    assert (np.abs(x) <= 0.5).sum() >= 5 and (np.abs(x) > 0.5).sum() >= 5
+    for backend in ('cpu', 'jax', 'cuda'):
+        if not _have(backend):
+            continue
+        got = backproject(S, ant, 5.4e9, 1e5, pts, backend=backend, beam=beam, **kw)
+        assert _err_db(got, plain * W) < (-120 if backend == 'cpu' else -55), backend
+        # a raised-cosine edge in place of the window: flat to |u| = 0.3, to zero at 0.5
+        got = backproject(S, ant, 5.4e9, 1e5, pts, backend=backend, beam=dict(beam, antenna=0.0, edge=0.2), **kw)
+        E = np.where(np.abs(x) <= 0.3, 1.0, np.where(np.abs(x) <= 0.5, 0.5 * (1 + np.cos(np.pi * (np.abs(x) - 0.3) / 0.2)), 0.0))
+        assert _err_db(got, plain * E) < (-120 if backend == 'cpu' else -55), backend
+
+
+def test_moving_receiver():
+    """A receiver moved by its velocity times each pixel's delay offset gives the image of a receiver placed there."""
+    rng = np.random.default_rng(4)
+    K = 64
+    S = (rng.standard_normal((2, K)) + 1j * rng.standard_normal((2, K))).astype(np.complex64)
+    tx = np.array([[-600e3, -1000.0, 650e3], [-600e3, -995.0, 650e3]])
+    vel = np.array([[0.0, 7500.0, 0.0], [0.0, 7500.0, 0.0]])
+    rdel = np.full(2, 5.9e-3)
+    rcv = tx + vel * rdel[:, None]
+    pts = np.stack([rng.uniform(-50, 50, 30), rng.uniform(-200, 200, 30), np.zeros(30)], 1)
+    beam = dict(d=np.array([[0.0, 1.0, 0.0]] * 2), s=np.zeros(2), width=1.0, window=1.0, rcv_vel=vel, rcv_delay=rdel)
+    ref = 0.5 * (np.linalg.norm(tx, axis=1) + np.linalg.norm(rcv, axis=1))
+    got = backproject(S, tx, 5.4e9, 1e5, pts, rcv=rcv, ref=ref, backend='cpu', window=False, beam=beam)
+    # the reference: every pixel with its own receiver, from the exact delay (fixed-point iteration)
+    want = np.empty(len(pts), np.complex64)
+    b0 = dict(beam, rcv_vel=None, rcv_delay=None)
+    for i, x in enumerate(pts):
+        r = rcv.copy()
+        for _ in range(3):
+            tau = (np.linalg.norm(x - tx, axis=1) + np.linalg.norm(x - r, axis=1)) / 299792458.0
+            r = tx + vel * tau[:, None]
+        want[i] = backproject(S, tx, 5.4e9, 1e5, x[None], rcv=r, ref=ref, backend='cpu', window=False, beam=b0)[0]
+    assert _err_db(got, want) < -100
+    for backend in ('jax', 'cuda'):
+        if _have(backend):
+            g2 = backproject(S, tx, 5.4e9, 1e5, pts, rcv=rcv, ref=ref, backend=backend, window=False, beam=beam)
+            assert _err_db(g2, got) < -55, backend
+
+
+def test_large_grid_blocks():
+    """A grid of points at an IW SLC's spacing (13.9 m by 2.33 m) over 0.9 by 9.5 km is cut into compact blocks: the
+    float32 backends agree with the float64 one everywhere. (Morton blocks straddled the curve's jumps, kilometres
+    apart in the middle of such a grid: -30 dB, with pixels off by a third of the peak.)"""
+    rng = np.random.default_rng(6)
+    K = 64
+    S = (rng.standard_normal((4, K)) + 1j * rng.standard_normal((4, K))).astype(np.complex64)
+    ant = np.array([[-600e3, y, 650e3] for y in (-10.0, -5.0, 0.0, 5.0)])
+    gy, gx = np.meshgrid(np.arange(64) * 13.9, np.arange(4096) * 2.33, indexing='ij')
+    pts = np.stack([gx - gx.mean(), gy - gy.mean(), np.zeros_like(gx)], -1)          # [64 lines, 4096 samples, 3]
+    ref = np.linalg.norm(ant, axis=1)
+    want = backproject(S, ant, 5.4e9, 2e5, pts, ref=ref, backend='cpu', window=False)
+    for backend in ('jax', 'cuda'):
+        if _have(backend):
+            got = backproject(S, ant, 5.4e9, 2e5, pts, ref=ref, backend=backend, window=False)
+            assert _err_db(got, want) < -60 and np.abs(got - want).max() < 3e-3 * np.abs(want).max(), backend
+
+
+# ------------------------------------------------------------------------------------------------- milestone 2
+
+from fastsar import tops as ftops  # noqa: E402
+
+
+def test_burst_ids_and_ew_names():
+    """ESA's burst IDs of two real bursts (an S1D IW3 burst over Oklahoma, an S1C EW1 burst over Svalbard; mid sensing
+    time and ascending node in GPS seconds, relative orbit) and one more per burst cycle; the EW subswaths' names."""
+    assert s1.burst_id(1478306167.9432068, 1478305615.3953001, 107, 'IW') == 227880
+    assert s1.burst_id(1478306167.9432068 + s1.BURST_CYCLE['IW'], 1478305615.3953001, 107, 'IW') == 227881
+    assert s1.burst_id(1478588664.6683426, 1478587019.267488, 67, 'EW') == 129236
+    assert [s1.SWATH_NAMES[k] for k in range(20, 25)] == ['EW1', 'EW2', 'EW3', 'EW4', 'EW5']
+    assert all(f'EW{k}' in s1.ESA_PROCESSING for k in range(1, 6))
+
+
+def test_ew_burst_read(tmp_path):
+    """An EW look-alike: its bursts listed as EW1 and EW2, and the SLC grid at EW's line interval and sampling rate."""
+    path = os.path.join(tmp_path, 's1z-ew-raw-s-hh-sim.dat')
+    rng = np.random.default_rng(1)
+    sim.write_sentinel1_tops(path, TARGETS[1:2], np.exp(1j * rng.uniform(0, 6.28, 1)), lat0, lon0, h0, heading,
+                             bursts=((20, 400), (21, 160)), range_decimation=0)
+    b = io.sentinel1_bursts(path)
+    assert [(x['name'], x['index']) for x in b] == [('EW1', 0), ('EW2', 0)]
+    _, meta = io.read_sentinel1(path, swath='EW1', burst=0, meta=True, height=h0)
+    g = ftops.native_grid(meta, height=h0)
+    dt, fs = s1.SLC_GRID['EW']
+    assert np.allclose(np.diff(g['times']), dt, rtol=0, atol=1e-6) and np.allclose(np.diff(g['taus']), 1 / fs) and len(g['times']) > 10
+
+
+def test_range_calibration(tops):
+    """In IW and EW bursts the reader adds sentinel1.RANGE_CALIBRATION to the echoes' delays after the estimated
+    internal delay (the look-alike's echoes arrive that much early), and not with an internal delay given."""
+    _, m0 = io.read_sentinel1(tops['path'], swath='IW2', burst=0, meta=True, height=h0, range_calibration=False)
+    _, m1 = io.read_sentinel1(tops['path'], swath='IW2', burst=0, meta=True, height=h0)
+    _, m2 = io.read_sentinel1(tops['path'], swath='IW2', burst=0, meta=True, height=h0, internal_delay=433e-9)
+    assert m1['burst']['window'][0] - m0['burst']['window'][0] == pytest.approx(s1.RANGE_CALIBRATION['default'], abs=1e-13)
+    assert any('range calibration' in n for n in m1['notes']) and not any('range calibration' in n for n in m2['notes'])
+
+
+def test_native_grid(tops):
+    """The burst's SLC grid by ESA's definitions: lines at IW's interval whose mid-range points the burst's pulses
+    hold with the whole processed band, samples at IW's SLC rate from the window's start."""
+    _, meta = io.read_sentinel1(tops['path'], swath='IW2', burst=0, meta=True, height=h0)
+    g = ftops.native_grid(meta, height=h0)
+    dt, fs = s1.SLC_GRID['IW']
+    assert np.allclose(np.diff(g['times']), dt, rtol=0, atol=1e-6) and np.allclose(np.diff(g['taus']), 1 / fs)
+    assert g['taus'][0] == pytest.approx(meta['burst']['window'][0], abs=1e-15)
+    pts = ftops.zero_doppler_grid(meta, g['times'], g['ranges'][[len(g['ranges']) // 2]], height=h0)[:, 0]
+    az, _ = ftops.scores(meta, pts)
+    assert len(g['times']) > 20 and az.max() <= 1.0 + 1e-6
+
+
+def _ground_grid(meta, nx=256, ny=512, spx=4.0, spy=2.0):
+    truth = (sim.to_ecf(TARGETS, lat0, lon0, h0, heading) - meta['origin']) @ meta['R'].T
+    e1 = np.r_[meta['tx'][-1, :2] - meta['tx'][0, :2], 0.0]
+    e1 /= np.linalg.norm(e1)
+    e2 = np.array([-e1[1], e1[0], 0.0])
+    if (truth[1] - meta['tx'][len(meta['tx']) // 2]) @ e2 < 0:
+        e2 = -e2
+    origin = truth[1] - nx / 2 * spx * e1 - ny / 2 * spy * e2
+    return origin, nx, ny, spx, spy, e1, e2
+
+
+@pytest.mark.parametrize('backend, precision', [('cpu', 'float64'), ('cpu', 'float32'), ('cuda', 'float32')])
+def test_burst_former(tops, backend, precision, monkeypatch):
+    """BurstFormer on a ground grid: backproject's float64 image at the same points with the same beam (the same
+    kernel in float64; -60 dB by block in single precision on either device), the target at its pixel; with a mask
+    only the blocks that hold it, the same pixels; the same without pulse gating; the profiles kept between calls."""
+    if not _have(backend):
+        pytest.skip(f'{backend} not available')
+    col, meta = io.read_sentinel1(tops['path'], swath='IW2', burst=0, meta=True, height=h0, troposphere='model')
+    origin, nx, ny, spx, spy, e1, e2 = _ground_grid(meta, 200, 320, 10.0, 4.0)
+    host = lambda a: a.get() if hasattr(a, 'get') else a
+    f = ftops.BurstFormer(col, meta, backend=backend, bandwidth=BAND, precision=precision)
+    a = host(f.plane(origin, nx, ny, spx, spy, e1, e2))
+    pts = origin + np.arange(nx)[:, None, None] * spx * e1 + np.arange(ny)[None, :, None] * spy * e2
+    b = backproject(col['S'], meta['tx'], col['fmin'], col['df'], pts, rcv=meta['rcv'], ref=meta['ref'], backend='cpu', window=False,
+                    beam=s1.tops_beam(meta, bandwidth=BAND, window=1.0))
+    assert _err_db(a, b) < (-150 if precision == 'float64' else -60)
+    assert np.unravel_index(np.argmax(np.abs(a)), a.shape) == (nx // 2, ny // 2)
+    m = np.zeros((nx, ny), bool)
+    m[90:110, 150:170] = True
+    n_chunks = len(f._rc)
+    c = host(f.plane(origin, nx, ny, spx, spy, e1, e2, mask=m))
+    assert np.array_equal(c[m], a[m]) and 0 < np.mean(c != 0) < 0.25 and len(f._rc) == n_chunks
+    monkeypatch.setenv('FASTSAR_BEAM_GATE', '0')
+    g = host(f.plane(origin, nx, ny, spx, spy, e1, e2))
+    monkeypatch.delenv('FASTSAR_BEAM_GATE')
+    assert np.abs(g - a).max() <= 1e-5 * np.abs(a).max()
+    f.release()
+    assert not f._rc
+    if precision == 'float32':
+        assert np.array_equal(ftops.ground_burst(col, meta, origin, nx, ny, spx, spy, e1, e2, backend=backend, bandwidth=BAND), a)
+    # the other windows and options of the single-precision kernels against float64
+    for kw in (dict(window=('hamming', 0.75)), dict(antenna_length=None), dict(moving_receiver=False, doppler_shift=False)):
+        x = host(ftops.BurstFormer(col, meta, backend=backend, bandwidth=BAND, precision=precision, **kw).plane(origin, 64, 64, spx, spy, e1, e2, None))
+        y = ftops.BurstFormer(col, meta, backend='cpu', bandwidth=BAND, precision='float64', **kw).plane(origin, 64, 64, spx, spy, e1, e2)
+        assert _err_db(x, y) < (-150 if precision == 'float64' else -55), kw
+
+
+def _aux_files(tmp_path, swaths=('IW2',), phi=0.0):
+    """AUX_CAL and AUX_INS look-alikes: a pattern of modulus one and phase phi for each swath."""
+    vals = ' '.join(f'{np.cos(phi):.9f} {np.sin(phi):.9f}' for _ in range(601))
+    cal = tmp_path / 's1z-aux-cal.xml'
+    cal.write_text('<auxiliaryCalibration><calibrationParamsList>' + ''.join(
+        f'<calibrationParams><swath>{sw}</swath><polarisation>VV</polarisation><elevationAntennaPattern><elevationAngleIncrement>0.05'
+        f'</elevationAngleIncrement><values count="1202">{vals}</values></elevationAntennaPattern></calibrationParams>' for sw in swaths)
+        + '</calibrationParamsList></auxiliaryCalibration>')
+    ins = tmp_path / 's1z-aux-ins.xml'
+    ins.write_text('<auxiliaryInstrument><radarFrequency>5405000454.33435</radarFrequency><deltaTSuppr>1.0656799e-06</deltaTSuppr>'
+                   '<deltaTXLatch>1.438696e-06</deltaTXLatch><referenceAntennaAngle>29.45</referenceAntennaAngle><referenceHeight>711700'
+                   '</referenceHeight><rollSteeringSensitivity>5.66e-005</rollSteeringSensitivity><swstBias>-6.4e-09</swstBias>'
+                   '<azimuthTimeBias>-6.6e-05</azimuthTimeBias></auxiliaryInstrument>')
+    return str(cal), str(ins)
+
+
+@pytest.mark.parametrize('chirp_us, prf, band', [(20.0, 1450.0, 40e6), (32.0, 1700.0, 30e6)])
+def test_radiometry(tmp_path, chirp_us, prf, band):
+    """The radiometric factor undoes the processing gain: a point's image is its raw echo's amplitude (at the beam's
+    center) times the chirp's samples, the window's samples and the pulses that hold it in the band, whatever the
+    chirp, the PRF and the band; with a flat elevation pattern the factor is the rest of its formula."""
+    path = os.path.join(tmp_path, 's1z-iw-raw-s-vv-one.dat')
+    sim.write_sentinel1_tops(path, np.zeros((1, 3)), np.ones(1, complex), lat0, lon0, h0, heading, bursts=((11, 500),), prf=prf,
+                             bandwidth=band, chirp_duration=chirp_us * 1e-6, range_decimation=0)
+    col, meta = io.read_sentinel1(path, swath='IW2', burst=0, meta=True, height=h0, troposphere='model')
+    b = meta['burst']
+    # the raw echo's amplitude where the beam center crosses the target (the pattern's maximum)
+    data, _ = io._sentinel1_data(path, None)
+    hdr = s1.parse_packets(data)
+    echo = np.nonzero((hdr['signal_type'] == 0) & (hdr['quads'] > 0))[0]
+    z, _ = s1.decode_user_data(data, hdr, echo)
+    amp = np.sort(np.abs(z), axis=1)[:, -b['chirp_samples'] // 2:].mean(1).max()
+    x = (sim.to_ecf(np.zeros((1, 3)), lat0, lon0, h0, heading) - meta['origin']) @ meta['R'].T
+    f = ftops.BurstFormer(col, meta, backend='cpu', bandwidth=BAND)
+    e1 = np.r_[meta['tx'][-1, :2] - meta['tx'][0, :2], 0.0]
+    e1 /= np.linalg.norm(e1)
+    e2 = np.array([-e1[1], e1[0], 0.0])
+    img = f.plane(x[0] - 8 * 2.0 * e1 - 8 * 1.0 * e2, 16, 16, 2.0, 1.0, e1, e2)
+    mp = ftops._maps(meta, x, BAND)
+    gain = b['chirp_samples'] * b['samples'] * 2 * mp['hw'][0]
+    assert np.abs(img).max() / gain == pytest.approx(amp, rel=0.04)
+    cal, ins = _aux_files(tmp_path)
+    fac = ftops.radiometry(meta, x, cal, ins, bandwidth=BAND)[0]
+    Br = abs(b['chirp_rate']) * b['chirp_length']
+    want = (mp['R'][0] / 800e3) ** 2 / gain * np.sqrt(BAND / ftops._ground_speed(meta) * 2 * Br / 299792458.0)
+    assert abs(fac) == pytest.approx(want * s1.BETA_CALIBRATION['default'], rel=1e-6)
+
+
+def test_beam_gate_equivalent(tops, monkeypatch):
+    """Exact backprojection with the beam skips the pulses whose beam misses a block of pixels: the same image."""
+    col, meta = io.read_sentinel1(tops['path'], swath='IW2', burst=0, meta=True, height=h0)
+    origin, nx, ny, spx, spy, e1, e2 = _ground_grid(meta, 64, 128, 40.0, 10.0)
+    from fastsar.bp import plane_points
+    pts = plane_points(nx, ny, spx, spy, e1, e2) + origin + nx / 2 * spx * e1 + ny / 2 * spy * e2
+    beam = s1.tops_beam(meta, bandwidth=BAND)
+    for backend in [b for b in ('cpu', 'cuda') if _have(b)]:
+        a = backproject(col['S'], meta['tx'], col['fmin'], col['df'], pts, rcv=meta['rcv'], ref=meta['ref'], backend=backend, beam=beam)
+        monkeypatch.setenv('FASTSAR_BEAM_GATE', '0')
+        b = backproject(col['S'], meta['tx'], col['fmin'], col['df'], pts, rcv=meta['rcv'], ref=meta['ref'], backend=backend, beam=beam)
+        monkeypatch.delenv('FASTSAR_BEAM_GATE')
+        assert np.abs(a - b).max() <= 1e-5 * np.abs(b).max(), backend
+
+
+def _line_orbit(path):
+    """State vectors of the look-alike's straight track, every second from well before to well after its packets
+    (its own position records span only the packets, and an SLC grid's zero-Doppler times reach beyond them)."""
+    data, _ = io._sentinel1_data(path, None)
+    t, p, _ = s1.orbit_from_packets(s1.parse_packets(data))
+    tc = t.mean()
+    c = np.linalg.lstsq(np.stack([np.ones_like(t), t - tc], 1), p, rcond=None)[0]
+    tt = np.arange(np.floor(t[0]) - 5.0, t[-1] + 6.0, 1.0)
+    return tt, c[0] + (tt - tc)[:, None] * c[1], np.repeat(c[1][None], len(tt), 0)
+
+
+def test_slc_burst_and_deramp(tops, tmp_path):
+    """The burst on its native SLC grid with ESA's processing; the target's azimuth spectrum is centered where
+    slc_doppler says (modulo the line rate); write_slc's GeoTIFF and sidecar read back."""
+    col, meta = io.read_sentinel1(tops['path'], swath='IW2', burst=0, meta=True, height=h0, troposphere=None,
+                                  orbit=_line_orbit(tops['path']))
+    g = ftops.native_grid(meta, height=h0)
+    pts = ftops.zero_doppler_grid(meta, g['times'], g['ranges'], height=h0)
+    img = ftops.slc_burst(col, meta, pts, ranges=g['ranges'], backend='cpu', bandwidth=BAND, window=1.0)
+    i, j = np.unravel_index(np.argmax(np.abs(img)), img.shape)
+    a = img[:, j]
+    lag = np.sum(a[1:] * np.conj(a[:-1]))
+    f_meas = np.angle(lag) / (2 * np.pi * g['dt'])
+    d = ftops.slc_doppler(meta, g, height=h0, step=(1, 8))
+    f_geo = d['doppler'][i, np.argmin(np.abs(d['samples'] - j))]
+    prf = 1 / g['dt']
+    assert abs((f_meas - f_geo + prf / 2) % prf - prf / 2) < 15.0, (f_meas, f_geo)
+    res = dict(image=img, grid=g, burst=meta['burst'], notes=meta['notes'], meta=meta, points=pts)
+    files = ftops.write_slc(res, str(tmp_path / 'burst'), formats=('sicd', 'geotiff'), height=h0)
+    import json
+    import rasterio
+    from fastsar.io import local_to_ecf
+    # the SICD: rows along range, columns along time; its own projection returns the grid's points and the target
+    pix, sm = io.read_sicd(files[0], native=True)
+    assert np.array_equal(pix, img.T) and str(sm.Grid.Type) == 'RGZERO' and str(sm.ImageFormation.ImageFormAlgo) == 'RMA'
+    L, N = img.shape
+    rc = np.array([[5.0, 3.0], [N // 2, L // 2], [N - 4.0, L - 6.0], [float(j), float(i)]])
+    want = local_to_ecf(pts[rc[:, 1].astype(int), rc[:, 0].astype(int)], meta)
+    got = sm.project_image_to_ground(rc, hae0=h0)
+    assert np.linalg.norm(got - want, axis=1).max() < 0.05
+    assert np.linalg.norm(sim.to_ecf(TARGETS, lat0, lon0, h0, heading) - got[3], axis=1).min() < 10.0
+    fit = ftops.slc_sicd(res)[2]
+    assert fit['time_coa_s'] < 1e-4 and fit['doppler_hz'] < 1.0 and fit['drsf'] < 1e-6, fit
+    with rasterio.open(files[1]) as src:
+        back = src.read(1)
+        assert len(src.gcps[0]) > 0
+    with open(files[2]) as fh:
+        side = json.load(fh)
+    assert np.array_equal(back, img) and side['lines'] == img.shape[0] and len(side['deramp']['kt_hz_per_s']) > 1
+
+
+def test_slc_heights(tops):
+    """An SLC grid's points at heights per pixel: each at its slant range from the orbit at its zero-Doppler time
+    and at its own height, whether the heights come as an array or as a function of latitude and longitude."""
+    from fastsar.io import local_to_ecf, ecf_to_geodetic
+    from fastsar.raw import hermite_orbit
+    _, meta = io.read_sentinel1(tops['path'], swath='IW2', burst=0, meta=True, height=h0)
+    g = ftops.native_grid(meta, height=h0)
+    t, r = g['times'][::20], g['ranges'][::7]
+    H = h0 + 400.0 * np.sin(np.arange(len(t))[:, None] / 3.0) * np.cos(np.arange(len(r))[None, :] / 5.0)
+    X = local_to_ecf(ftops.zero_doppler_grid(meta, t, r, height=H), meta)
+    a, v = hermite_orbit(*meta['orbit'])(t)
+    w = X - a[:, None, :]
+    assert np.abs(np.linalg.norm(w, axis=-1) - r[None, :]).max() < 1e-6
+    assert np.abs(np.einsum('lnk,lk->ln', w, v)).max() / np.linalg.norm(v[0]) < 1e-5          # zero Doppler
+    assert np.abs(ecf_to_geodetic(X.reshape(-1, 3))[2].reshape(H.shape) - H).max() < 1e-3
+    dem = lambda lat, lon: h0 + 300.0 * np.sin(np.radians(lat) * 4000.0)
+    Y = local_to_ecf(ftops.zero_doppler_grid(meta, t, r, height=dem), meta)
+    lat, lon, h = ecf_to_geodetic(Y.reshape(-1, 3))
+    assert np.abs(h - dem(lat, lon)).max() < 1e-2 and np.abs(np.linalg.norm(Y - a[:, None, :], axis=-1) - r[None, :]).max() < 1e-6
+
+
+def test_aux_range_gain(tmp_path):
+    """ESA's range gain from AUX_CAL and AUX_INS look-alikes: with a pattern of modulus one and phase phi the
+    correction is exp(-j phi) times the range spreading loss (R / 800 km)^1.5, or exp(-j phi) alone without it."""
+    phi = 0.3
+    cal, ins = _aux_files(tmp_path, phi=phi)
+    c = s1.read_aux_cal(cal)
+    i = s1.read_aux_ins(ins)
+    assert ('IW2', 'VV') in c and len(c[('IW2', 'VV')][0]) == 601 and i['roll'] == (29.45, 711700.0, 5.66e-5)
+    meta = dict(burst=dict(name='IW2'), tx=np.array([[0.0, 0.0, 700e3]] * 3), rcv=np.array([[0.0, 0.0, 700e3]] * 3),
+                origin=np.array([6378137.0, 0.0, 0.0]), R=np.array([[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]]))
+    pts = np.array([[0.0, 300e3, 0.0], [0.0, 400e3, 0.0]])
+    gn = s1.range_gain(meta, pts, c, i, 'VV')
+    from fastsar.io import local_to_ecf
+    R = np.linalg.norm(local_to_ecf(pts, meta) - local_to_ecf(meta['tx'][1], meta), axis=1)
+    assert np.allclose(gn, np.exp(-1j * phi) * (R / 800e3) ** 1.5, rtol=1e-6)
+    assert np.allclose(s1.range_gain(meta, pts, c, i, 'VV', spreading=False), np.exp(-1j * phi), rtol=1e-6)
+
+
+def test_form_sentinel1_ground_and_writers(tmp_path):
+    """Two bursts of one subswath on one ground plane: finite pixels, each target once; the coherent sum differs
+    from the selection only where the bursts overlap, where the target both see whole has the other burst's look
+    added; in beta nought (flat look-alike pattern) the same image scaled by each burst's factor; the image formed
+    into a memory-mapped file; SICD, GeoTIFF and sidecar written and read back, the SICD's own projection putting
+    each target within a pixel."""
+    path = os.path.join(tmp_path, 's1z-iw-raw-s-vv-two.dat')
+    T = np.array([[0.0, -1500.0, 0.0], [0.0, 0.0, 0.0], [300.0, 1500.0, 0.0]])
+    sim.write_sentinel1_tops(path, T, np.ones(3, complex), lat0, lon0, h0, heading, bursts=((11, 400), (11, 400)), gap=150,
+                             range_decimation=0)
+    kw = dict(bursts=[('IW2', 0), ('IW2', 1)], grid='ground', spacing=(12.0, 6.0), height=h0, backend='cpu', strip=200)
+    sel = ftops.form_sentinel1(path, quicklook=(4, 4), **kw)
+    add = ftops.form_sentinel1(path, overlap='sum', **kw)
+    assert np.isfinite(sel['image']).all() and set(np.unique(sel['quicklook_burst'])) == {-1, 0, 1}
+    from scipy.ndimage import maximum_filter
+    a = np.abs(sel['image'])
+    pk = np.argwhere((a == maximum_filter(a, 15)) & (a > 0.3 * a.max()))
+    assert len(pk) == 3
+    d = np.abs(add['image'] - sel['image'])
+    rows = np.nonzero(d.max(1) > 0)[0]
+    assert 0 < rows[0] and rows[-1] < a.shape[0] - 1 and rows[-1] - rows[0] < a.shape[0] // 2      # the overlap only
+    mid = pk[np.argsort(pk[:, 0])[1]]
+    assert d[tuple(mid)] == pytest.approx(a[tuple(mid)], rel=0.1)          # the other burst's look of the same target
+    assert d[tuple(pk[np.argsort(pk[:, 0])[0]])] == 0 and d[tuple(pk[np.argsort(pk[:, 0])[2]])] == 0
+    q = sel['quicklook']
+    assert q[mid[0] // 4, mid[1] // 4] == pytest.approx((a ** 2)[mid[0] // 4 * 4:mid[0] // 4 * 4 + 4, mid[1] // 4 * 4:mid[1] // 4 * 4 + 4].mean(), rel=1e-5)
+    # into a memory map; beta nought with a flat pattern
+    cal, ins = _aux_files(tmp_path)
+    mm = ftops.form_sentinel1(path, image=str(tmp_path / 'image.npy'), **kw)
+    assert isinstance(mm['image'], np.memmap) and np.array_equal(np.asarray(mm['image']), sel['image'])
+    b0 = ftops.form_sentinel1(path, aux_cal=cal, aux_ins=ins, **kw)
+    r = np.abs(b0['image'][a > 0.3 * a.max()]) / a[a > 0.3 * a.max()]
+    assert b0['radiometry'] == 'beta0' and r.min() > 0 and r.max() / r.min() < 1.2
+    files = ftops.write_ground(mm, str(tmp_path / 'ground'), formats=('sicd', 'geotiff'))
+    pix, sm = io.read_sicd(files[0], native=True)
+    assert pix.size == sel['image'].size and 'nan' not in sm.to_xml_bytes().decode().lower()
+    qq = np.abs(pix)
+    truth = sim.to_ecf(T, lat0, lon0, h0, heading)
+    for rc in np.argwhere((qq == maximum_filter(qq, 15)) & (qq > 0.3 * qq.max())):
+        x = sm.project_image_to_ground(rc.astype(float), hae0=h0)
+        assert np.linalg.norm(truth - x, axis=1).min() < 12.0, rc
+    import json
+    with open(files[-1]) as fh:
+        assert json.load(fh)['bursts'] == [['IW2', 0], ['IW2', 1]]

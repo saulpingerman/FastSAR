@@ -240,6 +240,15 @@ def sicd_meta(out):
     scp_l = np.asarray(out['origin'], np.float64) + i0 * out['spx'] * e1 + j0 * out['spy'] * e2
     ant = 0.5 * (np.asarray(meta['tx'], np.float64) + np.asarray(meta['rcv'], np.float64))
     t = np.asarray(meta['tx_time'], np.float64)
+    gps = str(meta.get('start') or '').strip().split()
+    if len(gps) == 3 and gps[0] == 'GPS':
+        # a reader that counts in GPS seconds (Sentinel-1: start 'GPS <s> s', absolute pulse times): times from that
+        # start, and the start in UTC (GPS less the leap seconds then: 16 to mid 2015, 17 to 2017, 18 since)
+        g0 = float(gps[1])
+        t = t - g0
+        leap = 16.0 if g0 < 1119744016 else 17.0 if g0 < 1167264017 else 18.0
+        utc = np.datetime64('1980-01-06T00:00:00', 'ns') + np.timedelta64(int(round((g0 - leap) * 1e9)), 'ns')
+        meta = dict(meta, start=str(utc))
     # SICD counts time from the collection start and has no time before it: where the first pulse precedes the start
     # the file states (Capella: by nanoseconds), the start is moved to that pulse
     early = min(float(t.min()), 0.0)
@@ -252,14 +261,19 @@ def sicd_meta(out):
     look = scp_l - ant[m]
     rows_e2 = abs(look @ e2) >= abs(look @ e1)
     srow = 1 if look @ (e2 if rows_e2 else e1) > 0 else -1
+    # e1 x e2 up for most grids; a grid whose second axis points to the right of the first (a ground plane with e2
+    # away from a right-looking radar) has it down, and the columns run the other way
+    sup = 1 if np.cross(e1, e2)[2] >= 0 else -1
     if rows_e2:
-        a = img.T[:, ::-1] if srow > 0 else img.T[::-1]
-        urow, ucol = srow * e2 @ R, -srow * e1 @ R
-        scp_pixel = (j0, nx - 1 - i0) if srow > 0 else (ny - 1 - j0, i0)
+        scol = -srow * sup                                      # columns along scol e1
+        a = img.T[::srow, ::scol]
+        urow, ucol = srow * e2 @ R, scol * e1 @ R
+        scp_pixel = (j0 if srow > 0 else ny - 1 - j0, i0 if scol > 0 else nx - 1 - i0)
     else:
-        a = img if srow > 0 else img[::-1, ::-1]
-        urow, ucol = srow * e1 @ R, srow * e2 @ R
-        scp_pixel = (i0, j0) if srow > 0 else (nx - 1 - i0, ny - 1 - j0)
+        scol = srow * sup                                       # columns along scol e2
+        a = img[::srow, ::scol]
+        urow, ucol = srow * e1 @ R, scol * e2 @ R
+        scp_pixel = (i0 if srow > 0 else nx - 1 - i0, j0 if scol > 0 else ny - 1 - j0)
     scp = local_to_ecf(scp_l, meta)
     # aperture position against time
     deg = int(min(5, len(t) - 1))
@@ -281,7 +295,7 @@ def sicd_meta(out):
     along = {1: (out['spx'], out['bandwidth'][0], win[0], None if sup is None else sup[0]),
              2: (out['spy'], out['bandwidth'][1], win[1], None if sup is None else sup[1])}
     (ss_r, bw_r, w_r, lim_r), (ss_c, bw_c, w_c, lim_c) = (along[2], along[1]) if rows_e2 else (along[1], along[2])
-    lim_r, lim_c = flip(lim_r, srow), flip(lim_c, -srow if rows_e2 else srow)
+    lim_r, lim_c = flip(lim_r, srow), flip(lim_c, scol)
 
     def axis(u, ss, bw, kctr, w, lim):
         """One direction's parameters, tied together as SICD defines them: the band's center in the sampled image
@@ -298,7 +312,13 @@ def sicd_meta(out):
         if k1 < -half * (1 + 1e-9) or k2 > half * (1 + 1e-9):
             k1, k2 = -half, half
         k1, k2 = max(k1, -half), min(k2, half)
-        return dict(u=u, ss=ss, wid=width[w] / bw, bw=bw, kctr=kctr, k1=k1, k2=k2, dk=dk, window=w)
+        if w in width:
+            wid = width[w]
+        else:                                       # ('hamming', a) or a coefficient a: a + (1 - a) cos(2 pi x)
+            a_ = float(w[1] if isinstance(w, (tuple, list)) else w)
+            wid = _sicdxml.hamming_width(a_)
+            w = ('hamming', a_)
+        return dict(u=u, ss=ss, wid=wid / bw, bw=bw, kctr=kctr, k1=k1, k2=k2, dk=dk, window=w)
     pol = meta.get('polarization')
     pol = f'{pol[0]}:{pol[1]}' if pol else 'UNKNOWN'
     mode = str(meta.get('mode') or '').upper()
