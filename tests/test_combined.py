@@ -473,7 +473,7 @@ def test_scansar_burst_under_a_beam_window(scansar_dir, backend, request):
           f'keeps {kept.sum()}')
     assert every.sum() > 150 and none.sum() > 50 and 0 < (~every & ~none).sum() < 0.1 * len(pts)
     # (bit for bit on x86 with the cpu and jax backends; the two kernels are compiled apart, so: to rounding, which
-    # for the cuda kernels' float32 offsets from their block centers is -84 dB here)
+    # for the cuda kernels' float32 offsets from their block centers is -98 dB here)
     assert np.abs(plain[every]).max() > 0
     worst = np.abs(gated[every] - plain[every]).max() / np.abs(plain[every]).max()
     print(f'  {backend}: under the beam window against the plain image, on those points: {20 * np.log10(worst + 1e-300):.0f} dB')
