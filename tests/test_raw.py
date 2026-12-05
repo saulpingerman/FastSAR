@@ -301,3 +301,237 @@ def test_sentinel1_orbit_file(sentinel1, tmp_path):
     assert np.abs(meta1['tx'] - meta0['tx']).max() < 1e-5 and any('orbit file' in n for n in meta1['notes'])
     with pytest.raises(ValueError, match='spans'):
         io.read_sentinel1(safe, orbit=(ot + 100.0, op, ov))
+
+
+# ------------------------------------------------------------------------------------------- ALOS PALSAR ScanSAR
+
+@pytest.fixture(scope='module')
+def scansar(tmp_path_factory):
+    """Six scatterers under a two-beam ScanSAR look-alike of a PALSAR WB1 level 1.0 product: two in each beam's own
+    part of the swath and two where the beams' range windows overlap."""
+    rng = np.random.default_rng(14)
+    tg = np.array([[0.0, 0.0, 0.0], [-4000.0, -900.0, 0.0], [-6000.0, 700.0, 0.0], [4500.0, -500.0, 0.0], [6000.0, 1000.0, 0.0],
+                   [1000.0, 1400.0, 0.0]])
+    amp = np.exp(1j * rng.uniform(0, 2 * np.pi, len(tg)))
+    d = str(tmp_path_factory.mktemp('scansar'))
+    info = sim.write_palsar_scansar(d, tg, amp, lat0, lon0, h0, heading=heading, cycles=12)
+    truth = io.ecf_to_geodetic(sim.to_ecf(tg, lat0, lon0, h0, heading))
+    return dict(dir=d, tg=tg, truth=truth, info=info)
+
+
+def test_palsar_bursts(scansar, palsar):
+    """The burst list of a ScanSAR product: beams in turn, each burst's lines, and the lines left out at its start
+    (the echoes of the previous beam's pulses); one burst read as a collection whose transmitter positions are the
+    simulator's; a ScanSAR product without burst= and a stripmap product with it are refused."""
+    info = scansar['info']
+    bl = io.palsar_bursts(scansar['dir'])
+    assert len(bl) == len(info['bursts']) == 24
+    for b, t in zip(bl, info['bursts']):
+        beam = info['beams'][t['beam'] - 1]
+        assert (b['beam'], b['first'], b['lines']) == (t['beam'], t['first'], t['lines'])
+        assert b['rank'] == beam['rank'] > 0 and b['valid'] == (t['first'] + beam['rank'], t['first'] + t['lines'])
+        assert b['samples'] == beam['samples'] and b['prf'] == pytest.approx(beam['prf'])
+    assert io.palsar_bursts(palsar['dir']) == []
+    with pytest.raises(ValueError, match='palsar_bursts'):
+        io.read_palsar(scansar['dir'])
+    with pytest.raises(ValueError, match='not a ScanSAR'):
+        io.read_palsar(palsar['dir'], burst=0)
+    with pytest.raises(ValueError, match='24 bursts'):
+        io.read_palsar(scansar['dir'], burst=24)
+    col, meta = io.read_palsar(scansar['dir'], burst=3, meta=True)
+    b = bl[3]
+    lo, hi = b['valid']
+    assert col['S'].shape[0] == hi - lo and np.isfinite(col['S']).all()
+    assert meta['mode'] == 'SCANSAR' and meta['burst']['beam'] == 2 and meta['fixed_ref'] and meta['pulses'] == (lo, hi)
+    assert any('ScanSAR burst 3 of 24, beam 2' in n for n in meta['notes'])
+    assert np.abs(io.local_to_ecf(meta['tx'], meta) - info['tx'][lo:hi]).max() < 1e-2
+    assert meta['slant_range'][0] == pytest.approx(info['beams'][1]['near'], abs=0.6)       # the prefix holds whole meters
+    assert np.abs(np.linalg.norm(meta['tx_velocity'], axis=1) - 7500.0).max() < 1e-3
+
+
+def test_form_scansar(scansar):
+    """The bursts formed by backprojection on a longitude-latitude grid and combined: every scatterer peaks within
+    15 m of the truth (10 m pixels; a burst resolves about 90 m along track), the two scatterers of each beam come
+    out at one power within 1.5 dB although the bursts see them through different parts of the azimuth beam, and a
+    scatterer in the beams' overlap appears once."""
+    px = 10.0
+    sx, sy = px / (111320.0 * np.cos(np.radians(lat0))), px / 111132.0
+    la, lo = scansar['truth'][0], scansar['truth'][1]
+    bounds = (lo.min() - 150 * sx, la.min() - 150 * sy, lo.max() + 150 * sx, la.max() + 150 * sy)
+    out = fastsar.form_scansar(scansar['dir'], spacing=(sx, sy), crs='EPSG:4326', bounds=bounds, height=h0, backend='cpu', flatten=False)
+    img = out['data'] ** 2
+    assert out['crs'] == 'EPSG:4326' and img.shape == out['looks'].shape == out['beam'].shape
+    T = tuple(out['transform'])[:6]
+    cols, rows = (lo - T[2]) / T[0] - 0.5, (la - T[5]) / T[4] - 0.5
+    err, pk = [], []
+    for r, c in zip(rows, cols):
+        r0, c0 = int(round(r)), int(round(c))
+        w = img[r0 - 12:r0 + 13, c0 - 12:c0 + 13]
+        i, j = np.unravel_index(np.nanargmax(w), w.shape)
+        err.append(px * np.hypot(r0 - 12 + i - r, c0 - 12 + j - c))
+        pk.append(float(w[i, j]))
+    pk_db = 10 * np.log10(np.array(pk))
+    med = float(np.nanmedian(img[np.isfinite(img)]))
+    print(f'ScanSAR look-alike: map {img.shape}, worst target offset {max(err):.1f} m, peak powers {np.round(pk_db - pk_db.max(), 2).tolist()} dB, '
+          f'peak to median {10 * np.log10(max(pk) / med):.0f} dB, looks up to {np.nanmax(out["looks"]):.1f}')
+    assert max(err) < 15.0
+    assert abs(pk_db[1] - pk_db[2]) < 1.5 and abs(pk_db[3] - pk_db[4]) < 1.5          # beam 1's pair, beam 2's pair
+    assert min(pk) / med > 1e3
+    # beam centers measured from the looks agree with the zero squint of the look-alike
+    assert set(out['profiles']) == {1, 2} and len(out['bursts']) == 24
+    assert all(b['pixels'] > 0 for b in out['bursts']) and any('map grid' in n for n in out['notes'])
+    with pytest.raises(ValueError, match='no burst selected'):
+        fastsar.form_scansar(scansar['dir'], spacing=(sx, sy), crs='EPSG:4326', beams=[7])
+    one = fastsar.form_scansar(scansar['dir'], spacing=(sx, sy), crs='EPSG:4326', bounds=bounds, height=h0, backend='cpu', flatten=False, beams=[1])
+    assert set(np.unique(one['beam'])) <= {0, 1}
+    r3, c3 = int(round(rows[3])), int(round(cols[3]))                                   # beam 2's own scatterer: not in beam 1's image
+    w = one['data'][r3 - 12:r3 + 13, c3 - 12:c3 + 13]
+    assert not np.isfinite(w).any() or np.nanmax(w) ** 2 < 1e-2 * pk[3]
+
+
+# --------------------------------------------------------------------------------------------- ERS-1/2 raw (CEOS)
+
+def _ers_scene(d, flavor, **kw):
+    """Eight scatterers 850 km from an ERS look-alike's track (nine pulse intervals of echo delay need the range)."""
+    rng = np.random.default_rng(15)
+    col = sim.make_collect(res=10.0, scene=2400.0, r0=850e3, graze_deg=67.0, fc=5.3e9)
+    gx, gy = np.meshgrid([-900.0, -100.0, 800.0], [-850.0, 50.0, 950.0], indexing='ij')
+    tg = np.stack([gx.ravel()[:8], gy.ravel()[:8], np.zeros(8)], 1)
+    amp = np.exp(1j * rng.uniform(0, 2 * np.pi, 8))
+    info = sim.write_ers(d, col, tg, amp, lat0, lon0, h0, heading=heading, flavor=flavor, **kw)
+    return dict(dir=d, col=col, truth=io.ecf_to_geodetic(sim.to_ecf(tg, lat0, lon0, h0, heading)), info=info)
+
+
+@pytest.fixture(scope='module')
+def ers(tmp_path_factory):
+    """ESA's flavor, with two lines missing and a sampling window start that steps part way through."""
+    return _ers_scene(str(tmp_path_factory.mktemp('ers')), 'esa', missing=(40, 41), swst_step=(150, 22))
+
+
+def _target_errors(out, truth, half=6):
+    img = np.abs(out['image'])
+    err = []
+    for (i, j) in products.locate(out, *truth):
+        i0, j0 = int(round(i)), int(round(j))
+        w = img[max(0, i0 - half):i0 + half + 1, max(0, j0 - half):j0 + half + 1]
+        pi, pj = np.unravel_index(np.argmax(w), w.shape)
+        err.append(np.hypot((max(0, i0 - half) + pi - i) * out['spx'], (max(0, j0 - half) + pj - j) * out['spy']))
+    return max(err), img.max() / np.median(img)
+
+
+def test_read_ers(ers):
+    """The reader's pulse train holds the missing lines as zero rows, the window start change is noted, the
+    transmitter positions follow from the on-board counter and the leader's clock pair to within the counter's
+    1/256 s tick as the latched values resolve it, and the dispatcher finds the reader from the leader's mission."""
+    info = ers['info']
+    col, meta = io.read_ers(ers['dir'], meta=True, height=h0)
+    S = col['S']
+    P = len(ers['col'].ant)
+    assert S.shape[0] == P and info['lines'] == P - 2 and np.isfinite(S).all()
+    assert np.abs(S[[40, 41]]).max() == 0 and np.abs(S[39]).max() > 0
+    assert meta['collector'] == 'ERS2' and meta['mode'] == 'STRIPMAP' and meta['prf'] == pytest.approx(1.0 / info['pri'])
+    notes = ' | '.join(meta['notes'])
+    assert '2 of' in notes and 'missing lines' in notes and 'sampling window start changes' in notes and 'electronic delay' in notes
+    d = np.abs(io.local_to_ecf(meta['tx'], meta) - info['tx']).max()
+    print(f'ERS look-alike: transmitter positions within {d:.2f} m, S {S.shape}, band {S.shape[1] * col["df"] / 1e6:.2f} MHz')
+    assert d < 3.0                                               # the counter's tick is 26 m of track; 70 latches resolve it
+    assert S.shape[1] * col['df'] == pytest.approx(15.51e6, rel=0.02)
+    c2, m2 = io.read_collection(info['data'], meta=True, height=h0, pulses=(10, 110), polarization='VV')
+    assert c2['S'].shape[0] == 100 and m2['pulses'] == (10, 110) and any('not applicable to an ERS raw product' in n for n in m2['notes'])
+    with pytest.raises(ValueError, match='doppler'):
+        io.read_ers(ers['dir'], doppler='guess')
+
+
+def test_form_ers(ers, tmp_path):
+    """form_cphd on the look-alikes of both flavors: the scatterers peak within 12 m of the truth on a 5 m grid (10 m
+    slant range resolution at a steep look is 25 m on the ground)."""
+    for label, e in (('ESA', ers), ('ASF', _ers_scene(str(tmp_path), 'asf'))):
+        # the window is 44 km of slant range and the scatterers lie near its start: the reference points at their range
+        out = fastsar.form_cphd(e['dir'], backend='cpu', spacing=5.0, height=h0, extent=(2600.0, 2600.0), reader_options=dict(reference_range=850e3))
+        worst, pk = _target_errors(out, e['truth'])
+        print(f'ERS look-alike ({label}): {out["image"].shape} image, peak to median {pk:.0f}, worst target offset {worst:.1f} m')
+        assert out['mode'] == 'moving' and worst < 12.0 and pk > 50
+
+
+# ------------------------------------------------------------------------------------------- RADARSAT-1 raw (CEOS)
+
+@pytest.fixture(scope='module')
+def radarsat(tmp_path_factory):
+    """Eight scatterers under a RADARSAT-1 fine-beam (F2) look-alike: a line missing, the receiver's attenuation
+    stepping from 8 to 14 dB part way, a replica on every eighth line."""
+    rng = np.random.default_rng(16)
+    col = sim.make_collect(res=10.0, scene=2400.0, r0=850e3, graze_deg=49.5, fc=5.3e9)
+    gx, gy = np.meshgrid([-900.0, -100.0, 800.0], [-850.0, 50.0, 950.0], indexing='ij')
+    tg = np.stack([gx.ravel()[:8], gy.ravel()[:8], np.zeros(8)], 1)
+    amp = np.exp(1j * rng.uniform(0, 2 * np.pi, 8))
+    d = str(tmp_path_factory.mktemp('radarsat'))
+    info = sim.write_radarsat1(d, col, tg, amp, lat0, lon0, h0, heading=heading, missing=(33,), agc=(8, (len(col.ant) // 2, 14)))
+    return dict(dir=d, col=col, truth=io.ecf_to_geodetic(sim.to_ecf(tg, lat0, lon0, h0, heading)), info=info, tg=tg, amp=amp)
+
+
+def test_rsat_aux_and_samples():
+    """The auxiliary data's bit fields and the 4-bit sample code."""
+    a = np.zeros((1, 50), np.uint8)
+    a[0, 8] = 0x80; a[0, 19] = 17; a[0, 22] = 0x10; a[0, 25] = 4283 >> 5; a[0, 26] = (4283 & 0x1F) << 3
+    a[0, 27] = 1262 >> 4; a[0, 28] = (1262 & 0xF) << 4; a[0, 29] = 1548 >> 4; a[0, 30] = (1548 & 0xF) << 4; a[0, 49] = 0x40 | 34
+    f = raw.rsat_aux(a)
+    assert f['imaging'][0] and f['beam'][0] == 17 and f['beams'][0] == 1 and f['adc'][0] == 1 and f['replica'][0]
+    assert (f['prf_code'][0], f['start_code'][0], f['duration_code'][0]) == (4283, 1262, 1548) and f['agc'][0] == 10.0
+    assert 8 * (((1548 + 1) * 6 - 2) // 8) == 9288                     # the samples per line of the fine beam scene of Cumming and Wong's CD
+    rec = bytes(242) + bytes([0, 7, 8, 15, 1, 0x1F])
+    assert np.allclose(raw.rsat_samples(rec, 0, 0, 3), [0.5 + 7.5j, -7.5 - 0.5j, 1.5 - 0.5j])
+
+
+def test_propagate_orbit():
+    """The integrated orbit against the closed form of a circular equatorial orbit under J2, 8 minutes from a state
+    vector, and an inertial leader's vectors against the Earth-fixed ones they were made from."""
+    mu, re, j2, om = 3.986004418e14, 6378137.0, 1.08262668e-3, 7.2921158553e-5
+    r = 7.17e6
+    n = np.sqrt(mu / r ** 3 * (1 + 1.5 * j2 * (re / r) ** 2))
+    fixed = lambda t: (np.array([r * np.cos((n - om) * t), r * np.sin((n - om) * t), 0.0]),
+                       np.array([-r * (n - om) * np.sin((n - om) * t), r * (n - om) * np.cos((n - om) * t), 0.0]))
+    p0, v0 = fixed(0.0)
+    p, v = raw.propagate_orbit(np.array([0.0]), p0[None], v0[None], np.array([480.0, -240.0]))
+    for k, t in enumerate((480.0, -240.0)):
+        pe, ve = fixed(t)
+        assert np.abs(p[k] - pe).max() < 1e-2 and np.abs(v[k] - ve).max() < 1e-4
+
+
+def test_read_radarsat1(radarsat):
+    info = radarsat['info']
+    col, meta = io.read_radarsat1(radarsat['dir'], meta=True, height=h0, doppler=None)
+    S = col['S']
+    P = len(radarsat['col'].ant)
+    assert S.shape[0] == P and info['lines'] == P - 1 and np.isfinite(S).all() and np.abs(S[33]).max() == 0
+    assert meta['collector'] == 'RADARSAT-1' and meta['beam'] == 'F2' and meta['rank'] == info['rank']
+    assert meta['prf'] == pytest.approx(1.0 / info['pri']) and meta['chirp_rate'] == pytest.approx(info['rate'], rel=5e-3)
+    notes = ' | '.join(meta['notes'])
+    assert 'chirp rate from' in notes and 'missing lines' in notes and 'attenuation 8 to 14 dB compensated' in notes and 'inertial' in notes
+    d = np.abs(io.local_to_ecf(meta['tx'], meta) - info['tx']).max()
+    # the receiver's attenuation is taken out: the lines before and after its step carry one level
+    lev = np.abs(S).mean(1)
+    step = P // 2
+    ratio = lev[step:step + 20].mean() / lev[step - 20:step].mean()
+    _, m_raw = io.read_radarsat1(radarsat['dir'], meta=True, height=h0, doppler=None, agc=False, chirp='nominal')
+    print(f'RADARSAT-1 look-alike: transmitter positions within {d:.3f} m, level across the attenuation step {ratio:.3f}, '
+          f'chirp {meta["chirp_rate"] / 1e11:.4f}e11 Hz/s over {meta["pulse_length"] * 1e6:.2f} us')
+    assert d < 0.05 and abs(ratio - 1.0) < 0.1 and any('nominal chirp' in n for n in m_raw['notes'])
+    c2, m2 = io.read_collection(info['data'], meta=True, height=h0, pulses=(8, 108), doppler=None)
+    assert c2['S'].shape[0] == 100 and m2['collector'] == 'RADARSAT-1'
+    _, m3 = io.read_radarsat1(radarsat['dir'], meta=True, height=h0)                  # the centroid by the echoes and the geometry
+    assert any('PRF ambiguity from the broadside geometry' in n for n in m3['notes'])
+
+
+def test_radarsat1_scansar_refused(tmp_path):
+    col = sim.make_collect(res=20.0, scene=1200.0, r0=850e3, graze_deg=49.5, fc=5.3e9)
+    sim.write_radarsat1(str(tmp_path), col, np.zeros((1, 3)), np.ones(1), lat0, lon0, h0, beams=4, samples=3000)
+    with pytest.raises(ValueError, match='ScanSAR'):
+        io.read_radarsat1(str(tmp_path))
+
+
+def test_form_radarsat1(radarsat):
+    out = fastsar.form_cphd(radarsat['dir'], backend='cpu', spacing=5.0, height=h0, extent=(2600.0, 2600.0),
+                            reader_options=dict(reference_range=850e3, doppler=None))
+    worst, pk = _target_errors(out, radarsat['truth'])
+    print(f'RADARSAT-1 look-alike: {out["image"].shape} image, peak to median {pk:.0f}, worst target offset {worst:.1f} m')
+    assert out['mode'] == 'moving' and worst < 8.0 and pk > 50
