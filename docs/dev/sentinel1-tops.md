@@ -176,10 +176,13 @@ grid's points), optionally a complex GeoTIFF with ground control points, and a J
 deramp in the form of ESA's deramp function (`tops.slc_doppler`).
 
 **Heights of an SLC grid.** A pixel of an SLC grid is a zero-Doppler time and a slant range; where on that circle
-the pixel is taken (its height) sets its phase under a steered beam, so the heights are part of the product's
-definition, as the geolocation grid's are of ESA's. `zero_doppler_grid` takes one height, a height per pixel or a
-DEM function (each pixel moved along its circle by Newton's iteration on the look angle);
-`form_sentinel1(grid='slc', annotation=...)` uses the annotation's geolocation-grid heights by default.
+the pixel is taken (its height) changes its phase a little under a steered beam: the beam sees the pixel up to a
+second from its zero-Doppler time, and over that time the orbit's curvature makes the range of two points of one
+circle differ, by about (a . dx) t^2 / (2 R), 0.1 rad per 150 m of height at a burst's edge. ESA focuses a burst at
+one terrain height, so the default with an annotation is that height (agreement with ESA's SLC is then within 0.03
+rad by block on the development bursts, against 0.04 to 0.09 rad on the geolocation grid's heights per pixel).
+`zero_doppler_grid` also takes a height per pixel or a DEM function (each pixel moved along its circle by Newton's
+iteration on the look angle): `height='grid'` for the annotation's geolocation-grid heights, `height=dem` for a DEM.
 
 **Radiometry: beta nought.** With ESA's AUX_CAL and AUX_INS given, images are normalized to beta nought
 (`tops.radiometry`), from first principles rather than by ESA's range-spreading law, which belongs to a processor
@@ -199,6 +202,16 @@ product and from the absolute level of the mission's AUX_CAL patterns; it does n
 Ground images are in beta nought; SLC bursts in ESA's digital numbers, |DN|^2 = beta nought times 237^2 (IW) or
 543^2 (EW). Nothing is fetched; without the files the images keep the pattern and their own gain, and the notes
 say so. `sentinel1.range_gain` remains ESA's correction as ESA defines it (DAD 6.1.2, 9.5, 9.6).
+
+Three things set how well subswaths meet at a seam, where the pattern is steep. The angle into the pattern must
+be the surface's: a ground plane leaves the ellipsoid by a kilometre 110 km from where it touches, so for a ground
+image the look angle is that of the surface at the product's height at each pixel's range, not of the plane's
+point (100 m of height are 0.011 degrees and 0.1 dB at a seam; relief against one height remains, and a DEM in the
+angle is the next step). The roll is AUX_INS's steering law plus `sentinel1.ROLL_OFFSET` per mission: ESA's angles
+come from the measured attitude, which on Sentinel-1A sits 0.027 degrees from the law. And an unweighted azimuth
+band divided by the antenna pattern carries more noise at its edges, unevenly between subswaths (the pattern is 11
+dB down, two way, at the edge of IW1's band and 5 dB at IW2's), which shows as a few tenths of a dB at seams over
+dark scenes; ESA's Hamming window (`window=('hamming', 0.75)`) evens it.
 
 **Range calibration.** The internal delay estimated from the calibration packets leaves FastSAR's IW images short
 in slant range against surveyed corner reflectors by a constant common to S1A and S1D and to IW1, IW2 and IW3 (so

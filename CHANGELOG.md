@@ -34,19 +34,21 @@ was published on PyPI.
   (`form_sentinel1(aux_cal=, aux_ins=)`): the elevation pattern, the range, the processing gain (chirp samples,
   window samples, pulses in the band per pixel, the resolution cell) and the receiver gain, with one constant per
   mission (`sentinel1.BETA_CALIBRATION`); ground images in beta nought, SLC bursts in ESA's digital numbers
-  (`sentinel1.DN_SCALE`). `sentinel1.read_aux_cal`, `read_aux_ins`, `range_gain` (ESA's own correction).
+  (`sentinel1.DN_SCALE`). The pattern is read at the surface's look angle for a ground plane, and the roll is
+  AUX_INS's law plus `sentinel1.ROLL_OFFSET`. `sentinel1.read_aux_cal`, `read_aux_ins`, `range_gain` (ESA's own
+  correction).
 - Products: `tops.write_ground` (SICD, GeoTIFF, JSON sidecar; from a memory-mapped image in row blocks) and
-  `tops.write_slc` (a SICD of the burst, Grid.Type RGZERO with the INCA parameters and the TOPS Doppler centroid,
-  `tops.slc_sicd`; a complex GeoTIFF with ground control points; a JSON sidecar with the grid and the deramp,
-  `tops.slc_doppler`). `_sicdxml.build_rgzero`.
+  `tops.write_slc` (a SICD of the burst, Grid.Type RGZERO with the INCA parameters, the TOPS Doppler centroid,
+  an IPP set and RadarCollection.Area, `tops.slc_sicd`; a complex GeoTIFF with ground control points; a JSON
+  sidecar with the grid and the deramp, `tops.slc_doppler`). `_sicdxml.build_rgzero`, `_sicdxml.hamming_width`.
 - Sentinel-1 EW (EW1 to EW5) bursts. ESA's burst ID of each burst (`sentinel1.burst_id`, from the manifest's
   ascending node time and relative orbit: `io.sentinel1_manifest`). `sentinel1.ESA_PROCESSING` (ESA's bands and
   windows per subswath) and `sentinel1.SLC_GRID`.
 - `sentinel1.tops_beam(doppler_shift=True)`: the chirp's range-Doppler coupling as a per-pulse range shift in the
   beam kernels (`beam['range_shift']`), and a raised-cosine edge for the beam window (`beam['edge']`); C++, CUDA, JAX.
   The beam kernels skip the pulses whose beam misses a block of pixels (`FASTSAR_BEAM_GATE=0` turns it off); the
-  C++ kernel runs the pulses outermost within groups of neighbouring points (it was bound by cache misses on the
-  profiles: 5 to 6 times faster on an IW burst).
+  CUDA kernel loops over each block's span only. A single-precision C++ kernel by block of 256 points, vectorized
+  over the block (`bp._cpu_blocks`; 8 times the float64 kernel on an IW strip), is `BurstFormer`'s on the CPU.
 - `io.read_sentinel1(internal_delay=<SLC annotation>)` takes ESA's annotated internal delay
   (`io.sentinel1_slc_delay`); `range_calibration=True` (the default) adds `sentinel1.RANGE_CALIBRATION` to the
   echoes' delays in IW and EW bursts, a constant found against surveyed corner reflectors. The reader's blocks of
