@@ -316,10 +316,7 @@ def sicd_meta(out):
             wid = width[w]
         else:                                       # ('hamming', a) or a coefficient a: a + (1 - a) cos(2 pi x)
             a_ = float(w[1] if isinstance(w, (tuple, list)) else w)
-            x = np.linspace(-0.5, 0.5, 4097)
-            k = np.linspace(0, 2, 20001)
-            h = np.abs(np.trapezoid((a_ + (1 - a_) * np.cos(2 * np.pi * x))[None] * np.cos(2 * np.pi * k[:, None] * x[None]), x, axis=1))
-            wid = 2 * k[np.argmax(h < h[0] / np.sqrt(2))]
+            wid = _sicdxml.hamming_width(a_)
             w = ('hamming', a_)
         return dict(u=u, ss=ss, wid=wid / bw, bw=bw, kctr=kctr, k1=k1, k2=k2, dk=dk, window=w)
     pol = meta.get('polarization')

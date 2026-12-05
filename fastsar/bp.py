@@ -829,35 +829,51 @@ def backproject(S, ant, fmin, df, points, *, rcv=None, ref=None, backend='auto',
     return out.reshape(shape)
 
 
-def _beam_span(beam, tx, rcv, cen, radius, step=16):
+def _beam_span(beam, tx, rcv, cen, radius, step=16, xp=np):
     """The pulses [lo, hi) that can weigh any point within radius [nb] of the block centers cen [nb, 3] under the beam
     (|u| <= 1/2): u at the centers on every step-th pulse, widened by how far u moves over a step and over the radius
-    (a point's u changes by at most radius / (R dsin) from its block center's)."""
+    (a point's u changes by at most radius / (R dsin) from its block center's). xp: NumPy (batches of blocks side by
+    side on the process's threads) or CuPy (on the device); -> NumPy arrays."""
     P = len(tx)
     k = np.unique(np.r_[np.arange(0, P, step), P - 1])
     nb = len(cen)
-    lo, hi = np.zeros(nb, np.int64), np.zeros(nb, np.int64)
-    for b0 in range(0, nb, 8192):
-        c = cen[b0:b0 + 8192]
-        w = c[None, :, :] - tx[k][:, None, :]
-        r = np.linalg.norm(w, axis=-1)
-        sn = (w * beam['d'][k][:, None, :]).sum(-1) / r
-        if rcv is not None:
-            w2 = c[None, :, :] - rcv[k][:, None, :]
-            r2 = np.linalg.norm(w2, axis=-1)
-            sn = 0.5 * (sn + (w2 * beam['d'][k][:, None, :]).sum(-1) / r2)
+    kd = xp.asarray(k)
+    txk, dk, sk = xp.asarray(tx[k]), xp.asarray(beam['d'][k]), xp.asarray(beam['s'][k])
+    rck = None if rcv is None else xp.asarray(rcv[k])
+    w0, w1 = beam['w0'], beam['w1']
+
+    def one(b0):
+        c = xp.asarray(cen[b0:b0 + 8192])
+        w = c[None, :, :] - txk[:, None, :]
+        r = xp.sqrt((w * w).sum(-1))
+        sn = (w * dk[:, None, :]).sum(-1) / r
+        if rck is not None:
+            w2 = c[None, :, :] - rck[:, None, :]
+            r2 = xp.sqrt((w2 * w2).sum(-1))
+            sn = 0.5 * (sn + (w2 * dk[:, None, :]).sum(-1) / r2)
             r = 0.5 * (r + r2)
-        width = beam['w0'] + beam['w1'] * r
-        u = (sn - beam['s'][k][:, None]) / width
-        du = np.abs(np.diff(u, axis=0)).max(0) if len(k) > 1 else np.zeros(len(c))
-        slack = 0.5 + du + radius[b0:b0 + 8192] / (r.min(0) * width.min(0)) + 1e-3
-        on = np.abs(u) <= slack[None, :]
+        width = w0 + w1 * r
+        u = (sn - sk[:, None]) / width
+        du = xp.abs(xp.diff(u, axis=0)).max(0) if len(k) > 1 else xp.zeros(len(c))
+        slack = 0.5 + du + xp.asarray(radius[b0:b0 + 8192]) / (r.min(0) * width.min(0)) + 1e-3
+        on = xp.abs(u) <= slack[None, :]
         anyon = on.any(0)
-        first = np.argmax(on, axis=0)
-        last = len(k) - 1 - np.argmax(on[::-1], axis=0)
-        lo[b0:b0 + 8192] = np.where(anyon, k[np.maximum(first - 1, 0)], 0)
-        hi[b0:b0 + 8192] = np.where(anyon, k[np.minimum(last + 1, len(k) - 1)] + 1, 0)
-    return lo, hi
+        first = xp.argmax(on, axis=0)
+        last = len(k) - 1 - xp.argmax(on[::-1], axis=0)
+        lo = xp.where(anyon, kd[xp.maximum(first - 1, 0)], 0)
+        hi = xp.where(anyon, kd[xp.minimum(last + 1, len(k) - 1)] + 1, 0)
+        return (lo, hi) if xp is np else (lo.get(), hi.get())
+    starts = list(range(0, nb, 8192))
+    if xp is np and len(starts) > 1:
+        from concurrent.futures import ThreadPoolExecutor
+        from .exact import _threads
+        with ThreadPoolExecutor(max(1, min(len(starts), _threads()))) as pool:
+            parts = list(pool.map(one, starts))
+    else:
+        parts = [one(b0) for b0 in starts]
+    lo = np.concatenate([p_[0] for p_ in parts]) if parts else np.zeros(0, np.int64)
+    hi = np.concatenate([p_[1] for p_ in parts]) if parts else np.zeros(0, np.int64)
+    return lo.astype(np.int64), hi.astype(np.int64)
 
 
 def _beam(beam, P):

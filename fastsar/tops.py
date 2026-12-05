@@ -143,7 +143,8 @@ class BurstFormer:
             ia, jb = np.meshgrid((np.arange(a) - (a - 1) / 2.0) * sp0, (np.arange(b) - (b - 1) / 2.0) * sp1, indexing='ij')
             pat = ia.reshape(-1, 1) * e1 + jb.reshape(-1, 1) * e2
             if os.environ.get('FASTSAR_BEAM_GATE', '1') != '0':
-                blo, bhi = bp._beam_span(self.beam, self.tx, self.rcv, cen, np.full(len(cen), float(np.linalg.norm(pat, axis=1).max())))
+                blo, bhi = bp._beam_span(self.beam, self.tx, self.rcv, cen, np.full(len(cen), float(np.linalg.norm(pat, axis=1).max())),
+                                         xp=xp)
             else:
                 blo, bhi = np.zeros(len(cen), np.int64), np.full(len(cen), self.P, np.int64)
             t0 = time.perf_counter()
@@ -986,7 +987,7 @@ def slc_sicd(result):
     u_col /= np.linalg.norm(u_col)
     Br = abs(float(b['chirp_rate'])) * float(b['chirp_length'])
     bw_r, bw_c = 2.0 * Br / C, band * dt / ss_c
-    wid = lambda a_: (0.8859 if a_ >= 1 else 0.8859 + (1.30 - 0.8859) * (1 - a_) / 0.46)     # 3 dB width times bandwidth, about
+    wid = _sicdxml.hamming_width
     half = 0.5 / ss_c
     leap = 16.0 if tref < 1119744016 else 17.0 if tref < 1167264017 else 18.0
     utc = np.datetime64('1980-01-06T00:00:00', 'ns') + np.timedelta64(int(round((tref - leap) * 1e9)), 'ns')

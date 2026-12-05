@@ -469,6 +469,15 @@ def build(f):
     return derive(SICD(root))
 
 
+def hamming_width(a):
+    """The 3 dB width of the impulse response of a band weighted by a + (1 - a) cos(2 pi x), |x| <= 1/2, times the
+    bandwidth (0.886 for a = 1, 1.30 for the Hamming window a = 0.54)."""
+    x = np.linspace(-0.5, 0.5, 4097)
+    k = np.linspace(0, 2, 20001)
+    h = np.abs(np.trapezoid((float(a) + (1 - float(a)) * np.cos(2 * np.pi * x))[None] * np.cos(2 * np.pi * k[:, None] * x[None]), x, axis=1))
+    return float(2 * k[np.argmax(h < h[0] / np.sqrt(2))])
+
+
 def build_rgzero(f):
     """SICD 1.3.0 metadata of an image on a grid of slant range by zero-Doppler time (Grid.Type RGZERO, the RMA
     block's INCA parameters), with its derived fields. f: dict(collector, core_name, mode, application, created,
