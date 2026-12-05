@@ -201,8 +201,8 @@ range, and two of 1,024 by 2,048 pixels around bright point-like returns. Three 
 The sample grid. The file states an SC0 (9.41875 GHz) with which its band (FX1 to FX2, 9.2 to 10.4 GHz) does not
 lie on its samples: FX1 falls 4,451 samples before the first of 38,784, and the samples hold the 1.2 GHz in the
 middle of the array. `read_cphd` takes the grid with the stated band's middle on the middle sample (first sample
-8.84690 GHz), warns, and checks the band the samples hold (`io.band_on_grid`); up to 0.3.1 it took SC0 as stated,
-572 MHz high. A scatterer's range comes from the slope of the phase over the samples, which SC0 does not enter,
+8.84690 GHz), warns, and checks the band the samples hold (`io.band_on_grid`), and `quicklook` plans its cut on
+that grid (samples 18,848 to 19,917, about the band's middle); up to 0.3.1 both took SC0 as stated, 572 MHz high. A scatterer's range comes from the slope of the phase over the samples, which SC0 does not enter,
 and its cross-range from the phase itself, in proportion to the frequency, so the image was in focus at the scene
 reference point alone: on the lattice its coherence with the vendor's image was 0.006 (the median; 0.025 at
 most), and 22 of the 25 chips showed no correlation peak at all. With the grid in place every chip matches, and
