@@ -671,9 +671,10 @@ def read_cphd(cphd, sicd=None, channel=0, meta=False, regrid_tol=1e-3, drop_flag
     file's vectors are transformed to the frequency domain as they are read (fastsar.toa: the standard's phase
     model fixes the transform), in blocks of pulses on all cores, and S, fmin, df and samples= are those of the
     frequencies of its band FX1 .. FX2. A 0.3 file's channels are identified by index or polarization, and its
-    TropoSRP field, whose units 0.3 does not define, is reported but not applied. A 0.3 file with RefFreqIndex set declares its frequencies to be
-    offsets from a reference frequency it does not contain, and is refused unless ref_freq gives that reference in
-    Hz; ref_freq=0.0 asserts that the file's frequencies are absolute despite the flag.
+    TropoSRP field, whose units 0.3 does not define, is reported but not applied. A 0.3 file with RefFreqIndex
+    set declares its frequencies to be offsets from a reference frequency it does not contain, and is refused
+    unless ref_freq gives that reference in Hz; ref_freq=0.0 asserts that the file's frequencies are absolute
+    despite the flag.
     pulses, samples: (first, last + 1) of the channel's vectors, and of the samples of each, to read (default all).
     Only those per-vector parameters and those samples are read from the file, so a part of a large collection costs
     the reading of that part. The result is the collection those pulses and samples make: fmin is the frequency of

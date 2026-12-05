@@ -491,6 +491,39 @@ def test_moving_beam_file(pair, tmp_path):
             fastsar.quicklook(p, backend='cpu')
 
 
+def test_vectors_shorter_than_the_period(pair, tmp_path):
+    """What a producer would write: vectors that span the scene's delays and a margin, not the whole period 1 / df
+    of an FX file. The frequencies of such a vector are 1 / (N SCSS) apart, coarser than the FX file's and not on
+    its grid, so the histories are not comparable sample by sample; the images are, on one grid, and with the
+    scale the reader gives the frequency samples (a delay sample is their plain sum) they have one amplitude
+    whatever the vector's length. The difference is the response's far sidelobes, which the shorter vector lacks."""
+    import re
+    r = _cphdxml.open_cphd(pair['toa'])
+    N = int(r.cphd_meta.Data.Channels[0].NumSamples)
+    grid = dict(backend='cpu', extent=(100.0, 100.0), spacing=(0.35, 0.35), aperture='full', window=False)
+    ref = fastsar.form_cphd(pair['fx'], **grid)
+    K = pair['S'].shape[1]
+    for keep in (0.62, 0.45):
+        n = 2 * int(keep * N / 2) + 1                               # an odd count: the transform's zero bin differs too
+        a = N // 2 - n // 2
+
+        def pvp(v):
+            v = v.copy()
+            v['SC0'] = -(n // 2) * v['SCSS']
+            v['TOA1'], v['TOA2'] = 0.8 * v['SC0'], -0.8 * v['SC0']
+            return v
+        path = rewrite(pair['toa'], str(tmp_path / f'short_{n}.cphd'), pvp=pvp, signal=lambda x: x[:, a:a + n],
+                       xml=lambda x: re.sub(rb'<NumSamples>\d+</NumSamples>', b'<NumSamples>%d</NumSamples>' % n, x))
+        col = io.read_cphd(path)
+        assert col['S'].shape[1] < K * (keep + 0.02) and abs(col['df'] / pair['col'].df - N / n) < 1e-9
+        out = fastsar.form_cphd(path, **grid)
+        e = peak_db(ref['image'], out['image'])
+        gain = np.abs(out['image']).max() / np.abs(ref['image']).max()
+        print(f'vectors of {n} of {N} delay samples ({col["S"].shape[1]} frequencies for {K}): image against the FX '
+              f'file\'s {e:.1f} dB, peak ratio {gain:.4f}')
+        assert out['image'].shape == ref['image'].shape and e < -40.0 and abs(gain - 1.0) < 5e-3
+
+
 def test_quicklook_cut_is_the_fx_files(pair):
     """The quick look plans a TOA file on the frequencies the reader makes of it: the cut and the grid are the FX
     file's. The bytes are not: a band is cut from whole vectors, so the pulses of the cut are read whole."""
