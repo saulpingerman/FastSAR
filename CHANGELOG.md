@@ -64,7 +64,8 @@ was published on PyPI.
   plane with e2 away from a right-looking radar): the columns now run so that row x column is up, the image the view
   from above and its corners clockwise; they had run the other way.
 
-- `sim.simulate` retries finufft with a looser tolerance when finufft 2.6 refuses the requested one.
+- `sim.simulate` asks the NUFFT for a tolerance no smaller than the number of samples times machine epsilon
+  (finufft 2.6.0 refuses 1e-12 at 24,000 samples).
 - `fastsar.backproject` on CUDA and JAX: a grid of points [n0, n1, 3] is grouped into tiles of its own indices
   (256 points, about square in metres) instead of Morton order, whose blocks could straddle the curve's jumps and
   hold points kilometres apart in float32 offsets; on an IW burst's grid (38 million points over 21 by 60 km) the
