@@ -28,8 +28,9 @@ was published on PyPI.
   annotation's geolocation grid; `tops.zero_doppler_grid`, `tops.grid_heights`).
 - `fastsar.tops.BurstFormer`: one TOPS burst prepared for exact backprojection on CPU or CUDA, the window, antenna
   pattern, per-pixel receiver and Doppler range shift in the kernel, its range profiles computed once and kept on
-  the device, only the blocks of pixels asked for formed. A whole IW datatake (34 bursts, 1.4 gigapixels at 10 by
-  4 m) forms in about a minute on a workstation GPU, reading included.
+  the device, only the blocks of pixels asked for formed. A whole IW datatake (34 bursts, 1.3 gigapixels at 10 by
+  4 m, beta nought with a DEM) forms in 23 s on a workstation GPU, half of it reading, and in 3.4 minutes on 12
+  CPU threads.
 - Radiometry: `tops.radiometry` normalizes a burst's image to beta nought with ESA's AUX_CAL and AUX_INS
   (`form_sentinel1(aux_cal=, aux_ins=)`): the elevation pattern, the range, the processing gain (chirp samples,
   window samples, pulses in the band per pixel, the resolution cell) and the receiver gain, with one constant per
@@ -54,7 +55,9 @@ was published on PyPI.
   (the default stays unweighted).
 - `form_sentinel1(noise=True)`: the receiver's noise in the image on the quicklook's looks (`noise_quicklook`; the
   noise-equivalent beta nought when calibrated), from each burst's noise-only packets and the gains of its
-  processing (`tops.noise_floor`; `meta['burst']['noise_power']`, `noise_spectrum`), without a second read.
+  processing (`tops.noise_floor`; `meta['burst']['noise_power']`, `noise_spectrum`), without a second read. A
+  burst whose noise-only windows hold more than 1 dB above the median of its swath's bursts (interference) takes
+  that median, and its notes say so.
 - Products: `tops.write_ground` (SICD, GeoTIFF, JSON sidecar; from a memory-mapped image in row blocks) and
   `tops.write_slc` (a SICD of the burst, Grid.Type RGZERO with the INCA parameters, the TOPS Doppler centroid,
   an IPP set and RadarCollection.Area, `tops.slc_sicd`; a complex GeoTIFF with ground control points; a JSON

@@ -1,9 +1,11 @@
 # Sentinel-1 IW and EW (TOPS) from Level-0: design
 
-Status: milestone 1 of 3 on branch `s1-tops`. Implemented: the IW Level-0 reader's burst path (bursts by subswath,
-the steering law from the packets, the residual Doppler centroid), exact backprojection with a per-pixel azimuth
-window for a steered beam (CPU, CUDA and JAX), a TOPS look-alike writer and tests. Not yet: all bursts and
-subswaths in one call, debursting and merging, the factorized fast path, EW, products and their writers.
+Status: branch `s1-tops`, before the release gate. Implemented: the IW and EW Level-0 reader (bursts by subswath,
+the steering law and the attitude from the packets, the residual Doppler centroid, a table-driven decoder), exact
+backprojection with a per-pixel azimuth window for a steered beam (CPU, CUDA and JAX), gated burst formation on
+CPU and CUDA (`tops.BurstFormer`), whole datatakes on one ground plane and bursts on SLC grids, beta nought with
+ESA's auxiliary files, the noise floor, SICD and GeoTIFF writers, a TOPS look-alike writer and tests. Not yet: a
+product path on a TPU (below) and the held-out validation.
 
 ## Sources
 
@@ -160,12 +162,17 @@ path needs a JAX program for the gated kernel, and four things make it more than
 4. The driver. The per-strip passes (burst choice, gain, looks) are written for NumPy and CuPy arrays; they stay
    on the host (they are threaded there) or are rewritten for immutable JAX arrays.
 
+Memory is not the obstacle. One burst's profiles (3 GB in IW) and a strip of its image (1024 lines of at most a
+subswath's width, under 0.3 GB) fit one chip's 16 GB (v5e) or 32 GB (v6e) as they fit the GPU, one burst at a
+time; the datatake's image stays on the host or in a memory-mapped file, as on the GPU.
+
 In work: the gated JAX kernel with its tests on the CPU through JAX is about what the CUDA former was (the
-kernel, the cached profiles, the driver); the center model and the cropped profiles are about as much again; and
-neither can be tuned or timed without a TPU, where the first hour should measure the two unknowns that decide
-the design (the cropped read against a gather, and the device's transform for the profiles). The reader is host
-work on every device and is now a quarter of the GPU's wall, so a TPU cannot make a datatake much faster than the
-GPU does; the case for it is cost per datatake, not speed.
+kernel, the cached profiles, the driver), about two days; the center model and the cropped profiles, checked
+against the float64 kernel at -55 dB, one to two days; tuning and timing on a TPU, where the first hour should
+measure the two unknowns that decide the design (the cropped read against a gather, and the device's transform
+for the profiles), one to two days of intermittent device time. Four to six days in all, the last part on a
+cloud TPU. The reader is host work on every device and is now half of the GPU's wall, so a TPU cannot make a
+datatake much faster than the GPU does; the case for it is cost per datatake, not speed.
 
 **No factorized path for Sentinel-1.** Factorized backprojection with the reference point at the beam center was
 built (formation with a flat, soft-edged weight over a padded band; window, antenna pattern and band limit applied
@@ -201,7 +208,11 @@ pixel, on each burst's score interpolated from a coarse grid). The driver goes b
 over the pixels it supplies, in strips along the track, so its profiles are computed once and nothing is formed
 twice. Summing overlapping bursts coherently is an option (`overlap='sum'`); in a burst overlap the two looks have
 disjoint Doppler bands (the end of one burst's sweep and the start of the next), so the sum is a fringe pattern on
-a point and adds power on clutter. The image can be formed into a memory-mapped file (`image=<path>`, Fortran order,
+a point and adds power on clutter. A burst's box of pixels is where its zero-Doppler times and range window meet
+the image's plane, which is not where they meet the ground: the plane touches the surface near the first burst
+and is kilometres from it at the far end of a datatake and at the edges of an EW swath, and a range there lies
+kilometres across the track from the same range on the surface (boxes taken from the surface left strips between
+subswaths unformed). The image can be formed into a memory-mapped file (`image=<path>`, Fortran order,
 whose columns are SICD's rows), from which `tops.write_ground` writes the SICD in row blocks: a datatake's 1.4
 gigapixels never have to fit in memory.
 
@@ -305,10 +316,13 @@ seam in IW, 200 m by 250 m in EW), and the median of the absolute steps across b
 
 | datatake | unweighted (default) | ESA's window (`window='esa'`) | burst seams, unweighted |
 |---|---|---|---|
-| S1A IW, Mojave: IW1-IW2 / IW2-IW3 | -0.35 / +0.17 dB | +0.02 / +0.09 dB | 0.07 (0.44) dB |
-| S1D IW, Mojave | -0.17 / +0.02 dB | +0.18 / -0.07 dB | 0.13 (0.40) dB |
-| S1D IW, Oklahoma | -0.28 / +0.21 dB | -0.04 / +0.14 dB | 0.12 (0.35) dB |
-| S1C EW, Svalbard: EW1-2 / 2-3 / 3-4 / 4-5 | -0.64 / -0.16 / -0.51 / -0.45 dB | -0.29 / -0.13 / -0.49 / -0.36 dB | 0.07 (0.36) dB |
+| S1A IW, Mojave: IW1-IW2 / IW2-IW3 | -0.22 / +0.27 dB | +0.15 / +0.21 dB | 0.09 (0.40) dB |
+| S1D IW, Mojave | -0.23 / +0.02 dB | +0.08 / -0.06 dB | 0.13 (0.39) dB |
+| S1D IW, Oklahoma | -0.27 / +0.14 dB | -0.01 / +0.05 dB | 0.11 (0.34) dB |
+| S1C IW, Spain | -0.30 / -0.18 dB | -0.07 / -0.23 dB | 0.07 (0.31) dB |
+| S1C EW, Svalbard: EW1-2 / 2-3 / 3-4 / 4-5 | -0.41 / -0.11 / -0.32 / -0.51 dB | -0.18 / -0.07 / -0.29 / -0.44 dB | 0.07 (0.38) dB |
+| S1D EW, Quebec | -0.29 / +0.02 / -0.05 / -0.02 dB | -0.08 / +0.06 / -0.01 / -0.03 dB | 0.09 (0.30) dB |
+| S1A EW, Amazon | +0.04 / +0.06 / +0.20 / -0.03 dB | +0.15 / +0.07 / +0.23 / -0.00 dB | 0.07 (0.23) dB |
 
 What is left at the seams is mostly the receiver's noise. The first RANK packets of every burst are noise-only
 windows (ESA takes its noise vectors from them). `form_sentinel1(noise=True)` returns the noise they predict in
@@ -316,20 +330,28 @@ the image on the quicklook's looks (`tops.noise_floor`: the power of a raw noise
 samples and the range compression's power spectrum over the band, times the pulses in the azimuth band and the
 mean square of the kernel's weights, times the radiometric factor squared; the noise-equivalent beta nought when
 calibrated), so that the quicklook less it is the scene's. Mosaics of white noise of that power pushed through
-the whole former have it to 0.04 dB (the median by subswath on four datatakes). Unweighted, the azimuth band is divided by the antenna pattern out to its edge (11 dB down, two way, in
-IW1, 5 dB in IW2, 9 dB in EW1), so the subswaths' noise floors differ at a seam: -18.2 against -20.5 dB at
-Sentinel-1A's IW1-IW2, -19.8 against -27.4 dB at EW1-EW2, under scenes of -9 to -10 dB. With that noise subtracted
-the steps are:
+the whole former have it to 0.04 dB (the median by subswath on four datatakes). The windows are not always empty:
+in one EW datatake two bursts of two subswaths, at the same time, held 5 and 11 dB more than the others, so a
+burst more than 1 dB above the median of its swath's bursts takes the median, and its notes say so. Unweighted,
+the azimuth band is divided by the antenna pattern out to its edge (11 dB down, two way, in IW1, 5 dB in IW2, 9 dB
+in EW1), so the subswaths' noise floors differ at a seam: -18.2 against -20.5 dB at Sentinel-1A's IW1-IW2, -19.9
+against -27.4 dB at EW1-EW2, under scenes of -9 to -10 dB. With that noise subtracted the steps are:
 
 | datatake | unweighted, noise subtracted | ESA's own SLCs in the subswath overlaps | the same, ESA's noise vectors subtracted |
 |---|---|---|---|
-| S1A IW, Mojave | -0.05 / +0.37 dB | +0.08 / +0.33 dB | +0.22 / +0.49 dB |
-| S1D IW, Mojave | +0.12 / +0.18 dB | -0.03 / -0.05 dB | +0.06 / +0.10 dB |
-| S1D IW, Oklahoma | -0.11 / +0.20 dB | | |
-| S1C EW, Svalbard | -0.26 / -0.12 / -0.35 / -0.21 dB | -0.36 / -0.04 / -0.29 / -0.34 dB | -0.22 / +0.02 / -0.14 / -0.18 dB |
+| S1A IW, Mojave | +0.10 / +0.48 dB | +0.08 / +0.33 dB | +0.22 / +0.49 dB |
+| S1D IW, Mojave | -0.01 / +0.18 dB | -0.03 / -0.05 dB | +0.06 / +0.10 dB |
+| S1D IW, Oklahoma | -0.09 / +0.21 dB | | |
+| S1C IW, Spain | -0.14 / -0.11 dB | | |
+| S1C EW, Svalbard | -0.14 / -0.07 / -0.16 / -0.17 dB | -0.36 / -0.04 / -0.29 / -0.34 dB | -0.22 / +0.02 / -0.14 / -0.18 dB |
+| S1D EW, Quebec | -0.07 / +0.07 / +0.05 / +0.09 dB | | |
+| S1A EW, Amazon | +0.17 / +0.07 / +0.22 / +0.01 dB | | |
 
 The last two columns compare ESA's SLCs of the same datatakes with themselves where two subswaths image the same
-ground: the larger steps that remain (Sentinel-1A's IW2-IW3, the EW seams over sea ice) are in ESA's products too.
+ground: the largest step that remains, Sentinel-1A's IW2-IW3, is in ESA's products too, and the EW seams over sea
+ice are ESA's to 0.1 dB. A datatake's median is not exact: the scene's own structure across a seam moves the
+median step of 20 km of seam by up to 1 dB, and resampling stretches of 100 look rows (10 km in IW, 20 km in EW)
+gives 90% intervals of 0.12 to 0.19 dB either side on the IW datatakes and 0.04 to 0.10 dB over the Amazon forest.
 ESA's Hamming window keeps the band's edges down and is one keyword away (`window='esa'`: each subswath's
 coefficient; `range_window='esa'` likewise). For a band or window other than ESA's the factor also takes out what
 the antenna's azimuth pattern (AUX_CAL's, a little wider than the uniform 12.3 m aperture the kernel divides by)
