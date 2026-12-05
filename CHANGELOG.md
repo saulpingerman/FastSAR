@@ -37,7 +37,8 @@ was published on PyPI.
   (`sentinel1.read_aux_cal`, `read_aux_ins`, `range_gain`; `form_sentinel1(aux_cal=, aux_ins=)`).
 - `sentinel1.tops_beam(doppler_shift=True)`: the chirp's range-Doppler coupling as a per-pulse range shift in the
   beam kernels (`beam['range_shift']`), and a raised-cosine edge for the beam window (`beam['edge']`); C++, CUDA, JAX.
-  The beam kernels skip the pulses whose beam misses a block of pixels (`FASTSAR_BEAM_GATE=0` turns it off).
+  The beam kernels skip the pulses whose beam misses a block of pixels, on CUDA within each pulse chunk too
+  (`FASTSAR_BEAM_GATE=0` turns it off).
 - `patches.form_mosaic(weight=, track=, range_shift=)`: a caller's aperture weight, phase-center track and per-pulse
   range shift.
 - `io.read_sentinel1(internal_delay=<SLC annotation>)` takes ESA's annotated internal delay
@@ -48,7 +49,7 @@ was published on PyPI.
 ### Changed
 
 - The Sentinel-1 carrier is ESA's 5.405000454334350 GHz (was 5.405 GHz).
-- `bp.range_compress` uses scipy's FFT with all threads for NumPy input.
+- `bp.range_compress` uses scipy's FFT for NumPy input, threaded as OMP_NUM_THREADS and the CPU affinity allow.
 - `sim.write_sentinel1` in burst modes delays the echoes by the calibration packets' delay less
   `sentinel1.RANGE_CALIBRATION`, as the reader models the instrument.
 - The internal delay of Sentinel-1C and 1D combines the tx, rx and epdn calibration pulses (they have no ta and apdn
@@ -56,6 +57,9 @@ was published on PyPI.
   none has the echoes' (IW). `read_sentinel1` refuses an IW subswath without `burst=`.
 
 ### Fixed
+
+- `products.sicd_meta` with a reader that counts pulse times in GPS seconds (Sentinel-1, start 'GPS <s> s'): times
+  from that start and the start in UTC; the absolute times had made the aperture polynomial degenerate.
 
 - `sim.simulate` retries finufft with a looser tolerance when finufft 2.6 refuses the requested one.
 - `fastsar.backproject` on CUDA and JAX: a grid of points [n0, n1, 3] is grouped into tiles of its own indices

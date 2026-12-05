@@ -217,6 +217,8 @@ def _doppler_shift(out, meta, bm, b1, B, sign=1.0):
     (u . e2) more (the pixel's own sine across its band; b1 the band along e1, cycles/m). In place."""
     from . import moving
     from scipy import fft as sfft
+    from .exact import _threads
+    nw = _threads()
     img = np.asarray(out['image'])
     nx, ny = img.shape
     o, e1, e2 = out['origin'], out['e1'], out['e2']
@@ -234,13 +236,13 @@ def _doppler_shift(out, meta, bm, b1, B, sign=1.0):
     ue2 = float(((c - mid) / np.linalg.norm(c - mid)) @ e2)    # dR = ue2 dy for a step dy along e2
     shift_rows = sign * kappa * np.interp(np.arange(nx), rows, sc) / ue2          # m along e2, per line
     ky = sfft.fftfreq(ny, spy)
-    F = sfft.fft(img, axis=1, workers=-1)
+    F = sfft.fft(img, axis=1, workers=nw)
     F *= np.exp(-2j * np.pi * ky[None, :] * shift_rows[:, None]).astype(np.complex64)
     kx = sfft.fftfreq(nx, spx)
     shift_k = sign * kappa * (kx / b1) * lam * B / (2 * speed) / ue2
-    F = sfft.fft(F, axis=0, workers=-1)
+    F = sfft.fft(F, axis=0, workers=nw)
     F *= np.exp(-2j * np.pi * ky[None, :] * shift_k[:, None]).astype(np.complex64)
-    out['image'] = sfft.ifft(sfft.ifft(F, axis=0, workers=-1), axis=1, workers=-1).astype(np.complex64)
+    out['image'] = sfft.ifft(sfft.ifft(F, axis=0, workers=nw), axis=1, workers=nw).astype(np.complex64)
 
 
 # ------------------------------------------------------------------------------------------------- grids

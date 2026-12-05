@@ -80,9 +80,10 @@ def range_compress(S, nfft, xp=np):
     pad = xp.zeros((P, nfft), dtype=S.dtype)
     pad[:, :K - h] = S[:, h:]
     pad[:, nfft - h:] = S[:, :h]
-    if xp is np:                                   # on every core (NumPy's transform is single threaded)
+    if xp is np:                                   # threaded (NumPy's transform is not), as OMP_NUM_THREADS allows
         import scipy.fft
-        return np.fft.fftshift(scipy.fft.ifft(pad, axis=1, workers=-1), axes=1) * nfft
+        from .exact import _threads
+        return np.fft.fftshift(scipy.fft.ifft(pad, axis=1, workers=_threads()), axes=1) * nfft
     return xp.fft.fftshift(xp.fft.ifft(pad, axis=1), axes=1) * nfft
 
 
@@ -361,14 +362,16 @@ extern "C" __global__ void bp_blocks_beam(const float2* rc, int P, int nfft, con
   __shared__ int s_ti[256];
   const int b = blockIdx.x, j = threadIdx.x;
   if (blo && (pbase + P <= blo[b] || pbase >= bhi[b])) return;        // no pulse of this chunk can weigh the block
+  // only the chunk's pulses inside the block's span (the others weigh it zero)
+  const int plo = blo ? max(0, blo[b] - pbase) : 0, phi = blo ? min(P, bhi[b] - pbase) : P;
   const double cx = cen[3*b], cy = cen[3*b+1], cz = cen[3*b+2];
   const float dx = d[(b*256 + j)*3], dy = d[(b*256 + j)*3 + 1], dz = d[(b*256 + j)*3 + 2];
   const float dd = dx*dx + dy*dy + dz*dz;
   const float two_pi = 6.283185307f;
   float are = 0.f, aim = 0.f;
-  for (int p0 = 0; p0 < P; p0 += 256) {
+  for (int p0 = plo; p0 < phi; p0 += 256) {
     const int p = p0 + j;
-    if (p < P) {
+    if (p < phi) {
       const double* a = tx + 3*p;
       const double* dv = dir + 3*p;
       double wx = cx - a[0], wy = cy - a[1], wz = cz - a[2];
@@ -396,7 +399,7 @@ extern "C" __global__ void bp_blocks_beam(const float2* rc, int P, int nfft, con
       s_ti[j] = (int)tf; s_tf[j] = (float)(t - tf); s_ph[j] = (float)(ph - rint(ph));
     }
     __syncthreads();
-    const int np = min(256, P - p0);
+    const int np = min(256, phi - p0);
     for (int k = 0; k < np; ++k) {
       float dw = dx*s_wt[k][0] + dy*s_wt[k][1] + dz*s_wt[k][2];
       float del1 = (2.f*dw + dd) / (sqrtf(fmaxf(s_rt[k]*s_rt[k] + 2.f*dw + dd, 0.f)) + s_rt[k]), del = del1;
