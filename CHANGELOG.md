@@ -52,6 +52,9 @@ was published on PyPI.
     beyond the uniform aperture's that the kernel divides by.
 - `form_sentinel1(window='esa', range_window='esa')`: ESA's Hamming window of each subswath on the ground image
   (the default stays unweighted).
+- `form_sentinel1(noise=True)`: the receiver's noise in the image on the quicklook's looks (`noise_quicklook`; the
+  noise-equivalent beta nought when calibrated), from each burst's noise-only packets and the gains of its
+  processing (`tops.noise_floor`; `meta['burst']['noise_power']`, `noise_spectrum`), without a second read.
 - Products: `tops.write_ground` (SICD, GeoTIFF, JSON sidecar; from a memory-mapped image in row blocks) and
   `tops.write_slc` (a SICD of the burst, Grid.Type RGZERO with the INCA parameters, the TOPS Doppler centroid,
   an IPP set and RadarCollection.Area, `tops.slc_sicd`; a complex GeoTIFF with ground control points; a JSON

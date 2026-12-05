@@ -140,6 +140,33 @@ profile was a cache miss, and the kernel was memory bound). A burst's range prof
 at a time at first use, and kept on the device while the burst is formed. `FASTSAR_BEAM_GATE=0` turns the gating
 off.
 
+**A TPU path (not built).** `BurstFormer` runs on the CPU and on CUDA. On a TPU a burst can be formed today only
+through `backproject(backend='tpu', beam=)`, the JAX block kernel: every pulse for every pixel, seven times the
+gated work, with the block centers' terms computed on the host in float64 for every pulse and block. A product
+path needs a JAX program for the gated kernel, and four things make it more than a port:
+
+1. Static shapes. The CUDA kernel loops over each block's own span of pulses. A compiled JAX program needs one
+   window length for all blocks of a call (the longest span, about 300 pulses in IW) with the pulses outside a
+   block's span masked, and the blocks of a strip padded to a few fixed counts so that it compiles once.
+2. The range profiles. A burst's upsampled profiles are 3 GB; on CUDA each point reads them by a random gather.
+   Gathers from a table that size are the slow operation on a TPU. The kernel should take, per block and pulse, a
+   contiguous crop of the profile around the block's range (about 500 samples; the spotlight `ExactFormer` crops
+   its profiles to the scene's ranges on CUDA in the same spirit), and the profiles should be made on the device
+   (their transfer from the host would cost more than the kernel).
+3. Double precision. The device has none worth using. The terms of a block's center per pulse (range to 10
+   micrometres in 850 km) must come from the host, 24 million per strip, or from a low-order model per block
+   along the pulses whose residual float32 holds. The first costs a gigabyte of transfer per strip, so the second
+   is needed, and it is new numerical work that the -55 dB gate against the float64 kernel has to confirm.
+4. The driver. The per-strip passes (burst choice, gain, looks) are written for NumPy and CuPy arrays; they stay
+   on the host (they are threaded there) or are rewritten for immutable JAX arrays.
+
+In work: the gated JAX kernel with its tests on the CPU through JAX is about what the CUDA former was (the
+kernel, the cached profiles, the driver); the center model and the cropped profiles are about as much again; and
+neither can be tuned or timed without a TPU, where the first hour should measure the two unknowns that decide
+the design (the cropped read against a gather, and the device's transform for the profiles). The reader is host
+work on every device and is now a quarter of the GPU's wall, so a TPU cannot make a datatake much faster than the
+GPU does; the case for it is cost per datatake, not speed.
+
 **No factorized path for Sentinel-1.** Factorized backprojection with the reference point at the beam center was
 built (formation with a flat, soft-edged weight over a padded band; window, antenna pattern and band limit applied
 in the image's azimuth spectrum; the equivalent monostatic track; the Doppler range shift in the image) and
@@ -284,18 +311,22 @@ seam in IW, 200 m by 250 m in EW), and the median of the absolute steps across b
 | S1C EW, Svalbard: EW1-2 / 2-3 / 3-4 / 4-5 | -0.64 / -0.16 / -0.51 / -0.45 dB | -0.29 / -0.13 / -0.49 / -0.36 dB | 0.07 (0.36) dB |
 
 What is left at the seams is mostly the receiver's noise. The first RANK packets of every burst are noise-only
-windows; white noise of their power pushed through the same processing gives the noise-equivalent beta nought of
-the mosaic. Unweighted, the azimuth band is divided by the antenna pattern out to its edge (11 dB down, two way, in
-IW1, 5 dB in IW2, 9 dB in EW1), so the subswaths' noise floors differ at a seam: -18.4 against -20.3 dB at
-Sentinel-1A's IW1-IW2, -19.8 against -27.5 dB at EW1-EW2, under scenes of -9 to -10 dB. With that noise subtracted
+windows (ESA takes its noise vectors from them). `form_sentinel1(noise=True)` returns the noise they predict in
+the image on the quicklook's looks (`tops.noise_floor`: the power of a raw noise sample, times the window's
+samples and the range compression's power spectrum over the band, times the pulses in the azimuth band and the
+mean square of the kernel's weights, times the radiometric factor squared; the noise-equivalent beta nought when
+calibrated), so that the quicklook less it is the scene's. Mosaics of white noise of that power pushed through
+the whole former have it to 0.04 dB (the median by subswath on four datatakes). Unweighted, the azimuth band is divided by the antenna pattern out to its edge (11 dB down, two way, in
+IW1, 5 dB in IW2, 9 dB in EW1), so the subswaths' noise floors differ at a seam: -18.2 against -20.5 dB at
+Sentinel-1A's IW1-IW2, -19.8 against -27.4 dB at EW1-EW2, under scenes of -9 to -10 dB. With that noise subtracted
 the steps are:
 
 | datatake | unweighted, noise subtracted | ESA's own SLCs in the subswath overlaps | the same, ESA's noise vectors subtracted |
 |---|---|---|---|
-| S1A IW, Mojave | -0.11 / +0.33 dB | +0.08 / +0.33 dB | +0.22 / +0.49 dB |
-| S1D IW, Mojave | +0.13 / +0.19 dB | -0.03 / -0.05 dB | +0.06 / +0.10 dB |
-| S1D IW, Oklahoma | -0.10 / +0.22 dB | | |
-| S1C EW, Svalbard | -0.26 / -0.11 / -0.35 / -0.21 dB | -0.36 / -0.04 / -0.29 / -0.34 dB | -0.22 / +0.02 / -0.14 / -0.18 dB |
+| S1A IW, Mojave | -0.05 / +0.37 dB | +0.08 / +0.33 dB | +0.22 / +0.49 dB |
+| S1D IW, Mojave | +0.12 / +0.18 dB | -0.03 / -0.05 dB | +0.06 / +0.10 dB |
+| S1D IW, Oklahoma | -0.11 / +0.20 dB | | |
+| S1C EW, Svalbard | -0.26 / -0.12 / -0.35 / -0.21 dB | -0.36 / -0.04 / -0.29 / -0.34 dB | -0.22 / +0.02 / -0.14 / -0.18 dB |
 
 The last two columns compare ESA's SLCs of the same datatakes with themselves where two subswaths image the same
 ground: the larger steps that remain (Sentinel-1A's IW2-IW3, the EW seams over sea ice) are in ESA's products too.
@@ -331,6 +362,8 @@ out = fastsar.form_sentinel1(safe, orbit=poeorb, grid='ground', spacing=(10, 5),
                              image='scene.npy')                           # all complete bursts, in beta nought
 out = fastsar.form_sentinel1(safe, orbit=poeorb, aux_cal=cal, aux_ins=ins, aux_pp1=pp1,
                              window='esa')                                # ESA's window of each subswath
+out = fastsar.form_sentinel1(safe, orbit=poeorb, aux_cal=cal, aux_ins=ins, aux_pp1=pp1, quicklook=(10, 25),
+                             noise=True)                 # out['quicklook'] - out['noise_quicklook']: the scene's
 fastsar.tops.write_ground(out, 'scene', formats=('sicd', 'geotiff'))
 slcs = fastsar.form_sentinel1(safe, orbit=poeorb, swaths=['IW2'], grid='slc', height=dem)   # or annotation=<ESA file>
 fastsar.tops.write_slc(slcs[0], 'iw2_b0')                                 # SICD (RGZERO) and sidecar
