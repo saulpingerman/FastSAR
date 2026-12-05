@@ -48,7 +48,8 @@ def rewrite(src, dst, xml=None, pvp=None, signal=None):
     v = r.read_pvp_array(0)
     m = r.signal_map(0)
     s = m[..., 0].astype(np.float64) + 1j * m[..., 1]
-    _cphdxml.write_cphd(dst, x if xml is None else xml(x), [v if pvp is None else pvp(v)], [s if signal is None else signal(s)])
+    _cphdxml.write_cphd(dst, x if xml is None else xml(x), [v if pvp is None else pvp(v)],
+                        [s if signal is None else signal(s)])
     return dst
 
 
@@ -180,7 +181,8 @@ def test_toa_vectors_place_the_range_window(swath):
     assert np.allclose(meta['range_window'] - meta['ref'], middle, atol=1e-6)
     # the whole period, the sample at zero delay in the middle of an even count: half a sample from the center
     assert np.allclose(whole['range_window'] - whole['ref'], -0.25 * C * s['scss'], atol=1e-6)
-    assert np.allclose(fx['range_window'], fx['ref'], atol=1e-9) and abs(fx['range_period'] - whole['range_period']) < 1e-6
+    assert np.allclose(fx['range_window'], fx['ref'], atol=1e-9)
+    assert abs(fx['range_period'] - whole['range_period']) < 1e-6
 
 
 @pytest.mark.parametrize('backend', ['cpu', 'jax', pytest.param('cuda', marks=pytest.mark.cuda)])
@@ -360,15 +362,17 @@ def test_slant_products_beyond_the_period(short_period, backend, request):
             worst = max(worst, abs(a - 6 + r0 - r), abs(b - 6 + c0 - c))
             assert w.max() > 0.5 * pix.max(), (name, r, c, w.max(), pix.max())
         beyond, inside = np.abs(rows) > half + 2.0, np.abs(rows) < half - 2.0
-        print(f'  {backend}, {name}: {pix.shape}, targets within {worst:.2f} px of sarpy\'s projection; {beyond.mean():.0%} '
-              f'of the rows lie beyond the period, {np.count_nonzero(pix[beyond])} of their pixels are not 0')
+        print(f'  {backend}, {name}: {pix.shape}, targets within {worst:.2f} px of sarpy\'s projection; '
+              f'{beyond.mean():.0%} of the rows lie beyond the period, {np.count_nonzero(pix[beyond])} of their pixels '
+              'are not 0')
         assert worst < 1.5 and beyond.mean() > 0.05
         assert not pix[beyond].any(), (name, np.count_nonzero(pix[beyond]), pix[beyond].max() / pix.max())
         if not name.startswith('sidd'):                             # (a display's dark pixels are 0 anywhere)
             assert np.count_nonzero(pix[inside]) > 0.6 * pix[inside].size, name
     # the filled product keeps the scene center point and the axes, and fills only inside the period
     a, b = made['sicd'], made['sicd_fill']
-    assert np.allclose(a['scp'], b['scp'], atol=1e-9) and np.allclose(a['e1'], b['e1']) and np.allclose(a['e2'], b['e2'])
+    assert np.allclose(a['scp'], b['scp'], atol=1e-9)
+    assert np.allclose(a['e1'], b['e1']) and np.allclose(a['e2'], b['e2'])
     assert (np.asarray(b['image']) != 0).mean() > (np.asarray(a['image']) != 0).mean()
 
 
@@ -384,7 +388,8 @@ def test_auto_backend_counts_the_cut_of_a_toa_file(swath, monkeypatch, request):
     s = swath
     a = fastsar.quicklook(s['fx'], size=128, complex_image=True)
     b = fastsar.quicklook(s['toa'], size=128, complex_image=True)
-    assert a['backend'] == b['backend'] and a['cut']['samples'] == b['cut']['samples'] and a['cut']['pulses'] == b['cut']['pulses']
+    assert a['backend'] == b['backend']
+    assert a['cut']['samples'] == b['cut']['samples'] and a['cut']['pulses'] == b['cut']['pulses']
     assert peak_db(a['image'], b['image']) < ROUNDING_DB
     count = (a['cut']['pulses'][1] - a['cut']['pulses'][0]) * (a['cut']['samples'][1] - a['cut']['samples'][0])
     with monkeypatch.context() as mp:                                   # a TPU host without a GPU
@@ -395,7 +400,8 @@ def test_auto_backend_counts_the_cut_of_a_toa_file(swath, monkeypatch, request):
         for path in (s['fx'], s['toa']):
             out = fastsar.quicklook(path, size=128)
             said = [n for n in out['notes'] if "backend 'auto': formed on the host's cores" in n]
-            assert out['backend'] == 'cpu' and len(said) == 1 and f'a cut of {count:.3g} samples' in said[0], out['notes']
+            assert out['backend'] == 'cpu' and len(said) == 1, out['notes']
+            assert f'a cut of {count:.3g} samples' in said[0], said
         took = []
         real = quick._pfa
         mp.setattr(quick, '_pfa', lambda *a_, **k: took.append(k['backend']) or real(*a_, **k))
@@ -463,16 +469,21 @@ def test_scansar_burst_under_a_beam_window(scansar_dir, backend, request):
     every, none = (np.abs(u) <= 0.5 * (uh - ul)).all(0), (np.abs(u) > 0.5 * (uh - ul)).all(0)
     kept = (u[m] >= ul) & (u[m] <= uh)                                               # form_scansar's footprint
     print(f'  {backend}: {every.sum()} points in every pulse\'s band, {none.sum()} in none, {(~every & ~none).sum()} '
-          f'cross its edge during the burst ({np.ptp(u, axis=0).max() / (uh - ul):.3f} of the band); the footprint keeps {kept.sum()}')
+          f'cross its edge during the burst ({np.ptp(u, axis=0).max() / (uh - ul):.3f} of the band); the footprint '
+          f'keeps {kept.sum()}')
     assert every.sum() > 150 and none.sum() > 50 and 0 < (~every & ~none).sum() < 0.1 * len(pts)
-    assert np.array_equal(gated[every], plain[every]) and np.abs(plain[every]).max() > 0
+    # (bit for bit on x86 with the cpu and jax backends; the two kernels are compiled apart, so: to rounding, which
+    # for the cuda kernels' float32 offsets from their block centers is -84 dB here)
+    assert np.abs(plain[every]).max() > 0
+    worst = np.abs(gated[every] - plain[every]).max() / np.abs(plain[every]).max()
+    print(f'  {backend}: under the beam window against the plain image, on those points: {20 * np.log10(worst + 1e-300):.0f} dB')
+    assert worst < (1e-3 if backend == 'cuda' else 1e-5)
     assert not gated[none].any() and np.abs(plain[none]).max() > 1e-3 * np.abs(plain).max()
     assert kept[every].all() and not kept[none].any()
 
 
 # ------------------------------------------------------------------------------------- (f) the dispatcher
 
-@pytest.mark.needs('h5py')
 def test_dispatch_of_burst_modes_and_toa(scansar_dir, swath, tmp_path):
     """io.read_collection reaches the reader of a ScanSAR and of a TOPS product with burst= (and swath=), and of a
     TOA file; form_cphd, which forms one collection, refuses a product of bursts and says what to call."""
