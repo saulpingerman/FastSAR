@@ -321,6 +321,9 @@ def _plan(r, cphd, channel, size, resolution, extent, ref_freq, looks, notes):
     if tg is not None:
         sc0, scss = tg['f0'][idx].copy(), tg['df'][idx].copy()
     fx1, fx2 = (get('Fx1'), get('Fx2')) if v03 else (get('FX1'), get('FX2'))
+    if tg is None and not v03 and fx1 is not None and fx2 is not None:
+        # a band the file's SC0 does not put on its samples (ICEYE): the grid the reader will give the cut
+        sc0 = io.band_on_grid(sc0, scss, fx1, fx2, K)[0]
     if v03 and int(getattr(m.Global, 'RefFreqIndex', 0) or 0):
         if ref_freq is None:
             raise ValueError('CPHD 0.3 file with RefFreqIndex set: its frequencies are offsets from a reference the '

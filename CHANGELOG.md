@@ -171,8 +171,8 @@ was published on PyPI.
   5 km scene, the image read that way had a coherence of 0.006 with the vendor's (the median; 0.025 at most), and
   22 of the 25 chips no correlation peak at all. `read_cphd` now takes the grid with the stated band's middle on
   the middle sample wherever the stated band leaves the grid by more than a sample and a thousandth of the
-  samples, checks that against the band the samples hold, and says so with a warning (`io.band_on_grid`). No
-  Capella or Umbra file at hand is touched by the rule (41 files: their bands end within one sample of the grid).
+  samples, checks that against the band the samples hold, and says so with a warning (`io.band_on_grid`);
+  `quicklook` plans its cut on the same grid. No Capella or Umbra file at hand is touched by the rule (41 files: their bands end within one sample of the grid).
   Every chip then matches the vendor's: 0.3 m in ground range at the scene center with the modeled troposphere
   (6.0 m without), 0.3 m in azimuth, a coherence of 0.35. What remains is the vendor's global azimuth autofocus
   (its SICD states one), a phase of 18 to 22 rad at one end of the aperture: with that phase taken out the
@@ -254,9 +254,6 @@ was published on PyPI.
   datatakes measured (0.2 dB under ESA's windows, `window='esa'`) and up to 0.64 dB on an EW datatake over sea ice
   (0.5 dB under ESA's windows; ESA's own SLCs step by up to 0.36 dB there). Most of it is the receiver's noise at
   the edges of the unweighted azimuth band.
-- `quicklook` plans a file whose band does not lie on its sample grid (ICEYE's) on SC0 as the file states it, and so
-  cuts the wrong samples or stops with an error; `form_cphd` and `process_cphd` read such a file on the corrected
-  grid.
 - ICEYE files need the modeled troposphere (`troposphere='model'`: 6.0 m of ground range from the vendor's image
   without it) and an autofocus (point responses 2.2 times as wide in azimuth as the vendor's without one);
   `form_cphd` applies neither unless asked. A difference of 3.3 parts in 10,000 between the ground-range scales of

@@ -274,11 +274,9 @@ def test_band_in_a_wider_array_as_a_toa_file(band):
     assert qa['cut']['samples'] == qb['cut']['samples'] and q < ROUNDING_DB
 
 
-@pytest.mark.xfail(strict=True, reason='quicklook plans on SC0 as the file states it (quick._plan does not apply '
-                                       'io.band_on_grid), while the reader it then calls corrects the grid')
 def test_quicklook_of_a_band_off_its_grid(band):
     """The quick look of a file whose SC0 does not put its band on its samples: the picture of the file that states
-    the grid right."""
+    the grid right (quick._plan places the band as the reader does, io.band_on_grid)."""
     a = fastsar.quicklook(band['right'], backend='cpu', size=256, complex_image=True)
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
