@@ -514,24 +514,37 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
                     inside[k] = v <= 1.0
             tile_img = np.zeros((TI, TJ), np.complex64)
             tile_ex = np.zeros((TI, TJ), np.complex64) if both else None
-            ft, fe = {}, {}
+            ft, fe, area = {}, {}, {}
             for k in (sorted(inside) if overlap == 'sum' else np.unique(pick[pick >= 0])):
+                # the burst is formed only over the part of the tile it supplies (within the kept core), with the
+                # margin about it for the image-domain steps
+                mk = inside[k] if overlap == 'sum' else pick == k
+                core_k = mk[margin:margin + ti, margin:margin + tj]
+                if not core_k.any():
+                    continue
+                rr, cc = np.nonzero(core_k.any(1))[0], np.nonzero(core_k.any(0))[0]
+                a0, a1 = max(0, rr[0]), min(TI, rr[-1] + 1 + 2 * margin)
+                b0, b1 = max(0, cc[0]), min(TJ, cc[-1] + 1 + 2 * margin)
+                o_k = o_t + a0 * spx * e1 + b0 * spy * e2
+                sub = (slice(a0, a1), slice(b0, b1))
                 for meth in (('factorized', 'exact') if both else (method,)):
                     t1 = time.perf_counter()
-                    o = ground_burst(cols[k], metas[k], o_t, TI, TJ, spx, spy, e1, e2, method=meth, backend=backend, window=window,
-                                     aux_cal=aux_cal, aux_ins=aux_ins)
+                    o = ground_burst(cols[k], metas[k], o_k, a1 - a0, b1 - b0, spx, spy, e1, e2, method=meth, backend=backend,
+                                     window=window, aux_cal=aux_cal, aux_ins=aux_ins)
                     img = np.asarray(o['image'])
                     dt_ = time.perf_counter() - t1
-                    put = (lambda acc, im: acc + np.where(inside[k], im, 0)) if overlap == 'sum' else \
-                        (lambda acc, im: np.where(pick == k, im, acc))
+                    acc = tile_ex if (meth == 'exact' and both) else tile_img
+                    if overlap == 'sum':
+                        acc[sub] += np.where(mk[sub], img, 0)
+                    else:
+                        acc[sub] = np.where(mk[sub], img, acc[sub])
                     if meth == 'exact' and both:
-                        tile_ex = put(tile_ex, img)
                         fe[int(k)] = dt_
                         timing['exact'] = timing.get('exact', 0.0) + dt_
                     else:
-                        tile_img = put(tile_img, img)
                         ft[int(k)] = dt_
                         timing['formation'] += dt_
+                        area[int(k)] = (a1 - a0) * (b1 - b0)
             core = tile_img[margin:margin + ti, margin:margin + tj]
             err = None
             if both:
@@ -545,7 +558,7 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
                 a, b_ = ti // la * la, tj // lr * lr
                 ql[i0 // la:(i0 + a) // la, j0 // lr:(j0 + b_) // lr] = p[:a, :b_].reshape(a // la, la, b_ // lr, lr).mean((1, 3))
             tiles.append(dict(i0=i0, j0=j0, ni=ti, nj=tj, bursts=[(listing[k]['name'], listing[k]['index']) for k in ft], seconds=ft,
-                              exact_seconds=fe, error=err, valid=float(np.mean(pick[margin:margin + ti, margin:margin + tj] >= 0))))
+                              exact_seconds=fe, pixels=area, error=err, valid=float(np.mean(pick[margin:margin + ti, margin:margin + tj] >= 0))))
             if progress:
                 progress(f'tile {i0},{j0} of {nx}x{ny}: bursts {[listing[k]["name"] + "/" + str(listing[k]["index"]) for k in ft]}, '
                          f'{sum(ft.values()):.1f} s')
