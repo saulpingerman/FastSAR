@@ -5,6 +5,17 @@ was published on PyPI.
 
 ## [Unreleased]
 
+### Changed
+
+- `form_image(..., algorithm='pfa')` with `backend='auto'` (the default) chooses the backend by the history's size,
+  with the quick look's measured thresholds, where it took the first device `available_backends()` reported. On a
+  TPU host it forms on the host's cores below `quick.AUTO_TPU_SAMPLES` (4e9 samples): they formed every measured
+  polar-format image faster than the TPU (Panama 1.28 s on the v6e's 44 vCPUs against 1.39 to 1.49 s on the
+  device, a Capella spotlight of 252 megapixels 4.3 s against 6.1 s; 1.8 and 6.7 s on the v5e's 24 vCPUs against
+  2.18 and 9.3 s), and a process's first call on the device compiles for 18 to 29 s. On a GPU host a history below
+  `quick.AUTO_CUDA_SAMPLES` (5e5 samples; `quick.AUTO_CUDA_FIRST_SAMPLES`, 1e8, before the process's first CUDA
+  polar format) forms on the host's cores. `backend='tpu'` and `backend='cuda'` form on the device as before.
+
 ### Fixed
 
 - The cpu backend's pulse filter in factorized backprojection left the last taps of the first input rows out of

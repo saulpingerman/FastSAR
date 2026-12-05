@@ -46,8 +46,8 @@ on the L4 and single-pass on the TPUs lower each device's cost by 15 to 37%. Pol
 ($0.14 per 1000, the lowest cost of any configuration), 0.35 s on the A100, 0.18 s on the H100, 1.9 s on the
 c4d-highmem-16, 1.5 s on the v6e and 2.2 s on the v5e, at -33.7 dB (0.3.0: 1.4, 0.93, 0.56, 9.0, 110 and 103 s at
 -32.1 dB). On a TPU VM the host's own cores form it faster than the TPU: about 1.3 s on the v6e's 44 vCPUs and 1.9 s
-on the v5e's 24, measured outside the records; `form_image(..., algorithm='pfa', backend='cpu')` takes them, while
-`backend='auto'` takes the TPU. The L4 draws 0.05 kWh per 1000 float32 images (mean `nvidia-smi` power, host
+on the v5e's 24, measured outside the records; since 0.4.0 `form_image(..., algorithm='pfa')` takes them on a TPU
+host (`backend='auto'`, below `quick.AUTO_TPU_SAMPLES`), and `backend='tpu'` forms on the device. The L4 draws 0.05 kWh per 1000 float32 images (mean `nvidia-smi` power, host
 excluded).
 
 These are the release records of the study (FastSAR 0.3.1; public API only, the CPU kernels compiled on each
@@ -536,7 +536,8 @@ later calls spend 0.28 s in the range stage, 0.21 s in the azimuth stage, 0.03 s
 0.8 s in the padded azimuth transform and the two reads; the image comes to the host as it is made. The full
 quick look of a 9,035 by 117,843 sample Umbra collection (5,822 by 5,822 pixels) takes 1.8 s on the v6e and 2.4 s on
 its host's cores, but its first call 26 s. A process's first image is the host's, so on a TPU host `backend='auto'`
-takes the host's cores below `quick.AUTO_TPU_SAMPLES`; `backend='tpu'` forms on the device.
+takes the host's cores below `quick.AUTO_TPU_SAMPLES`, for the quick look and (since 0.4.0) for
+`form_image(..., algorithm='pfa')`; `backend='tpu'` forms on the device.
 
 Compilation. A first call is mostly compilation, and a TPU's compiler takes long over two forms that the stages
 avoid. The positions of a read fused with its weights: the read along the columns compiled for 53 s (Panama) and
