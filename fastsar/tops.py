@@ -381,7 +381,8 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
     (scores: ESA's deburst and merge at the middle of overlaps, per pixel; overlap='sum' instead adds every burst
     whose whole processed band covers the pixel, coherently), each burst formed by ground_burst
     (method 'exact' or 'factorized', window as there, the processed band ESA's) -> dict(image [nx, ny] (or None
-    with keep_image=False), quicklook (power in quicklook = (la, lr) looks, if asked), origin, e1, e2, spx, spy,
+    with keep_image=False), quicklook (power in quicklook = (la, lr) looks, if asked; quicklook_burst the burst, as an
+    index into bursts, at each look's center, -1 for none), origin, e1, e2, spx, spy,
     meta (all bursts' pulses in one local frame), band, bandwidth, mode 'TOPS', timing, tiles, notes).
     swaths: subswath names (default all); bursts: (name, index) pairs (default every complete burst).
     troposphere: default 'model' on the ground grid and None on the SLC grid (ESA's SLCs keep it). aux_cal, aux_ins:
@@ -474,7 +475,9 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
     both = method == 'both'
     image = np.zeros((nx, ny), np.complex64) if keep_image and not both else None
     la, lr = quicklook if quicklook else (0, 0)
-    ql = np.zeros((nx // la, ny // lr), np.float32) if quicklook else None
+    ql = np.zeros((-(-nx // la), -(-ny // lr)), np.float64) if quicklook else None       # sums, then means
+    qn = np.zeros(ql.shape, np.int64) if quicklook else None
+    qk = np.full(ql.shape, -1, np.int16) if quicklook else None                           # the burst at each look's center
     tiles = []
     tx_, ty_ = tile
     for i0 in range(0, nx, tx_):
@@ -556,9 +559,18 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
             if image is not None:
                 image[i0:i0 + ti, j0:j0 + tj] = core
             if ql is not None:
-                p = np.abs(core) ** 2
-                a, b_ = ti // la * la, tj // lr * lr
-                ql[i0 // la:(i0 + a) // la, j0 // lr:(j0 + b_) // lr] = p[:a, :b_].reshape(a // la, la, b_ // lr, lr).mean((1, 3))
+                # looks on the image's own grid of la by lr pixels, a look that straddles tiles summed from both
+                p = np.abs(core).astype(np.float64) ** 2
+                rs = np.r_[0, np.nonzero(np.diff(np.arange(i0, i0 + ti) // la))[0] + 1]
+                cs = np.r_[0, np.nonzero(np.diff(np.arange(j0, j0 + tj) // lr))[0] + 1]
+                r0, c0 = i0 // la, j0 // lr
+                ql[r0:r0 + len(rs), c0:c0 + len(cs)] += np.add.reduceat(np.add.reduceat(p, rs, axis=0), cs, axis=1)
+                qn[r0:r0 + len(rs), c0:c0 + len(cs)] += np.outer(np.diff(np.r_[rs, ti]), np.diff(np.r_[cs, tj]))
+                ci_ = np.arange(r0, r0 + len(rs)) * la + la // 2 - i0
+                cj_ = np.arange(c0, c0 + len(cs)) * lr + lr // 2 - j0
+                ii, jj = (ci_ >= 0) & (ci_ < ti), (cj_ >= 0) & (cj_ < tj)
+                qk[r0 + np.nonzero(ii)[0][:, None], c0 + np.nonzero(jj)[0][None, :]] = \
+                    pick[margin + ci_[ii][:, None], margin + cj_[jj][None, :]]
             tiles.append(dict(i0=i0, j0=j0, ni=ti, nj=tj, bursts=[(listing[k]['name'], listing[k]['index']) for k in ft], seconds=ft,
                               exact_seconds=fe, pixels=area, error=err, valid=float(np.mean(pick[margin:margin + ti, margin:margin + tj] >= 0))))
             if progress:
@@ -576,7 +588,9 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
     notes = notes + [f'{b["name"]} burst {b["index"]}: ' + '; '.join(m['notes'][1:]) for b, m in zip(listing, metas)]
     notes.append('elevation antenna pattern and range spreading loss corrected (AUX_CAL, AUX_INS)' if aux_cal is not None else
                  'no elevation antenna pattern or range spreading loss correction (no AUX_CAL and AUX_INS given)')
-    return dict(image=image, quicklook=ql, origin=origin, e1=e1, e2=e2, spx=spx, spy=spy, meta=meta, band=band,
+    if ql is not None:
+        ql = (ql / np.maximum(qn, 1)).astype(np.float32)
+    return dict(image=image, quicklook=ql, quicklook_burst=qk, origin=origin, e1=e1, e2=e2, spx=spx, spy=spy, meta=meta, band=band,
                 bandwidth=bw, window=(win, None), mode='TOPS', timing=timing, tiles=tiles,
                 bursts=[(b['name'], b['index']) for b in listing], burst_ids=[m['burst'].get('burst_id') for m in metas],
                 notes=notes, method=method, overlap=overlap, troposphere=tropo)
