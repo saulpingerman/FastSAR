@@ -66,11 +66,12 @@ def hermite_orbit(t_sv, pos, vel):
     return at
 
 
-def zero_doppler_points(pos, vel, r, side, height=0.0, iterations=60):
+def zero_doppler_points(pos, vel, r, side, height=0.0, iterations=60, squint=0.0):
     """Ground points [P, 3] (ECF) at slant range r (m, one value or [P]) from the antenna positions pos [P, 3], in
     the plane perpendicular to the velocity vel [P, 3] (zero Doppler), on the given side of the track ('left' or
     'right' looking along the velocity), at the given height above the WGS-84 ellipsoid; by bisection on the look
-    angle from nadir."""
+    angle from nadir. squint: the sine of the angle of the line of sight from that plane, positive forward (one
+    value or [P]; default 0): the points of a beam that does not look along zero Doppler."""
     from .io import ecf_to_geodetic
     pos, vel = np.asarray(pos, np.float64), np.asarray(vel, np.float64)
     P = len(pos)
@@ -86,16 +87,19 @@ def zero_doppler_points(pos, vel, r, side, height=0.0, iterations=60):
     right = np.cross(v, up)
     right /= np.linalg.norm(right, axis=1, keepdims=True)
     sign = 1.0 if side == 'right' else -1.0
+    su = np.broadcast_to(np.asarray(squint, np.float64), (P,))
+    cu = np.sqrt(1.0 - su ** 2)
+    along = (r * su)[:, None] * v
     lo, hi = np.zeros(P), np.full(P, 0.5 * np.pi)
     for _ in range(iterations):
         mid = 0.5 * (lo + hi)
-        p = pos + r[:, None] * (np.cos(mid)[:, None] * down + sign * np.sin(mid)[:, None] * right)
+        p = pos + along + (r * cu)[:, None] * (np.cos(mid)[:, None] * down + sign * np.sin(mid)[:, None] * right)
         h = ecf_to_geodetic(p)[2]
         below = h < height                 # the point rises with the look angle
         lo = np.where(below, mid, lo)
         hi = np.where(below, hi, mid)
     mid = 0.5 * (lo + hi)
-    return pos + r[:, None] * (np.cos(mid)[:, None] * down + sign * np.sin(mid)[:, None] * right)
+    return pos + along + (r * cu)[:, None] * (np.cos(mid)[:, None] * down + sign * np.sin(mid)[:, None] * right)
 
 
 def resample_pulses(S, t, tu, arrays=(), block=2048):
@@ -195,22 +199,395 @@ def palsar_image_header(data):
     return out
 
 
-def palsar_lines(mm, header, lo, hi):
+def palsar_lines(mm, header, lo, hi, samples=True):
     """Signal data records lo to hi of an ALOS PALSAR level 1.0 image file (a memory map or bytes): the per-line
-    fields (line number, year, day of year, milliseconds of day, PRF in Hz, chirp length in s, slant range to the
-    first sample in m, window position in s, microseconds since the 1PPS pulse) and the samples as complex64 [hi - lo, samples] (8-bit I and Q, the
-    DC bias not removed)."""
+    fields (line number, pixels of the line, year, day of year, milliseconds of day, PRF in Hz, the ScanSAR scan
+    (beam) number, chirp length in s, slant range to the first sample in m, window position in s, microseconds
+    since the 1PPS pulse) and the samples as complex64 [hi - lo, samples] (8-bit I and Q, the DC bias not removed;
+    a ScanSAR line holds `pixels` samples and fill after them). samples=False: the fields alone (None for the
+    samples)."""
     L = header['record_length']
     n = header['samples']
     recs = np.frombuffer(mm, np.uint8, count=(hi - lo) * L, offset=720 + lo * L).reshape(hi - lo, L)
     b4 = lambda a: recs[:, a - 1:a + 3].copy().view('>u4').ravel().astype(np.int64)
-    fields = dict(line=b4(13), pixels=b4(25), year=b4(37), doy=b4(41), msec=b4(45), prf=b4(57) * 1e-3, chirp_length=b4(69) * 1e-9,
-                  slant_range=b4(117).astype(np.float64), window=b4(121) * 1e-9,
+    fields = dict(line=b4(13), pixels=b4(25), year=b4(37), doy=b4(41), msec=b4(45), prf=b4(57) * 1e-3, scan=b4(61),
+                  chirp_length=b4(69) * 1e-9, slant_range=b4(117).astype(np.float64), window=b4(121) * 1e-9,
                   # PALSAR auxiliary data (bytes 289 to 388): item 2, the microseconds since the 1PPS pulse, 20 bits of the
                   # second word (Appendix A-2)
                   pps_us=(b4(297) >> 8) & 0xFFFFF)
+    if not samples:
+        return fields, None
     raw_iq = recs[:, header['prefix']:header['prefix'] + 2 * n].reshape(hi - lo, n, 2).astype(np.float32)
     z = np.empty((hi - lo, n), np.complex64)
     z.real = raw_iq[:, :, 0]
     z.imag = raw_iq[:, :, 1]
     return fields, z
+
+
+def palsar_line_times(fields, day):
+    """Times [n] (s of the platform position record's day, (year, month, day)) of signal data records from their
+    prefix fields (palsar_lines): the millisecond field refined by the microsecond counter since the 1PPS pulse when
+    the file has it, else the first line's time and the line count over the PRF. -> times, a note."""
+    import datetime
+    y, mo, d = day
+    doy0 = datetime.date(y, mo, d).timetuple().tm_yday
+    day_shift = (fields['year'] - y) * 365 + (fields['doy'] - doy0)       # same day in practice
+    ut = fields['msec'] * 1e-3 + 86400.0 * day_shift
+    # the millisecond field is too coarse (a millisecond is 7.5 m along track): the microsecond counter since the
+    # 1PPS pulse refines it when present, else the line number and PRF
+    us = fields['pps_us'] * 1e-6
+    if np.any(us) and np.all(us < 1.0):
+        fine = np.floor(ut) + us
+        fine += np.where(fine - ut > 0.5, -1.0, np.where(ut - fine > 0.5, 1.0, 0.0))
+        return fine, 'line times from the 1PPS microsecond counter'
+    return (ut[0] + (fields['line'] - fields['line'][0]) / fields['prf'],
+            'line times from the first line and the PRF (no microsecond counter)')
+
+
+def palsar_burst_table(fields):
+    """The bursts of an ALOS PALSAR ScanSAR (WB1, WB2) level 1.0 image file from the prefix fields of all its lines
+    (palsar_lines): one dict per run of lines of one scan (beam) number, in file order, with index, beam (the scan
+    number, 1 nearest), first (line index), lines, prf (Hz), samples (pixels per line), slant_range (m, to the first
+    sample, of the burst's valid lines), rank (the pulse intervals an echo spans, floor(2 r PRF / c)) and valid
+    ((first, last + 1) line indices of the echoes of the burst's own pulses). The radar switches beam and PRF from
+    one line to the next, and a line records the echo of the pulse sent `rank` intervals before it: the first
+    `rank` lines of a burst hold echoes of the previous beam's pulses through the new beam and are left out."""
+    scan = np.asarray(fields['scan'])
+    n = len(scan)
+    cuts = np.r_[0, np.nonzero(np.diff(scan))[0] + 1, n]
+    out = []
+    for i, (a, e) in enumerate(zip(cuts[:-1], cuts[1:])):
+        a, e = int(a), int(e)
+        prf = float(fields['prf'][a])
+        r0 = float(fields['slant_range'][e - 1])
+        rank = int(np.floor(2.0 * r0 / C * prf))
+        out.append(dict(index=i, beam=int(scan[a]), first=a, lines=e - a, prf=prf, samples=int(fields['pixels'][a]),
+                        slant_range=r0, rank=rank, valid=(min(a + rank, e), e)))
+    return out
+
+
+# ------------------------------------------------------------------------------------- CEOS leaders (ERS, RADARSAT)
+
+def ceos_state_vectors(rec):
+    """The platform position record of a CEOS leader (bytes): dict(time [n] (s of the day), pos [n, 3] (m), vel
+    [n, 3] (m/s), day (year, month, day), frame, hour_angle (degrees, or None)). Positions written in km and
+    velocities in mm/s or km/s (RADARSAT's products) are brought to m and m/s by their magnitudes; vectors of an
+    inertial frame are rotated to the Earth-fixed frame by the record's Greenwich hour angle, which holds at the
+    first vector's time, advanced at the sidereal rate (the velocities lose the Earth's rotation)."""
+    npts = int(_num(rec, 141, 144))
+    day = (int(_num(rec, 145, 148)), int(_num(rec, 149, 152)), int(_num(rec, 153, 156)))
+    t0, dt = _num(rec, 161, 182), _num(rec, 183, 204)
+    frame = _ascii(rec, 205, 268)
+    gha = _num(rec, 269, 290)
+    pv = np.array([_num(rec, 387 + 22 * k, 408 + 22 * k) for k in range(6 * npts)], np.float64).reshape(npts, 6)
+    pos, vel = pv[:, :3].copy(), pv[:, 3:].copy()
+    rmag, vmag = np.linalg.norm(pos, axis=1).mean(), np.linalg.norm(vel, axis=1).mean()
+    if rmag < 1e5:
+        pos *= 1e3                                   # km
+    if vmag > 1e5:
+        vel *= 1e-3                                  # mm/s
+    elif vmag < 100.0:
+        vel *= 1e3                                   # km/s
+    t = t0 + dt * np.arange(npts)
+    inertial = 'INERTIAL' in frame.upper() and 'ROTAT' not in frame.upper()
+    if inertial:
+        if gha is None or gha <= -99.0:
+            raise ValueError(f'state vectors in an inertial frame ({frame!r}) without a Greenwich hour angle')
+        om = 7.2921158553e-5                         # rad/s, the Earth's rotation
+        th = np.radians(gha) + om * (t - t[0])
+        c, s_ = np.cos(th), np.sin(th)
+        x, y = c * pos[:, 0] + s_ * pos[:, 1], -s_ * pos[:, 0] + c * pos[:, 1]
+        vx, vy = c * vel[:, 0] + s_ * vel[:, 1] + om * y, -s_ * vel[:, 0] + c * vel[:, 1] - om * x
+        pos, vel = np.stack([x, y, pos[:, 2]], 1), np.stack([vx, vy, vel[:, 2]], 1)
+    return dict(time=t, pos=pos, vel=vel, day=day, frame=frame, hour_angle=gha, rotated=inertial)
+
+
+def _utc_seconds(stamp, day):
+    """Seconds of `day` (year, month, day) of a CEOS time 'YYYYMMDDhhmmssttt'."""
+    import datetime
+    stamp = stamp.strip()
+    d = datetime.date(int(stamp[0:4]), int(stamp[4:6]), int(stamp[6:8])) - datetime.date(*day)
+    frac = stamp[14:]
+    return d.days * 86400.0 + int(stamp[8:10]) * 3600.0 + int(stamp[10:12]) * 60.0 + int(stamp[12:14]) + (int(frac) / 10 ** len(frac) if frac else 0.0)
+
+
+# ---------------------------------------------------------------------------------------------- CEOS (ERS-1/2 raw)
+
+ERS_CARRIER = 5.300e9               # Hz, the AMI's SAR carrier
+ERS_SAMPLING = 18.962468e6          # Hz, complex sampling rate
+ERS_UNIT = 4.0 / ERS_SAMPLING       # s, the unit of the PRI and sampling window start codes (ESA's spec rounds it to 210.94 ns)
+ERS_RANK = 9                        # pulse intervals between a pulse and the window that samples its echo
+ERS_RANGE_DELAY = 6.622e-6          # s, electronic delay of the window (Mohr and Madsen 2001)
+ERS_CHIRP_RATE = 4.17788e11         # Hz/s (15.51 MHz over 37.12 us), ESA's annotation, when the leader gives none
+
+
+def ers_leader(data):
+    """The fields of an ERS-1/2 SAR raw (CEOS) leader file (bytes) a reader needs: from the data set summary record
+    the mission, the pulse length (s), the chirp rate (Hz/s; twice the quadratic phase coefficient, None when the
+    leader leaves it zero as ASF's does), the sampling rate, the PRF, the satellite clock (binary time code, its UTC
+    and the clock step in s), the processing facility and system, the scene id and center time; from the platform
+    position record the state vectors (ceos_state_vectors). ESA, ERS SAR.RAW CCT and EXABYTE format specifications
+    (ER-IS-EPO-GS-5902.1, issue 3.0, 1998), Tables 5 and 7."""
+    recs = ceos_records(data)
+    out = {}
+    for seq, s1, typ, s2, s3, start, length in recs:
+        rec = data[start:start + length]
+        if typ == 10 and length >= 1886 and 'sampling_rate' not in out:          # data set summary
+            quad = _num(rec, 647, 662, 0.0) or 0.0
+            out.update(scene_id=_ascii(rec, 37, 68), center_time=_ascii(rec, 69, 100), mission=_ascii(rec, 397, 412),
+                       wavelength=_num(rec, 501, 516), chirp_rate=2.0 * quad if quad else None,
+                       sampling_rate=(_num(rec, 711, 726) or ERS_SAMPLING / 1e6) * 1e6, pulse_length=(_num(rec, 743, 758) or 37.12) * 1e-6,
+                       prf=_num(rec, 935, 950), clock_code=_num(rec, 983, 998), clock_utc=_ascii(rec, 999, 1030),
+                       clock_step=(_num(rec, 1031, 1038) or 3906250.0) * 1e-9, facility=_ascii(rec, 1047, 1062),
+                       system=_ascii(rec, 1063, 1070), first_line_time=_ascii(rec, 1815, 1838),
+                       first_pixel_time=_num(rec, 1767, 1782))
+        elif typ == 30 and 'sv_pos' not in out:
+            sv = ceos_state_vectors(rec)
+            out.update(sv_time=sv['time'], sv_pos=sv['pos'], sv_vel=sv['vel'], sv_day=sv['day'], sv_frame=sv['frame'], sv_rotated=sv['rotated'])
+    if 'sampling_rate' not in out or 'sv_pos' not in out:
+        raise ValueError('not an ERS SAR raw leader file: data set summary or platform position record missing')
+    return out
+
+
+def ers_lines(mm, lo, hi, samples=True):
+    """Signal data records lo to hi (counted after the file descriptor record) of an ERS-1/2 SAR raw data file (a
+    memory map or bytes; records of the length the first record gives, 11644 bytes: a 412-byte prefix and 5616 I
+    and Q byte pairs). -> fields (icu: the on-board time counter, 1/256 s; activity: the activity task byte; ifc:
+    the image format counter, 24 bits; swst and pri: the sampling window start time and pulse repetition interval
+    codes) and the samples as complex64 [hi - lo, 5616] (5-bit I and Q, the bias of 15.5 not removed).
+    ER-IS-EPO-GS-5902.1, Table 11: bytes 205 to 208, 209, 211 to 214, 215 to 216, 217 to 218 and from 413."""
+    L = int.from_bytes(bytes(mm[8:12]), 'big')
+    n = (L - 412) // 2
+    recs = np.frombuffer(mm, np.uint8, count=(hi - lo) * L, offset=L + lo * L).reshape(hi - lo, L)
+    b4 = lambda a: recs[:, a - 1:a + 3].copy().view('>u4').ravel().astype(np.int64)
+    b2 = lambda a: recs[:, a - 1:a + 1].copy().view('>u2').ravel().astype(np.int64)
+    fields = dict(icu=b4(205), activity=recs[:, 208].astype(np.int64), ifc=b4(211) & 0xFFFFFF, swst=b2(215), pri=b2(217))
+    if not samples:
+        return fields, None
+    iq = recs[:, 412:412 + 2 * n].reshape(hi - lo, n, 2).astype(np.float32)
+    z = np.empty((hi - lo, n), np.complex64)
+    z.real = iq[:, :, 0]
+    z.imag = iq[:, :, 1]
+    return fields, z
+
+
+def steady_code(code, least=16):
+    """A per-line instrument code that holds for long runs (window start, PRI) with the corrupt values of single
+    lines replaced: runs shorter than `least` lines take the value of the run before them (the first run that long,
+    for the file's first lines)."""
+    code = np.asarray(code).copy()
+    cuts = np.r_[0, np.nonzero(np.diff(code))[0] + 1, len(code)]
+    runs = [(int(a), int(b)) for a, b in zip(cuts[:-1], cuts[1:])]
+    good = [r for r in runs if r[1] - r[0] >= least]
+    if not good:
+        vals, cnt = np.unique(code, return_counts=True)
+        code[:] = vals[np.argmax(cnt)]
+        return code
+    last = code[good[0][0]]
+    for a, b in runs:
+        if b - a >= least:
+            last = code[a]
+        else:
+            code[a:b] = last
+    return code
+
+
+def ers_line_times(icu, ifc, pri, clock_code, clock_utc_s, clock_step):
+    """Times [n] (s, on the scale of clock_utc_s) of the lines of an ERS raw file from the on-board counter icu [n]
+    (which advances every clock_step, 1/256 s, and is latched into the lines every fourth pulse interval), the
+    image format counter ifc [n] and the pulse interval pri (s): the lines are pri apart by their format counts,
+    and the first line's time is the latest that no line's counter contradicts, max(counter time - format count *
+    pri): a counter reads the time of its last tick, never later than the line that carries it."""
+    icu, ifc = np.asarray(icu, np.int64), np.asarray(ifc, np.int64)
+    k = (ifc - ifc[0]) % (1 << 24)
+    k = np.where(k > (1 << 23), k - (1 << 24), k)
+    t = clock_utc_s + ((icu - int(clock_code)) % (1 << 32)) * clock_step
+    d = t - k * pri                                       # each within one tick and one latch period below the first line's time
+    ok = np.abs(d - np.median(d)) < 4.0 * clock_step      # corrupt counters and format counts aside
+    t0 = np.max(d[ok])
+    return t0 + k * pri, k
+
+
+def propagate_orbit(t_sv, pos, vel, times):
+    """Earth-fixed positions and velocities at `times` (s, the scale of t_sv) from sparse state vectors t_sv [n],
+    pos [n, 3], vel [n, 3] (ECF, m and m/s): each time is reached from the nearest state vector by integrating the
+    motion under the Earth's central gravity and its oblateness (J2) in the frame that coincides with the
+    Earth-fixed one at that vector's time (fourth-order Runge-Kutta, steps of at most 2 s), then turned back.
+    For leaders whose vectors are minutes apart (RADARSAT-1's CDPF products: 8 minutes), where interpolation
+    between them is kilometers off. -> pos [m, 3], vel [m, 3]."""
+    mu, re, j2, om = 3.986004418e14, 6378137.0, 1.08262668e-3, 7.2921158553e-5
+    t_sv, pos, vel, times = (np.asarray(a, np.float64) for a in (t_sv, pos, vel, times))
+
+    def acc(r):
+        d = np.linalg.norm(r)
+        zz = (r[2] / d) ** 2
+        k = 1.5 * j2 * mu * re ** 2 / d ** 5
+        return -mu * r / d ** 3 + k * np.array([r[0] * (5 * zz - 1), r[1] * (5 * zz - 1), r[2] * (5 * zz - 3)])
+
+    out_p, out_v = np.empty((len(times), 3)), np.empty((len(times), 3))
+    w = np.array([0.0, 0.0, om])
+    for i, t in enumerate(times):
+        j = int(np.argmin(np.abs(t_sv - t)))
+        r, v = pos[j].copy(), vel[j] + np.cross(w, pos[j])
+        dt = t - t_sv[j]
+        steps = max(1, int(np.ceil(abs(dt) / 2.0)))
+        h = dt / steps
+        for _ in range(steps):
+            k1r, k1v = v, acc(r)
+            k2r, k2v = v + 0.5 * h * k1v, acc(r + 0.5 * h * k1r)
+            k3r, k3v = v + 0.5 * h * k2v, acc(r + 0.5 * h * k2r)
+            k4r, k4v = v + h * k3v, acc(r + h * k3r)
+            r = r + h / 6.0 * (k1r + 2 * k2r + 2 * k3r + k4r)
+            v = v + h / 6.0 * (k1v + 2 * k2v + 2 * k3v + k4v)
+        th = om * dt
+        c, s_ = np.cos(th), np.sin(th)
+        Rz = np.array([[c, s_, 0.0], [-s_, c, 0.0], [0.0, 0.0, 1.0]])
+        out_p[i] = Rz @ r
+        out_v[i] = Rz @ v - np.cross(w, out_p[i])
+    return out_p, out_v
+
+
+# ---------------------------------------------------------------------------------------------- CEOS (RADARSAT-1 raw)
+
+RSAT_CARRIER = 5.300e9              # Hz
+RSAT_OSCILLATOR = 129.2683e6        # Hz, the satellite's master oscillator: the ADC rates are 1/4, 1/7 and 1/10 of it
+RSAT_RANGE_DELAY = 4.04e-6          # s, electronic delay of the receive window (ASF, from the Delta Junction reflectors)
+RSAT_PULSE = 42.0e-6                # s, nominal pulse length
+RSAT_REPLICA = 44.559e-6            # s, length of the replica window recorded with every eighth line
+RSAT_CHIRP_RATE = {0: -7.214e11, 1: -4.1619e11, 2: -2.7931e11}       # Hz/s by ADC rate code (30.3, 17.5 and 11.7 MHz pulses)
+RSAT_BEAMS = {1: 'S1', 2: 'S2', 3: 'S3', 4: 'S4', 5: 'S5', 6: 'S6', 7: 'S7', 8: 'W1', 9: 'W2', 10: 'W3',
+              16: 'F1', 17: 'F2', 18: 'F3', 19: 'F4', 20: 'F5'}
+RSAT_INCIDENCE = {'S1': 23.5, 'S2': 27.5, 'S3': 33.5, 'S4': 37.0, 'S5': 39.0, 'S6': 43.5, 'S7': 47.0, 'W1': 25.5, 'W2': 35.0,
+                  'W3': 42.0, 'F1': 38.5, 'F2': 40.5, 'F3': 42.5, 'F4': 44.5, 'F5': 46.5}    # degrees at mid swath, nominal
+
+
+def rsat_leader(data):
+    """The fields of a RADARSAT-1 raw (CEOS) leader a reader needs: the mission, the look side from the clock angle
+    (+90 degrees right, -90 left), the scene id, and the state vectors of the platform position record
+    (ceos_state_vectors: CDPF products give them in an inertial frame, in m and mm/s, 8 minutes apart; ASF's in km
+    and m/s). The radar's parameters are not in the leader of a raw product: they are in the auxiliary data of
+    every line. RADARSAT International, RADARSAT-1 Data Products Specifications, RSI-GS-026 rev. 3/0, Appendix B."""
+    out = {}
+    for seq, s1, typ, s2, s3, start, length in ceos_records(data):
+        rec = data[start:start + length]
+        if typ == 10 and 'mission' not in out and length >= 1100:
+            clock = _num(rec, 477, 484, 90.0)
+            out.update(mission=_ascii(rec, 397, 412), scene_id=_ascii(rec, 21, 36) or _ascii(rec, 37, 68), side='left' if (clock or 90.0) < 0 else 'right')
+        elif typ == 30 and 'sv_pos' not in out:
+            sv = ceos_state_vectors(rec)
+            out.update(sv_time=sv['time'], sv_pos=sv['pos'], sv_vel=sv['vel'], sv_day=sv['day'], sv_frame=sv['frame'], sv_rotated=sv['rotated'])
+    if 'mission' not in out or 'sv_pos' not in out:
+        raise ValueError('not a RADARSAT-1 raw leader file: data set summary or platform position record missing')
+    return out
+
+
+def rsat_aux(aux):
+    """The fields of RADARSAT-1's auxiliary data, aux [n, 50] uint8 (the 50 bytes after the 192-byte prefix of each
+    signal data record): imaging (the payload is imaging), beam (the beam sequence's first beam code: 1 to 7 S1 to
+    S7, 8 to 10 W1 to W3, 16 to 20 F1 to F5), beams (the number of beams: more than 1 is ScanSAR), adc (the ADC
+    rate code: 0, 1, 2 for the oscillator over 4, 7, 10), prf_code (13 bits; the interval is (2 + code) 6 sample
+    periods), start_code (12 bits; the window opens (5 + code) 6 sample periods after a pulse), duration_code
+    (12 bits; 8 floor(((code + 1) 6 - 2) / 8) samples), seconds (the time stamp, s of the day), replica (the line
+    carries the pulse replica ahead of its echo) and agc (the receiver's attenuation in dB: the 6-bit setting, less
+    24 above 31). Bit positions from the X-band interface as ASF's and the Cumming and Wong CD's readers decode it."""
+    a = np.asarray(aux, np.int64)
+    code = a[:, 49] & 0x3F
+    return dict(imaging=((a[:, 8] >> 5) & 0x7) == 0x4, beam=((a[:, 18] << 8) | a[:, 19]) & 0x1F, beams=((a[:, 22] & 0xC0) >> 6) + 1,
+                adc=(a[:, 22] & 0x30) >> 4, prf_code=(a[:, 25] << 5) | ((a[:, 26] & 0xF8) >> 3),
+                start_code=(a[:, 27] << 4) | ((a[:, 28] & 0xF0) >> 4), duration_code=(a[:, 29] << 4) | ((a[:, 30] & 0xF0) >> 4),
+                seconds=(((a[:, 44] & 0x1F) << 12) + (a[:, 45] << 4) + ((a[:, 46] & 0xF0) >> 4)
+                         + 1e-3 * (((a[:, 46] & 0x0F) << 6) + ((a[:, 47] & 0xFC) >> 2)) + 1e-6 * (((a[:, 47] & 0x03) << 8) + a[:, 48])),
+                replica=((a[:, 49] & 0x40) >> 6).astype(bool), agc=(code - 24 * (code > 31)).astype(np.float64))
+
+
+def rsat_records(mm):
+    """The signal data records of a RADARSAT-1 raw data file (a memory map or bytes): their start offsets and
+    lengths (the records after the file descriptor; each record's header gives its own length, which grows on the
+    lines that carry the replica), the acquisition year and day of year of the first (prefix bytes 37 to 44), and
+    the auxiliary data [n, 50]."""
+    size = len(mm)
+    pos = int.from_bytes(bytes(mm[8:12]), 'big')              # past the file descriptor record
+    starts, lengths = [], []
+    while pos + 242 <= size:
+        ln = int.from_bytes(bytes(mm[pos + 8:pos + 12]), 'big')
+        if ln < 242 or pos + ln > size:
+            break
+        starts.append(pos), lengths.append(ln)
+        pos += ln
+    if not starts:
+        raise ValueError('no signal data records')
+    starts, lengths = np.array(starts, np.int64), np.array(lengths, np.int64)
+    buf = np.frombuffer(mm, np.uint8)
+    aux = buf[(starts[:, None] + 192 + np.arange(50)[None, :])]
+    first = bytes(mm[starts[0]:starts[0] + 48])
+    return starts, lengths, (int.from_bytes(first[36:40], 'big'), int.from_bytes(first[40:44], 'big')), aux
+
+
+_RSAT_LUT = (np.r_[np.arange(8), np.arange(-8, 0)] + 0.5).astype(np.float32)      # 4-bit two's complement, mid-rise
+
+
+def rsat_samples(mm, start, skip, n):
+    """n complex samples of one record that starts at byte `start`, after `skip` bytes of replica: I and Q bytes
+    that hold 4-bit two's complement values (0 to 7, then -8 to -1), decoded to value + 0.5. -> complex64 [n]."""
+    b = np.frombuffer(mm, np.uint8, count=2 * n, offset=int(start) + 242 + int(skip)) & 0x0F
+    v = _RSAT_LUT[b]
+    return (v[0::2] + 1j * v[1::2]).astype(np.complex64)
+
+
+def fit_chirp(rep, fs, nominal=None):
+    """A linear FM pulse from a recorded replica rep [m] (complex, at the rate fs): the part of the window the pulse
+    occupies (where the smoothed amplitude is above 0.4 of its largest), and the rate that best removes the pulse's
+    sweep: the replica times the conjugate of a trial chirp is a tone when the rate is right, and the rate is the
+    one whose product has the highest spectral peak, searched within 4% of `nominal` (Hz/s; without it, of the rate
+    the mean second difference of the phase gives) and refined by a parabola through the peak.
+    -> (rate in Hz/s, pulse length in s), or None when the replica holds no clear pulse."""
+    rep = np.asarray(rep, np.complex128)
+    a = np.abs(rep)
+    if a.size < 64 or a.max() <= 0:
+        return None
+    sm = np.convolve(a, np.ones(16) / 16.0, 'same')
+    on = np.nonzero(sm > 0.4 * sm.max())[0]
+    i0, i1 = int(on[0]), int(on[-1]) + 1
+    if i1 - i0 < 64:
+        return None
+    seg = rep[i0:i1]
+    t = (np.arange(i0, i1) - 0.5 * (i0 + i1 - 1)) / fs
+    if nominal is None:
+        d2 = np.angle(np.sum(seg[2:] * np.conj(seg[1:-1]) * np.conj(seg[1:-1] * np.conj(seg[:-2]))))
+        nominal = float(d2) * fs * fs / (2.0 * np.pi)
+        if nominal == 0:
+            return None
+    trial = nominal * np.linspace(0.96, 1.04, 81)
+    nfft = 4 * (1 << int(np.ceil(np.log2(len(seg)))))
+    score = np.array([np.abs(np.fft.fft(seg * np.exp(-1j * np.pi * k * t * t), nfft)).max() for k in trial])
+    j = int(np.argmax(score))
+    if j in (0, len(trial) - 1):
+        return None
+    d = score[j - 1] - 2 * score[j] + score[j + 1]
+    rate = trial[j] + (0.5 * (score[j - 1] - score[j + 1]) / d if d != 0 else 0.0) * (trial[1] - trial[0])
+    return float(rate), (i1 - i0) / fs
+
+
+def broadside_doppler(pos, vel, r, side, wavelength, height=0.0):
+    """The Doppler frequency (Hz) of the ground at slant range r for an antenna that looks perpendicular to the
+    satellite's inertial velocity (a platform that is not yaw steered, as RADARSAT-1): pos, vel [P, 3] Earth-fixed
+    position and velocity. The Earth's rotation carries the ground across that plane, which gives a centroid of
+    several kHz away from the equator-crossing geometry where it vanishes. -> [P]."""
+    om = np.array([0.0, 0.0, 7.2921158553e-5])
+    pos, vel = np.asarray(pos, np.float64), np.asarray(vel, np.float64)
+    vi = vel + np.cross(om, pos)
+    p = zero_doppler_points(pos, vi, r, side, height=height)
+    u = (p - pos) / np.linalg.norm(p - pos, axis=1, keepdims=True)
+    return 2.0 / wavelength * np.sum(vel * u, 1)
+
+
+def nominal_range(pos, incidence_deg):
+    """The slant range (m) from a satellite at pos [3] (ECF) to the ground seen at the given incidence angle, on a
+    sphere of the ellipsoid's radius under the satellite."""
+    from .io import ecf_to_geodetic, geodetic_to_ecf
+    lat, lon, _ = ecf_to_geodetic(np.asarray(pos, np.float64))
+    re = float(np.linalg.norm(geodetic_to_ecf(lat, lon, 0.0)))
+    rs = float(np.linalg.norm(pos))
+    th = np.radians(incidence_deg)
+    look = np.arcsin(re * np.sin(th) / rs)
+    return re * np.sin(th - look) / np.sin(look)

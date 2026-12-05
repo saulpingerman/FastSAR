@@ -539,6 +539,399 @@ def write_palsar(directory, col, pos, amp, lat, lon, height=0.0, heading=0.0, sp
 
 
 
+def write_palsar_scansar(directory, pos, amp, lat, lon, height=0.0, heading=0.0, beams=None, cycles=12, speed=7500.0,
+                         altitude=100e3, ground_range=100e3, bandwidth=14e6, fs=16e6, chirp_duration=27e-6, wavelength=0.2360571,
+                         antenna_length=8.9, pol='HH', scene_id='SIMSCANSAR', troposphere=True, junk=True):
+    """Write an ALOS PALSAR ScanSAR (WB1) level 1.0 look-alike (CEOS: LED- leader and IMG- image files in the
+    directory) of scatterers pos [N, 3] (simulator frame) with amplitudes amp, as io.read_palsar(burst=) and
+    form_scansar read it. The radar flies a straight track at the given altitude above the scene's tangent plane,
+    ground_range m from the scene center, and cycles through the beams: each a dict(prf, lines, samples, near)
+    with the PRF (Hz), the lines of a burst, the samples of a line and the slant range of its first sample (m);
+    default two beams whose range windows overlap about the scene center. One image file holds all lines in time
+    order, each record as long as the longest line needs (shorter lines are followed by fill), the prefix carrying
+    the line's scan number, pixel count, PRF, slant range and time as JAXA's files do; the pixels-per-line field of
+    the file descriptor is blank. A line stamped t holds the echo of the pulse sent at t - 2 near / c; the pulses
+    of a burst are sent from its first stamp on, so the first floor(2 near PRF / c) lines of a burst, which on the
+    instrument record the previous beam's pulses, hold no echo of the burst (junk=True fills them with noise at
+    full scale). Each echo is weighted by the two-way pattern sinc^2(L u / lambda) of an antenna of length
+    antenna_length at the sine u of the angle from the zero-Doppler plane. 5-bit I and Q about 15.5; the chirp
+    sweeps downward. -> dict(fs, chirp, beams (with rank), bursts (beam, first line, lines), tx (ECF, per line; NaN
+    for the lines without an echo), times (the pulses' times), wavelength)."""
+    import datetime
+    import os
+    from .io import troposphere_delay
+    fc = C / wavelength
+    L = int(round(chirp_duration * fs))
+    uu = (np.arange(L) - 0.5 * (L - 1)) / fs
+    k = -bandwidth / chirp_duration
+    chirp = np.exp(1j * np.pi * k * uu ** 2).astype(np.complex64)
+    r_c = float(np.hypot(altitude, ground_range))                # slant range of the scene center
+    dr = C / (2.0 * fs)
+    if beams is None:
+        beams = [dict(prf=2400.0, lines=64, samples=1300, near=r_c - 700 * dr), dict(prf=1900.0, lines=56, samples=1200, near=r_c - 200 * dr)]
+    beams = [dict(b, rank=int(np.floor(2.0 * b['near'] / C * b['prf']))) for b in beams]
+    n_max = max(b['samples'] for b in beams)
+    pts = to_ecf(np.asarray(pos, np.float64), lat, lon, height, heading)
+    amp = np.asarray(amp, np.complex128)
+    # the lines' stamps: burst after burst, each at its own PRF
+    stamp, scan, first = [], [], []
+    t = 100.0
+    for c in range(cycles):
+        for ib, b in enumerate(beams):
+            first.append((ib, len(stamp), b['lines']))
+            stamp.extend(t + np.arange(b['lines']) / b['prf'])
+            scan.extend([ib] * b['lines'])
+            t += b['lines'] / b['prf']
+    stamp, scan = np.array(stamp), np.array(scan)
+    P = len(stamp)
+    t_mid = 0.5 * (stamp[0] + stamp[-1])
+    vhat = to_ecf(np.array([0.0, 1.0, 0.0]), lat, lon, height, heading) - to_ecf(np.zeros(3), lat, lon, height, heading)
+    a0 = to_ecf(np.array([-ground_range, 0.0, altitude]), lat, lon, height, heading)
+    where = lambda tt: a0[None] + (np.atleast_1d(tt)[:, None] - t_mid) * speed * vhat[None]
+    spec = np.fft.fft(chirp, 4 * L)
+    fq = np.fft.fftfreq(4 * L)
+    rng = np.random.default_rng(5)
+    z = np.zeros((P, n_max), np.complex128)
+    tx_all = np.full((P, 3), np.nan)
+    t_tx = np.full(P, np.nan)
+    for ib, a, n in first:
+        b = beams[ib]
+        for j in range(n):
+            i = a + j
+            if j < b['rank']:
+                if junk:
+                    z[i, :b['samples']] = 15.0 * np.exp(2j * np.pi * rng.random(b['samples']))
+                continue
+            tt = stamp[i] - 2.0 * b['near'] / C
+            tx = where(tt)[0]
+            d1 = np.linalg.norm(pts - tx, axis=1)
+            tau = 2.0 * d1 / C
+            rcv = where(tt + tau)
+            tau = (d1 + np.linalg.norm(pts - rcv, axis=1)) / C
+            if troposphere:
+                tau = tau + troposphere_delay(np.repeat(tx[None], len(pts), 0), where(tt + tau), pts)
+            u = ((pts - tx) @ vhat) / d1
+            g = np.sinc(antenna_length * u / wavelength) ** 2
+            line = np.zeros(b['samples'], np.complex128)
+            for dly, A in zip(tau, amp * g):
+                m = (dly - 2.0 * b['near'] / C) * fs
+                m0 = int(np.floor(m))
+                sh = np.fft.ifft(spec * np.exp(-2j * np.pi * fq * (m - m0)))[:L]
+                lo, hi = max(0, m0), min(b['samples'], m0 + L)
+                if hi > lo:
+                    line[lo:hi] += A * np.exp(-2j * np.pi * fc * dly) * sh[lo - m0:hi - m0]
+            z[i, :b['samples']] = line
+            tx_all[i], t_tx[i] = tx, tt
+    ok = np.isfinite(t_tx)
+    peak = max(np.abs(z[ok].real).max(), np.abs(z[ok].imag).max(), 1e-30)
+    scale = 15.0 / peak
+    z[ok] *= scale
+    iq = np.empty((P, n_max, 2), np.uint8)
+    iq[:, :, 0] = np.clip(np.floor(z.real + 16.0), 0, 31)       # level q stands for q - 15.5
+    iq[:, :, 1] = np.clip(np.floor(z.imag + 16.0), 0, 31)
+    for i in range(P):
+        iq[i, beams[scan[i]]['samples']:] = 0                   # fill after a shorter line's pixels
+    day = datetime.date(2026, 1, 1)
+
+    def header(seq, codes, length):
+        return seq.to_bytes(4, 'big') + bytes(codes) + length.to_bytes(4, 'big')
+
+    def put(buf, a, s_):
+        s_ = s_.encode('ascii') if isinstance(s_, str) else s_
+        buf[a - 1:a - 1 + len(s_)] = s_
+
+    def num(v, w, prec=7):
+        return f'{v:{w}.{prec}f}'[:w].rjust(w)
+
+    def sci(v, w=22):
+        return f'{v:.15E}'.rjust(w)
+
+    fd = bytearray(b' ' * 720); fd[:12] = header(1, (11, 192, 18, 18), 720); put(fd, 17, 'CEOS-SAR-CCT')
+    ds = bytearray(b' ' * 4096); ds[:12] = header(2, (18, 10, 18, 20), 4096)
+    put(ds, 13, '   1'); put(ds, 21, scene_id.ljust(32)); put(ds, 309, num(height / 1e3, 16)); put(ds, 397, 'ALOS'.ljust(16))
+    put(ds, 501, num(wavelength, 16)); put(ds, 519, 'LINEAR FM CHIRP '); put(ds, 535, f'{fc:16.7E}'); put(ds, 551, f'{abs(k):16.7E}')
+    put(ds, 711, num(fs / 1e6, 16)); put(ds, 727, num(2 * beams[0]['near'] / C * 1e6, 16)); put(ds, 743, num(chirp_duration * 1e6, 16))
+    put(ds, 799, '       5'); put(ds, 819, num(15.5, 16)); put(ds, 835, num(15.5, 16)); put(ds, 935, num(beams[0]['prf'] * 1e3, 16))
+    pp = bytearray(b' ' * 4680); pp[:12] = header(3, (18, 30, 18, 20), 4680)
+    ts = np.linspace(stamp[0] - 4.0, stamp[-1] + 4.0, 9)
+    sv_pos = where(ts)
+    put(pp, 141, f'{9:4d}'); put(pp, 145, f'{day.year:4d}'); put(pp, 149, f'{day.month:4d}'); put(pp, 153, f'{day.day:4d}')
+    put(pp, 157, f'{day.timetuple().tm_yday:4d}'); put(pp, 161, sci(ts[0])); put(pp, 183, sci(ts[1] - ts[0])); put(pp, 205, 'ECR'.ljust(64))
+    for j in range(9):
+        for c in range(3):
+            put(pp, 387 + 22 * (6 * j + c), sci(sv_pos[j, c]))
+            put(pp, 387 + 22 * (6 * j + 3 + c), sci(speed * vhat[c]))
+    os.makedirs(directory, exist_ok=True)
+    with open(os.path.join(directory, f'LED-{scene_id}'), 'wb') as fh:
+        fh.write(bytes(fd) + bytes(ds) + bytes(pp))
+    rl = 412 + 2 * n_max
+    idf = bytearray(b' ' * 720); idf[:12] = header(1, (50, 192, 18, 18), 720); put(idf, 17, 'CEOS-SAR-CCT')
+    put(idf, 181, f'{P:6d}'); put(idf, 187, f'{rl:6d}'); put(idf, 217, f'{8:4d}'); put(idf, 221, f'{2:4d}'); put(idf, 225, f'{2:4d}')
+    put(idf, 237, f'{P:8d}'); put(idf, 277, f'{412:4d}'); put(idf, 281, f'{2 * n_max:8d}'); put(idf, 289, f'{0:4d}')
+    recs = np.zeros((P, rl), np.uint8)
+    for i in range(P):
+        b = beams[scan[i]]
+        pre = bytearray(412)
+        pre[:12] = header(i + 2, (50, 10, 18, 20), rl)
+        for a, v in ((13, i + 1), (17, 1), (25, b['samples']), (29, n_max - b['samples']), (33, 1), (37, day.year), (41, day.timetuple().tm_yday),
+                     (45, int(np.floor(stamp[i] * 1e3))), (57, int(round(b['prf'] * 1e3))), (61, scan[i] + 1), (69, int(round(chirp_duration * 1e9))),
+                     (117, int(round(b['near']))), (121, int(round((2 * b['near'] / C % (1.0 / b['prf'])) * 1e9)))):
+            pre[a - 1:a + 3] = int(v).to_bytes(4, 'big')
+        pre[48:50] = (1).to_bytes(2, 'big')
+        pre[296:300] = (int(round((stamp[i] - np.floor(stamp[i])) * 1e6)) << 8).to_bytes(4, 'big')
+        recs[i, :412] = np.frombuffer(bytes(pre), np.uint8)
+        recs[i, 412:] = iq[i].reshape(-1)
+    with open(os.path.join(directory, f'IMG-{pol}-{scene_id}'), 'wb') as fh:
+        fh.write(bytes(idf)); fh.write(recs.tobytes())
+    return dict(fs=fs, chirp=chirp, beams=beams, bursts=[dict(beam=ib + 1, first=a, lines=n) for ib, a, n in first], tx=tx_all, times=t_tx,
+                wavelength=wavelength)
+
+
+def _ceos_header(seq, codes, length):
+    return int(seq).to_bytes(4, 'big') + bytes(codes) + int(length).to_bytes(4, 'big')
+
+
+def _ceos_put(buf, a, text):
+    """ASCII text at the 1-based byte position a of a record."""
+    text = text.encode('ascii') if isinstance(text, str) else text
+    buf[a - 1:a - 1 + len(text)] = text
+
+
+def _ceos_position_record(length, codes, times, pos, vel, day, frame='EARTH CENTERED ROTATING', hour_angle=None, pos_scale=1.0, vel_scale=1.0):
+    """A CEOS platform position record: the state vectors (m and m/s, divided by the scales when written) at evenly
+    spaced times (s of the day)."""
+    pp = bytearray(b' ' * length)
+    pp[:12] = _ceos_header(3, codes, length)
+    sci = lambda v: f'{v:.15E}'.rjust(22)
+    for a, v in ((141, len(times)), (145, day.year), (149, day.month), (153, day.day), (157, day.timetuple().tm_yday)):
+        _ceos_put(pp, a, f'{v:4d}')
+    _ceos_put(pp, 161, sci(times[0])); _ceos_put(pp, 183, sci(times[1] - times[0])); _ceos_put(pp, 205, frame.ljust(64))
+    _ceos_put(pp, 269, sci(-9999.0 if hour_angle is None else hour_angle))
+    for j in range(len(times)):
+        for c in range(3):
+            _ceos_put(pp, 387 + 22 * (6 * j + c), sci(pos[j, c] / pos_scale))
+            _ceos_put(pp, 387 + 22 * (6 * j + 3 + c), sci(vel[j, c] / vel_scale))
+    return pp
+
+
+def write_ers(directory, col, pos, amp, lat, lon, height=0.0, heading=0.0, flavor='esa', prf=1679.9, missing=(), swst_step=None,
+              r_margin=1500.0, troposphere=True, name=None, clock_code=1228527366):
+    """Write an ERS-1/2 SAR raw (CEOS) look-alike of scatterers pos [N, 3] (simulator frame) under the track of the
+    collection col (its antenna positions, one per pulse, flown at the PRF nearest `prf` that the PRI code can hold):
+    the data file (a descriptor record, then one 11644-byte record per line: 412 bytes of header and prefix with
+    the auxiliary bytes io.read_ers reads, and 5616 samples of 5-bit I and Q about 15.5) and the leader (data set
+    summary and platform position records). flavor 'esa': DAT_01.001 and LEA_01.001 as ESA's processing facilities
+    write them (record type 11, the chirp's quadratic coefficient in the leader); 'asf': <name>.000.raw and
+    <name>.000.ldr as ASF's level 0 frames (record type 10, no chirp coefficient, left-justified numbers).
+    The chirp is ERS's (4.17788e11 Hz/s over 37.12 us, 37.10 for 'asf', sampled at 18.962468 MHz, upward) at 5.3 GHz
+    whatever the collection's band. Each line records the echo of the pulse sent nine intervals earlier, the window
+    opening after the sampling window start time code less the electronic delay of 6.622 us; a line's time (when
+    its window is sampled) is written as the on-board counter of 1/256 s, latched every fourth line, against
+    the leader's satellite clock pair. missing: indices of pulses whose lines are left out of the file (the image
+    format counter skips them). swst_step: (pulse index, code step): the window start code changes there, as when
+    the instrument follows the terrain. troposphere: the echoes carry the standard atmosphere's delay."""
+    import datetime
+    import os
+    from . import raw
+    fs, fc, unit = raw.ERS_SAMPLING, raw.ERS_CARRIER, raw.ERS_UNIT
+    T = 37.12e-6 if flavor == 'esa' else 37.10e-6
+    rate = raw.ERS_CHIRP_RATE
+    L = int(round(T * fs))
+    uu = (np.arange(L) - 0.5 * (L - 1)) / fs
+    chirp = np.exp(1j * np.pi * rate * uu ** 2).astype(np.complex64)
+    n = 5616
+    ant_l = np.asarray(col.ant, np.float64)
+    ant = to_ecf(ant_l, lat, lon, height, heading)
+    pts = to_ecf(np.asarray(pos, np.float64), lat, lon, height, heading)
+    P = len(ant)
+    pri_code = int(round(1.0 / prf / unit)) - 2
+    pri = (pri_code + 2) * unit
+    r = np.linalg.norm(pts[None, :, :] - ant[:, None, :], axis=2)
+    swst0 = int(np.floor((2.0 * (r.min() - r_margin) / C - raw.ERS_RANK * pri + raw.ERS_RANGE_DELAY) / unit))
+    if not 0 < swst0 < 65535:
+        raise ValueError('the scene is too near or too far for nine pulse intervals at this PRF')
+    swst = np.full(P, swst0)
+    if swst_step is not None:
+        swst[int(swst_step[0]):] += int(swst_step[1])
+    tau0 = raw.ERS_RANK * pri + swst * unit - raw.ERS_RANGE_DELAY          # first-sample delay of each line
+    day = datetime.date(1999, 9, 15)
+    t = 66000.0 + np.arange(P) * pri                                        # the pulses' times
+    vel = np.gradient(ant, t, axis=0)
+    fake = Collect(fc - 8 * 1e3, 1e3, 16, ant_l, 1.0)                        # raw_echoes takes the carrier from fmin + (K // 2) df
+    z = np.zeros((P, n), np.complex64)
+    for code in np.unique(swst):
+        m = swst == code
+        sub = Collect(fake.fmin, fake.df, fake.K, ant_l[m], 1.0)
+        z[m] = raw_echoes(sub, pos, amp, fs, chirp, C * tau0[m][0] / 2.0, n, lat, lon, height, heading, vel=vel[m], troposphere=troposphere)
+    scale = 15.0 / max(np.abs(z.real).max(), np.abs(z.imag).max(), 1e-30)
+    iq = np.empty((P, n, 2), np.uint8)
+    iq[:, :, 0] = np.clip(np.floor(z.real * scale + 16.0), 0, 31)
+    iq[:, :, 1] = np.clip(np.floor(z.imag * scale + 16.0), 0, 31)
+    t_line = t + tau0.min()                                                  # a line is stamped when its window is sampled
+    clock_utc = 65000.0                                                      # the clock pair: this second of the day at clock_code
+    tick = 1.0 / 256.0
+    icu = clock_code + np.floor((t_line - clock_utc) / tick).astype(np.int64)
+    icu = icu[(np.arange(P) // 4) * 4]                                       # latched every fourth line
+    left = flavor == 'asf'
+    num = lambda v, w, prec=7: (f'{v:.{prec}f}'.ljust(w) if left else f'{v:{w}.{prec}f}')[:w]
+    fd = bytearray(b' ' * 720); fd[:12] = _ceos_header(1, (63, 192, 18, 18), 720)
+    ds = bytearray(b' ' * 1886); ds[:12] = _ceos_header(2, (10, 10, 31, 20), 1886)
+    hms = lambda sec: f'{int(sec // 3600):02d}{int(sec % 3600 // 60):02d}{int(sec % 60):02d}{int(round(sec % 1 * 1000)):03d}'
+    _ceos_put(ds, 37, 'ORBIT=00001-FRAME=0001'.ljust(32)); _ceos_put(ds, 69, (day.strftime('%Y%m%d') + hms(t_line[P // 2])).ljust(32))
+    _ceos_put(ds, 397, 'ERS2'.ljust(16)); _ceos_put(ds, 501, num(C / fc if left else 0.056666, 16)); _ceos_put(ds, 519, 'LINEAR FM CHIRP ')
+    if flavor == 'esa':
+        _ceos_put(ds, 647, f'{rate / 2.0:16.7E}')
+    _ceos_put(ds, 711, num(fs / 1e6, 16)); _ceos_put(ds, 743, num(T * 1e6, 16)); _ceos_put(ds, 799, '       5'); _ceos_put(ds, 935, num(1.0 / pri, 16))
+    _ceos_put(ds, 983, (str(clock_code).ljust(16) if left else f'{clock_code:16d}')); _ceos_put(ds, 999, (day.strftime('%Y%m%d') + hms(clock_utc)).ljust(32))
+    _ceos_put(ds, 1031, f'{3906250:8d}'); _ceos_put(ds, 1047, ('ASF' if left else 'ES').ljust(16)); _ceos_put(ds, 1063, ('SKY' if left else 'VMP').ljust(8))
+    ts = np.linspace(t_line[0], t_line[-1], 5)                               # five vectors over the lines, as the products carry
+    v0 = vel[P // 2]
+    sv_pos = ant[P // 2][None] + (ts - t[P // 2])[:, None] * v0[None]
+    pp = _ceos_position_record(1046, (10, 30, 31, 20), ts, sv_pos, np.repeat(v0[None], 5, 0), day,
+                               'EARTH CENTERED ROTATING' if left else 'Earth Centred Rotating')
+    os.makedirs(directory, exist_ok=True)
+    name = name or 'E2_00001_STD_L0_F001'
+    led_name, dat_name = ('LEA_01.001', 'DAT_01.001') if flavor == 'esa' else (f'{name}.000.ldr', f'{name}.000.raw')
+    with open(os.path.join(directory, led_name), 'wb') as fh:
+        fh.write(bytes(fd) + bytes(ds) + bytes(pp))
+    rl = 412 + 2 * n
+    keep = np.setdiff1d(np.arange(P), np.asarray(missing, int))
+    idf = bytearray(b' ' * rl); idf[:12] = _ceos_header(1, (63, 192, 18, 18), rl)
+    _ceos_put(idf, 181, f'{len(keep):6d}'); _ceos_put(idf, 187, f'{rl:6d}'); _ceos_put(idf, 249, f'{n:8d}')
+    _ceos_put(idf, 277, ' 412' if left else ' 400'); _ceos_put(idf, 281, f'{2 * n:8d}')
+    recs = np.zeros((len(keep), rl), np.uint8)
+    ifc0 = 713385
+    for j, i in enumerate(keep):
+        pre = bytearray(412)
+        pre[:12] = _ceos_header(j + 2, (50, 10 if left else 11, 31, 20), rl)
+        pre[12:16] = (j + 1).to_bytes(4, 'big'); pre[24:28] = n.to_bytes(4, 'big')
+        pre[202] = 0xAA; pre[204:208] = int(icu[i]).to_bytes(4, 'big'); pre[208] = 0xAA; pre[209] = 0xC0
+        pre[210:214] = ((ifc0 + int(i)) & 0xFFFFFF).to_bytes(4, 'big'); pre[214:216] = int(swst[i]).to_bytes(2, 'big')
+        pre[216:218] = pri_code.to_bytes(2, 'big'); pre[218] = 28; pre[219] = 38
+        recs[j, :412] = np.frombuffer(bytes(pre), np.uint8)
+        recs[j, 412:] = iq[i].reshape(-1)
+    with open(os.path.join(directory, dat_name), 'wb') as fh:
+        fh.write(bytes(idf)); fh.write(recs.tobytes())
+    return dict(fs=fs, chirp=chirp, tx=ant, times=t, pri=pri, swst=swst, data=os.path.join(directory, dat_name), lines=len(keep))
+
+
+def write_radarsat1(directory, col, pos, amp, lat, lon, height=0.0, heading=0.0, beam=17, prf=1257.0, samples=6000, missing=(),
+                    agc=(8, None), start_step=None, beams=1, r_margin=1500.0, troposphere=True, replica_first=6, dense_orbit=True):
+    """Write a RADARSAT-1 raw signal product look-alike (CEOS, as the Canadian processing facility's RAW product:
+    dat_01.001 and lea_01.001 in the directory) of scatterers pos [N, 3] (simulator frame) under the track of the
+    collection col, flown at the PRF nearest `prf` that the PRF code can hold. beam: the beam code (17: F2; 16 to 20
+    the fine beams at 32.3 MHz with the 30.3 MHz pulse; 1 and 2 at 18.5 MHz; 3 to 10 at 12.9 MHz); the pulse is
+    the nominal one (42 us, sweeping downward). Each signal record holds the 192-byte header and prefix, the 50
+    bytes of auxiliary data io.read_radarsat1 decodes (payload status, beam sequence, number of beams, ADC rate,
+    PRF, window start and duration codes, time stamp, replica flag, receiver attenuation), on every eighth line
+    from replica_first the pulse replica (44.559 us of samples), and the echo as 4-bit two's complement I and Q
+    bytes; the records with a replica are longer. agc: (attenuation in dB, None) or (dB, (pulse index, dB after
+    it)): the samples of a line are recorded through its attenuation. missing: pulses left out of the file.
+    start_step: (pulse index, code step) of the receive window start. beams: the number of beams written to the
+    auxiliary data (more than 1 marks ScanSAR). The leader's state vectors are in the inertial frame with the
+    Greenwich hour angle, positions in m and velocities in mm/s as the facility writes them: nine vectors 2 s
+    apart around the collection (dense_orbit; a simulator track is a straight line, not an orbit that could be
+    integrated across the facility's 8 minutes). The line's time stamp is the time its window is sampled."""
+    import datetime
+    import os
+    from . import raw
+    adc = 0 if beam >= 16 else (1 if beam in (1, 2) else 2)
+    fs = raw.RSAT_OSCILLATOR / (4.0, 7.0, 10.0)[adc]
+    unit, fc = 6.0 / fs, raw.RSAT_CARRIER
+    T, rate = raw.RSAT_PULSE, raw.RSAT_CHIRP_RATE[adc]
+    L = int(round(T * fs))
+    uu = (np.arange(L) - 0.5 * (L - 1)) / fs
+    chirp = np.exp(1j * np.pi * rate * uu ** 2).astype(np.complex64)
+    dcode = int(np.ceil((samples + 2) / 6.0)) - 1
+    n = 8 * (((dcode + 1) * 6 - 2) // 8)
+    ant_l = np.asarray(col.ant, np.float64)
+    ant = to_ecf(ant_l, lat, lon, height, heading)
+    pts = to_ecf(np.asarray(pos, np.float64), lat, lon, height, heading)
+    P = len(ant)
+    pcode = int(round(1.0 / prf / unit)) - 2
+    pri = (pcode + 2) * unit
+    r = np.linalg.norm(pts[None, :, :] - ant[:, None, :], axis=2)
+    tau_near = 2.0 * (r.min() - r_margin) / C + raw.RSAT_RANGE_DELAY
+    rank = int(tau_near // pri)
+    scode0 = int(np.floor((tau_near - rank * pri) / unit)) - 5
+    if not 0 <= scode0 < 4000:
+        raise ValueError('the near range leaves no receive window start code at this PRF; change r_margin')
+    scode = np.full(P, scode0)
+    if start_step is not None:
+        scode[int(start_step[0]):] += int(start_step[1])
+    tau0 = (5 + scode) * unit + rank * pri - raw.RSAT_RANGE_DELAY
+    att = np.full(P, float(agc[0]))
+    if agc[1] is not None:
+        att[int(agc[1][0]):] = float(agc[1][1])
+    day = datetime.date(2002, 6, 16)
+    t = 7400.0 + np.arange(P) * pri
+    vel = np.gradient(ant, t, axis=0)
+    fake = Collect(fc - 8 * 1e3, 1e3, 16, ant_l, 1.0)
+    z = np.zeros((P, n), np.complex64)
+    for code in np.unique(scode):
+        m = scode == code
+        sub = Collect(fake.fmin, fake.df, fake.K, ant_l[m], 1.0)
+        z[m] = raw_echoes(sub, pos, amp, fs, chirp, C * tau0[m][0] / 2.0, n, lat, lon, height, heading, vel=vel[m], troposphere=troposphere)
+    z *= 7.0 / max(np.abs(z.real).max(), np.abs(z.imag).max(), 1e-30) * 10.0 ** (att.max() / 20.0)      # full scale at the largest attenuation
+    z *= (10.0 ** (-att / 20.0))[:, None]
+    enc = lambda v: (np.clip(np.floor(v), -8, 7).astype(np.int64) & 0x0F).astype(np.uint8)
+    t_line = t + tau0.min()                                          # a line is stamped when its window is sampled
+    nrep = int(raw.RSAT_REPLICA * fs)
+    rep = np.zeros(nrep, np.complex64)
+    rep[40:40 + L] = 7.0 * chirp
+    rep_bytes = np.stack([enc(rep.real), enc(rep.imag)], 1).reshape(-1)
+    # leader: descriptor, data set summary, platform position (inertial, hour angle, m and mm/s)
+    fd = bytearray(b' ' * 720); fd[:12] = _ceos_header(1, (63, 192, 18, 18), 720)
+    ds = bytearray(b' ' * 4096); ds[:12] = _ceos_header(2, (10, 10, 18, 20), 4096)
+    _ceos_put(ds, 21, 'SIMULATED-R1'.ljust(16)); _ceos_put(ds, 397, 'RSAT-1'.ljust(16)); _ceos_put(ds, 477, f'{90.0:8.3f}')
+    _ceos_put(ds, 501, f'{0.05656:16.7f}'); _ceos_put(ds, 1111, 'UNPROCESSED SIGNAL DATA'.ljust(32))
+    ts = t_line[P // 2] + 2.0 * np.arange(-4, 5) if dense_orbit else t_line[P // 2] + 480.0 * np.arange(-7, 8)
+    v0 = vel[P // 2]
+    pe = ant[P // 2][None] + (ts - t[P // 2])[:, None] * v0[None]
+    ve = np.repeat(v0[None], len(ts), 0)
+    gha, om = 71.25, 7.2921158553e-5
+    th = np.radians(gha) + om * (ts - ts[0])
+    c, s_ = np.cos(th), np.sin(th)
+    pi = np.stack([c * pe[:, 0] - s_ * pe[:, 1], s_ * pe[:, 0] + c * pe[:, 1], pe[:, 2]], 1)
+    wx, wy = ve[:, 0] - om * pe[:, 1], ve[:, 1] + om * pe[:, 0]
+    vi = np.stack([c * wx - s_ * wy, s_ * wx + c * wy, ve[:, 2]], 1)
+    pp = _ceos_position_record(8960, (10, 30, 18, 20), ts, pi, vi, day, 'INERTIAL', hour_angle=gha, vel_scale=1e-3)
+    os.makedirs(directory, exist_ok=True)
+    with open(os.path.join(directory, 'lea_01.001'), 'wb') as fh:
+        fh.write(bytes(fd) + bytes(ds) + bytes(pp))
+    out = bytearray(b' ' * 16252); out[:12] = _ceos_header(1, (63, 192, 18, 18), 16252)
+    _ceos_put(out, 277, ' 180')
+    keep = np.setdiff1d(np.arange(P), np.asarray(missing, int))
+    doy = day.timetuple().tm_yday
+    nrec = 0
+    for i in keep:
+        has = i >= replica_first and (i - replica_first) % 8 == 0
+        a = bytearray(50)
+        a[0:4] = (0x352EF853).to_bytes(4, 'big'); a[8] = 0x80; a[18:20] = int(beam).to_bytes(2, 'big')
+        a[22] = ((beams - 1) << 6) | (adc << 4)
+        a[25] = pcode >> 5; a[26] = (pcode & 0x1F) << 3
+        a[27] = int(scode[i]) >> 4; a[28] = (int(scode[i]) & 0x0F) << 4
+        a[29] = dcode >> 4; a[30] = (dcode & 0x0F) << 4
+        sec = int(np.floor(t_line[i])); ms = int(np.floor((t_line[i] - sec) * 1e3)); us = int(round(((t_line[i] - sec) * 1e3 - ms) * 1e3))
+        if us == 1000:
+            us = 999
+        a[43] = (doy >> 3) & 0xFF; a[44] = ((doy & 0x7) << 5) | ((sec >> 12) & 0x1F); a[45] = (sec >> 4) & 0xFF
+        a[46] = ((sec & 0x0F) << 4) | ((ms >> 6) & 0x0F); a[47] = ((ms & 0x3F) << 2) | ((us >> 8) & 0x03); a[48] = us & 0xFF
+        a[49] = (0x40 if has else 0) | (int(att[i]) & 0x3F)
+        body = (rep_bytes.tobytes() if has else b'') + np.stack([enc(z[i].real), enc(z[i].imag)], 1).reshape(-1).tobytes()
+        length = 192 + 50 + len(body)
+        pre = bytearray(192)
+        pre[:12] = _ceos_header(nrec + 2, (50, 10, 18, 20), length)
+        pre[12:16] = (nrec + 1).to_bytes(4, 'big'); pre[24:28] = (len(body) // 2).to_bytes(4, 'big')
+        pre[36:40] = day.year.to_bytes(4, 'big'); pre[40:44] = doy.to_bytes(4, 'big'); pre[44:48] = int(t_line[i] * 1e3).to_bytes(4, 'big')
+        out += bytes(pre) + bytes(a) + body
+        nrec += 1
+    with open(os.path.join(directory, 'dat_01.001'), 'wb') as fh:
+        fh.write(bytes(out))
+    return dict(fs=fs, chirp=chirp, tx=ant, times=t, pri=pri, rank=rank, samples=n, lines=nrec, data=os.path.join(directory, 'dat_01.001'),
+                rate=rate, attenuation=att)
+
+
 def write_sentinel1(path, col, pos, amp, lat, lon, height=0.0, heading=0.0, speed=7500.0, bandwidth=None, range_decimation=0,
                     chirp_duration=20e-6, r_margin=200.0, rank=None, pol='HH', swath=1, gps_start=1.4e9, internal_delay=433e-9,
                     cal_packets=4, troposphere=True):

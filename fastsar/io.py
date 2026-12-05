@@ -1167,18 +1167,49 @@ def _read_cphd(cphd, sicd, channel, meta, regrid_tol, drop_flagged, troposphere,
     return _assemble(S, tx, rcv, srp, f0, df, notes, sicd, meta, info, first=ka, keep=(k0 - ka, k1 - ka), total=Kfile)
 
 
+def _ceos_mission(path):
+    """The mission a CEOS product's leader names in its data set summary record ('ERS2', 'ALOS', 'RSAT-1', ...), or
+    '' when the path holds no leader."""
+    import os
+    import zipfile
+    s = str(path)
+    pats = lambda n: os.path.basename(n).lower().startswith(('lea', 'led-')) or n.lower().endswith('.ldr')
+    try:
+        if s.lower().endswith('.zip'):
+            zf = zipfile.ZipFile(s)
+            leds = sorted(n for n in zf.namelist() if pats(n))
+            led = zf.read(leds[0])[:2048] if leds else b''
+        else:
+            d = s if os.path.isdir(s) else os.path.dirname(os.path.abspath(s))
+            stem = os.path.basename(s).rsplit('.', 1)[0].lower()
+            leds = sorted(n for n in os.listdir(d) if pats(n))
+            leds = [n for n in leds if os.path.isdir(s) or n.lower().startswith(stem)] or leds
+            led = open(os.path.join(d, leds[0]), 'rb').read(2048) if leds else b''
+    except (OSError, zipfile.BadZipFile):
+        return ''
+    return led[720 + 396:720 + 412].decode('ascii', 'replace').strip().upper() if len(led) >= 1132 else ''
+
+
 def read_collection(path, **kw):
     """read_nisar for a NISAR L0B (HDF5, .h5) file, read_sentinel1 for a Sentinel-1 Level-0 product (a name starting
-    with s1 that is raw or .SAFE), read_palsar for a zip, a directory or an IMG-/LED- file, read_cphd otherwise; with
-    the keyword arguments the reader called accepts; the others are dropped, with a note in meta when they were set."""
+    with s1 that is raw or .SAFE); for a CEOS product (a zip, a directory, or a data file beside its leader) the
+    reader of the mission its leader names: read_ers (ERS-1, ERS-2), read_radarsat1 (RADARSAT-1), read_palsar (ALOS,
+    and any zip, directory or IMG-/LED- file otherwise); read_cphd for anything else. With the keyword arguments the
+    reader called accepts; the others are dropped, with a note in meta when they were set."""
     import inspect
     import os
     s = str(path).lower()
     base = os.path.basename(s.rstrip('/'))
+    ceos = s.endswith(('.zip', '.raw', '.dat', '.001', '.ldr')) or os.path.isdir(path) or base.startswith(('img-', 'led-', 'dat_', 'lea_'))
+    mission = '' if s.endswith(('.h5', '.hdf5', '.safe')) or (base.startswith('s1') and 'raw' in base) else (_ceos_mission(path) if ceos else '')
     if s.endswith(('.h5', '.hdf5')):
         reader, kind = read_nisar, 'a NISAR file'
     elif base.startswith('s1') and ('raw' in base or base.endswith('.safe')):
         reader, kind = read_sentinel1, 'a Sentinel-1 Level-0 product'
+    elif mission.startswith('ERS'):
+        reader, kind = read_ers, 'an ERS raw product'
+    elif mission.startswith(('RSAT', 'RADARSAT')):
+        reader, kind = read_radarsat1, 'a RADARSAT-1 raw product'
     elif s.endswith('.zip') or os.path.isdir(path) or base.startswith(('img-', 'led-')):
         reader, kind = read_palsar, 'an ALOS PALSAR product'
     else:
@@ -1419,14 +1450,10 @@ def read_nisar(path, frequency=None, polarization=None, meta=False, height=None,
         f.close()
 
 
-def read_palsar(path, polarization=None, meta=False, height=None, band_margin=1.0, block=512, troposphere='model', reference_range=None):
-    """An ALOS PALSAR level 1.0 product (raw signal data in CEOS format: a directory or zip holding the LED- leader
-    and IMG- image files, or one IMG- file beside its leader) as read_cphd returns a CPHD: the 8-bit I and Q samples
-    of one polarization (default the first image file), DC bias removed, range compressed with a linear FM replica
-    built from the leader's chirp rate and pulse length, taken to the frequency domain over the chirp's band
-    (fastsar.raw) and compensated to each pulse's zero-Doppler ground point at mid swath at the given height
-    (default the leader's terrain height); the antenna positions interpolated (Hermite) from the leader's
-    platform position record at each line's time. Stripmap (FBS, FBD) products; ScanSAR is not handled."""
+def _palsar_open(path, polarization=None):
+    """The leader fields, the image file (a memory map, or bytes from a zip), its descriptor and the polarization of
+    an ALOS PALSAR level 1.0 product: a directory or zip holding the LED- and IMG- files, or one IMG- file beside
+    its leader."""
     import os
     import zipfile
     from . import raw
@@ -1434,15 +1461,17 @@ def read_palsar(path, polarization=None, meta=False, height=None, band_margin=1.
     if str(path).lower().endswith('.zip'):
         zf = zipfile.ZipFile(path)
         names = [n for n in zf.namelist() if os.path.basename(n).upper().startswith(('LED-', 'IMG-'))]
-        get = lambda n: zf.read(n)
+        get = lambda n, whole=True: zf.read(n)
     else:
         d = path if os.path.isdir(path) else os.path.dirname(os.path.abspath(path))
         names = [os.path.join(d, n) for n in os.listdir(d) if n.upper().startswith(('LED-', 'IMG-'))]
-        get = lambda n: open(n, 'rb').read()
+        get = lambda n, whole=True: open(n, 'rb').read() if whole else np.memmap(n, np.uint8, 'r')
     for n in names:
         members[os.path.basename(n).upper()] = n
     leds = [k for k in members if k.startswith('LED-')]
     imgs = sorted(k for k in members if k.startswith('IMG-'))
+    if not os.path.isdir(path) and not str(path).lower().endswith('.zip'):      # one image file: that file
+        imgs = [os.path.basename(str(path)).upper()] if os.path.basename(str(path)).upper().startswith('IMG-') else imgs
     if not leds or not imgs:
         raise ValueError(f'no LED- leader and IMG- image file in {path}')
     if polarization is not None:
@@ -1452,12 +1481,63 @@ def read_palsar(path, polarization=None, meta=False, height=None, band_margin=1.
         imgs = want
     pol = imgs[0].split('-')[1]
     lead = raw.palsar_leader(get(members[leds[0]]))
-    data = get(members[imgs[0]])
-    hdr = raw.palsar_image_header(data)
-    P, n = hdr['records'], hdr['samples']
+    data = get(members[imgs[0]], whole=False)
+    hdr = raw.palsar_image_header(bytes(data[:720]))
     if hdr['bytes_per_group'] != 2 or hdr['bits_per_sample'] != 8:
         raise ValueError(f"expected 8-bit I and Q samples (2 bytes per pixel), the file has {hdr['bits_per_sample']} bits and "
                          f"{hdr['bytes_per_group']} bytes per pixel")
+    return lead, data, hdr, pol
+
+
+def _palsar_fields(data, hdr):
+    """The prefix fields of every line of a PALSAR level 1.0 image file (raw.palsar_lines without the samples)."""
+    from . import raw
+    P = hdr['records']
+    parts = [raw.palsar_lines(data, hdr, p0, min(P, p0 + 4096), samples=False)[0] for p0 in range(0, P, 4096)]
+    return {k: np.concatenate([f[k] for f in parts]) for k in parts[0]}
+
+
+def palsar_bursts(path, polarization=None):
+    """The bursts of an ALOS PALSAR ScanSAR (WB1, WB2) level 1.0 product, in the order of the file: a list of dicts
+    with index (the number read_palsar's burst= takes), beam (the scan number, 1 the nearest), first and lines (the
+    burst's lines in the image file), valid ((first, last + 1): the lines that hold echoes of the burst's own
+    pulses), rank, prf (Hz), samples, slant_range (m, to the first sample) and time (s of the day of the leader's
+    platform position record, of the first valid line's pulse). An empty list for a stripmap product."""
+    from . import raw
+    lead, data, hdr, _ = _palsar_open(path, polarization)
+    fields = _palsar_fields(data, hdr)
+    if np.ptp(fields['scan']) == 0:
+        return []
+    table = raw.palsar_burst_table(fields)
+    ut, _ = raw.palsar_line_times(fields, lead['sv_day'])
+    for b in table:
+        k = min(b['valid'][0], b['first'] + b['lines'] - 1)
+        b['time'] = float(ut[k] - 2.0 * b['slant_range'] / C)
+    return table
+
+
+def read_palsar(path, polarization=None, meta=False, height=None, band_margin=1.0, block=512, troposphere='model', reference_range=None,
+                burst=None):
+    """An ALOS PALSAR level 1.0 product (raw signal data in CEOS format: a directory or zip holding the LED- leader
+    and IMG- image files, or one IMG- file beside its leader) as read_cphd returns a CPHD: the 8-bit I and Q samples
+    of one polarization (default the first image file), DC bias removed, range compressed with a linear FM replica
+    built from the leader's chirp rate and pulse length, taken to the frequency domain over the chirp's band
+    (fastsar.raw) and compensated to each pulse's zero-Doppler ground point at mid swath at the given height
+    (default the leader's terrain height); the antenna positions interpolated (Hermite) from the leader's
+    platform position record at each line's time.
+    Stripmap (FBS, FBD) products read whole. A ScanSAR product (WB1, WB2: the lines of three to five beams in
+    bursts, each beam with its own PRF, window and sample count) reads one burst at a time: burst= the index of
+    palsar_bursts' list. The burst's collection holds the echoes of its own pulses (the first `rank` lines of a
+    burst are echoes of the previous beam's pulses and are left out), its scene reference point barely moves, and
+    fastsar.backproject forms it on any points with meta's tx, rcv and ref; meta['burst'] is the burst's entry
+    of palsar_bursts and meta['mode'] 'SCANSAR'. fastsar.form_scansar forms and mosaics all bursts.
+    Format: JAXA, ALOS/PALSAR Level 1.0 product format description (signal data record: the scan number of a
+    ScanSAR line in bytes 61 to 64, its pixel count in bytes 25 to 28, PRF in bytes 57 to 60, slant range to the
+    first sample in bytes 117 to 120); JAXA EORC, ALOS/PALSAR Level 1.1/1.5 product format description
+    (NEB-070062B) for the leader records shared with the processed products."""
+    from . import raw
+    lead, data, hdr, pol = _palsar_open(path, polarization)
+    P, n = hdr['records'], hdr['samples']
     fs, fc = lead['sampling_rate'], C / lead['wavelength']
     T = lead['pulse_length']
     k = -abs(lead['chirp_rate'])                     # PALSAR's chirp sweeps downward; the leader gives the rate's magnitude
@@ -1467,29 +1547,28 @@ def read_palsar(path, polarization=None, meta=False, height=None, band_margin=1.
     chirp = np.exp(1j * np.pi * k * u ** 2).astype(np.complex64)
     dr = C / (2.0 * fs)
     orbit = raw.hermite_orbit(lead['sv_time'], lead['sv_pos'], lead['sv_vel'])
-    # line times as seconds of the platform position record's day
-    import datetime
     y, mo, d = lead['sv_day']
-    doy0 = datetime.date(y, mo, d).timetuple().tm_yday
     # the geometry fields of every line first (small), the samples in blocks
-    fields_all = []
-    for p0 in range(0, P, 4096):
-        f, _ = raw.palsar_lines(data, hdr, p0, min(P, p0 + 4096))
-        fields_all.append(f)
-    fields = {k_: np.concatenate([f[k_] for f in fields_all]) for k_ in fields_all[0]}
-    day_shift = (fields['year'] - y) * 365 + (fields['doy'] - doy0)       # same day in practice
-    ut = fields['msec'] * 1e-3 + 86400.0 * day_shift
-    # the millisecond field is too coarse (a millisecond is 7.5 m along track): the microsecond counter since the
-    # 1PPS pulse refines it when present, else the line number and PRF
-    us = fields['pps_us'] * 1e-6
-    if np.any(us) and np.all(us < 1.0):
-        fine = np.floor(ut) + us
-        fine += np.where(fine - ut > 0.5, -1.0, np.where(ut - fine > 0.5, 1.0, 0.0))
-        ut = fine
-        notes_time = 'line times from the 1PPS microsecond counter'
-    else:
-        ut = ut[0] + (fields['line'] - fields['line'][0]) / fields['prf']
-        notes_time = 'line times from the first line and the PRF (no microsecond counter)'
+    fields = _palsar_fields(data, hdr)
+    scansar = bool(np.ptp(fields['scan']) > 0)
+    lo, hi, entry = 0, P, None
+    if scansar:
+        table = raw.palsar_burst_table(fields)
+        if burst is None:
+            raise ValueError(f'{path}: a ScanSAR product ({len(table)} bursts of {len(set(b["beam"] for b in table))} beams): read one '
+                             'burst with burst= (io.palsar_bursts lists them), or form the scene with fastsar.form_scansar')
+        if not -len(table) <= int(burst) < len(table):
+            raise ValueError(f'burst={burst!r}: the product has {len(table)} bursts')
+        entry = dict(table[int(burst)], bursts=len(table))
+        lo, hi = entry['valid']
+        n = entry['samples']
+        if hi - lo < 2:
+            raise ValueError(f'burst {entry["index"]} has {hi - lo} lines after the {entry["rank"]} that echo the previous beam')
+    elif burst is not None:
+        raise ValueError(f'burst={burst!r}: {path} is not a ScanSAR product')
+    ut, notes_time = raw.palsar_line_times(fields, lead['sv_day'])
+    fields = {k_: v[lo:hi] for k_, v in fields.items()}
+    ut, P = ut[lo:hi], hi - lo
     sr0 = fields['slant_range']
     # the line's time counts to the PRI in which its window was sampled (the format's 1Mpps counter 'to this PRI');
     # the echo in it is of the pulse sent one window delay (2 r0 / c, about 12 PRIs) earlier
@@ -1498,6 +1577,9 @@ def read_palsar(path, polarization=None, meta=False, height=None, band_margin=1.
     notes = [f'ALOS PALSAR level 1.0 {lead["scene_id"]}, {pol}, {P} lines of {n} samples at {fs / 1e6:.0f} MHz, chirp '
              f'{bw / 1e6:.0f} MHz over {T * 1e6:.0f} us, wavelength {lead["wavelength"]:.4f} m; orbit {len(lead["sv_time"])} '
              f'state vectors ({lead["sv_frame"].split()[0] if lead["sv_frame"] else "?"})']
+    if entry is not None:
+        notes.append(f'ScanSAR burst {entry["index"]} of {entry["bursts"]}, beam {entry["beam"]}: lines {lo} to {hi - 1} at '
+                     f'{entry["prf"]:.1f} Hz, after {entry["rank"]} lines that echo the previous beam')
     notes.append(notes_time)
     if np.ptp(fields['prf']) > 1e-3:
         notes.append(f'PRF changes within the scene ({fields["prf"].min():.1f} to {fields["prf"].max():.1f} Hz)')
@@ -1514,7 +1596,8 @@ def read_palsar(path, polarization=None, meta=False, height=None, band_margin=1.
     S = None
     for p0 in range(0, P, block):
         p1 = min(P, p0 + block)
-        _, z = raw.palsar_lines(data, hdr, p0, p1)
+        _, z = raw.palsar_lines(data, hdr, lo + p0, lo + p1)
+        z = z[:, :n]                                    # a ScanSAR line: its own pixels, not the record's fill
         if bias == 0:
             z -= z.mean()                               # no bias in the leader: the block's own mean
         else:
@@ -1526,9 +1609,209 @@ def read_palsar(path, polarization=None, meta=False, height=None, band_margin=1.
     near_far = [raw.zero_doppler_points(tx_pos[[0, -1]], tx_vel[[0, -1]], r, 'right', height=height)
                 for r in (sr0[[0, -1]], sr0[[0, -1]] + n_far * dr)]
     corners = np.stack([near_far[0][0], near_far[1][0], near_far[1][1], near_far[0][1]])
-    info = dict(tx_time=ut, rcv_time=ut + tau_ref, pulses=(0, P), polarization=pol, channel=pol, channel_index=0,
-                mode='STRIPMAP', start=f'{y:04d}-{mo:02d}-{d:02d}T00:00:00 + {ut[0]:.6f} s', collector=lead['mission'] or 'ALOS',
-                core_name=lead['scene_id'])
+    info = dict(tx_time=ut, rcv_time=ut + tau_ref, pulses=(lo, hi), polarization=pol, channel=pol, channel_index=0,
+                mode='SCANSAR' if scansar else 'STRIPMAP', start=f'{y:04d}-{mo:02d}-{d:02d}T00:00:00 + {ut[0]:.6f} s',
+                collector=lead['mission'] or 'ALOS', core_name=lead['scene_id'])
+    if entry is not None:
+        info.update(burst=entry, slant_range=(float(sr0[0]), float(sr0[0] + n_far * dr)), tx_velocity=None)
+    out = _assemble(S, tx_pos, rcv_pos, srp, fmin, df, notes, None, meta, info)
+    if meta:
+        col, info = out
+        info['image_area'] = (corners - info['origin']) @ info['R'].T
+        info['refpt'] = np.zeros(3)
+        if entry is not None:
+            info['tx_velocity'] = tx_vel @ info['R'].T
+        return col, info
+    return out
+
+
+def _ceos_pair(path, leader, data):
+    """The leader (bytes) and the data file (a memory map, or bytes from a zip) of a CEOS raw product: a directory
+    or zip holding them, or the data file with its leader beside it. leader, data: the name patterns (lower case
+    prefixes and suffixes) that tell the two apart. -> leader bytes, data, data file name."""
+    import os
+    import zipfile
+
+    def is_(name, pats):
+        b = os.path.basename(name).lower()
+        return any(b.startswith(q[:-1]) if q.endswith('*') else b.endswith(q[1:]) for q in pats)
+    s = str(path)
+    if s.lower().endswith('.zip'):
+        zf = zipfile.ZipFile(s)
+        names = zf.namelist()
+        leds, dats = [n for n in names if is_(n, leader)], [n for n in names if is_(n, data)]
+        if not leds or not dats:
+            raise ValueError(f'no leader and data file in {path}')
+        dat = max(dats, key=lambda n: zf.getinfo(n).file_size)
+        return zf.read(sorted(leds)[0]), zf.read(dat), os.path.basename(dat)
+    if os.path.isdir(s):
+        names = [os.path.join(s, n) for n in sorted(os.listdir(s))]
+        leds, dats = [n for n in names if is_(n, leader)], [n for n in names if is_(n, data)]
+        if not leds or not dats:
+            raise ValueError(f'no leader and data file in {path}')
+        dat = max(dats, key=os.path.getsize)
+    else:
+        dat = s
+        d, b = os.path.dirname(os.path.abspath(s)), os.path.basename(s)
+        stem = b.rsplit('.', 1)[0]
+        cands = [os.path.join(d, stem + e) for e in ('.ldr', '.LDR', '.L')] + [os.path.join(d, b.replace('DAT', 'LEA').replace('dat', 'lea'))]
+        leds = [c for c in cands if os.path.exists(c) and os.path.abspath(c) != os.path.abspath(s)]
+        if not leds:
+            leds = [os.path.join(d, n) for n in sorted(os.listdir(d)) if is_(n, leader)]
+        if not leds:
+            raise ValueError(f'no leader file beside {path}')
+    # the leader of the data file's own name when a directory holds several products
+    stem = os.path.basename(dat).rsplit('.', 1)[0].lower()
+    own = [n for n in leds if os.path.basename(n).lower().startswith(stem)]
+    return open((own or leds)[0], 'rb').read(), np.memmap(dat, np.uint8, 'r'), os.path.basename(dat)
+
+
+_CEOS_LEADERS = ('lea*', '*.ldr', 'led-*')
+_CEOS_DATA = ('dat*', '*.raw', '*.dat')
+
+
+def read_ers(path, meta=False, height=None, band_margin=1.0, block=1024, troposphere='model', reference_range=None, pulses=None,
+             range_delay=None, time_bias=0.0, doppler='auto', orbit=None):
+    """An ERS-1 or ERS-2 SAR raw product in CEOS format (the data file and its leader: ESA's DAT_01.001 and
+    LEA_01.001, or the .raw and .ldr files of ASF's level 0 frames; a directory or zip holding them, or the data
+    file) as read_cphd returns a CPHD: the 5-bit I and Q samples with their mean removed, range compressed with a
+    linear FM replica (the leader's chirp rate, or ESA's 4.17788e11 Hz/s where ASF's leader leaves it out; the
+    leader's pulse length), taken to the frequency domain over the chirp's band and compensated to a ground point
+    per pulse at mid swath, at the given height above the ellipsoid (default 0); the antenna positions interpolated
+    (Hermite) from the five state vectors of the leader's platform position record.
+    Each line's auxiliary bytes give the image format counter, the sampling window start time and pulse repetition
+    interval codes (units of four samples, 210.94 ns) and the on-board time counter (1/256 s). The lines go onto the
+    uniform pulse train the format counter numbers, lines the file lacks left zero (missing lines), each placed by
+    its window start in a window from the earliest start (sampling window changes); the echo of a line is of the
+    pulse sent nine intervals before it, so its first sample lies 9 PRI + start - range_delay after the pulse
+    (range_delay: the instrument's electronic delay in s, default 6.622e-6, Mohr and Madsen 2001). The first line's
+    time is the latest that no line's counter contradicts, converted to UTC by the leader's satellite clock pair.
+    It is the time the line's window was sampled, so its pulse left one echo delay (5.5 ms) earlier: with this the
+    middle of the first echo's travel falls on the zero-Doppler time of the first line that ESA's leader gives, to
+    0.1 ms on a 1999 scene. time_bias (s) is added to the times.
+    doppler: the beam center's Doppler frequency in Hz, toward which the reference points are placed (form_cphd
+    takes each pulse's reference point for its beam center): 'auto' estimates it within half a PRF of zero from the
+    echoes (pulse-pair phase), which holds for the yaw-steered years; ERS-2 after 2001 flew with larger centroids,
+    whose PRF ambiguity the caller must give (a number in Hz). None: zero Doppler.
+    pulses: (first, last + 1) of the pulse train to read. orbit: (time, position, velocity) in place of the leader's
+    state vectors, times in s of the day of the leader's vectors, ECF m and m/s.
+    Format: ESA, ERS SAR.RAW CCT and EXABYTE format specifications, ER-IS-EPO-GS-5902.1, issue 3.0, 1998 (signal
+    data record, Table 11; leader, Tables 5 and 7). Timing constants: J. J. Mohr and S. N. Madsen, Geometric
+    calibration of ERS satellite SAR images, IEEE TGRS 39(4), 2001."""
+    from . import raw
+    led, data, name = _ceos_pair(path, _CEOS_LEADERS, _CEOS_DATA)
+    lead = raw.ers_leader(led)
+    if not lead['mission'].upper().startswith('ERS'):
+        raise ValueError(f"{path}: the leader's mission is {lead['mission']!r}, not ERS")
+    L = int.from_bytes(bytes(data[8:12]), 'big')
+    if L < 1024 or len(data) < 2 * L:
+        raise ValueError(f'{path}: not an ERS raw data file (record length {L})')
+    nrec, n = len(data) // L - 1, (L - 412) // 2
+    parts = [raw.ers_lines(data, a, min(nrec, a + 8192), samples=False)[0] for a in range(0, nrec, 8192)]
+    f = {k: np.concatenate([q[k] for q in parts]) for k in parts[0]}
+    fs, fc = lead['sampling_rate'], raw.ERS_CARRIER
+    unit = 4.0 / fs
+    pri_code = raw.steady_code(f['pri'])
+    vals, cnt = np.unique(pri_code, return_counts=True)
+    pri = (float(vals[np.argmax(cnt)]) + 2.0) * unit
+    swst = raw.steady_code(f['swst'])
+    t_line, k = raw.ers_line_times(f['icu'], f['ifc'], pri, lead['clock_code'], raw._utc_seconds(lead['clock_utc'], lead['sv_day']),
+                                   lead['clock_step'])
+    # the lines in the order of the pulse train: those out of order or repeated left out
+    keep = np.r_[True, np.diff(np.maximum.accumulate(k)) > 0] & (k >= 0) & (k < k[0] + 4 * nrec + 30000)
+    echo = ((f['activity'] >> 5) & 0x7) == 0x5                # the activity task of an echo line
+    rows, kk = np.nonzero(keep & echo)[0], k[keep & echo]
+    P_all = int(kk[-1]) + 1
+    lo, hi = (0, P_all) if pulses is None else (max(0, int(pulses[0])), min(P_all, int(pulses[1])))
+    sel = (kk >= lo) & (kk < hi)
+    rows, kk = rows[sel], kk[sel] - lo
+    P = hi - lo
+    if P < 2 or rows.size < 2:
+        raise ValueError(f'{path}: {rows.size} echo lines in the pulses selected')
+    T = lead['pulse_length']
+    rate = lead['chirp_rate'] or raw.ERS_CHIRP_RATE
+    bw = abs(rate) * T
+    Lc = int(round(T * fs))
+    u = (np.arange(Lc) - 0.5 * (Lc - 1)) / fs
+    chirp = np.exp(1j * np.pi * rate * u ** 2).astype(np.complex64)
+    s_min, s_max = int(swst[rows].min()), int(swst[rows].max())
+    shift = 4 * (swst[rows] - s_min)                          # samples by which a line's window starts after the earliest
+    n_ext = n + int(shift.max())
+    delay = raw.ERS_RANGE_DELAY if range_delay is None else float(range_delay)
+    tau0 = raw.ERS_RANK * pri + s_min * unit - delay          # two-way delay of the window's first sample
+    dr = C / (2.0 * fs)
+    n_far = max(1, n_ext - Lc)
+    tau_mid = tau0 + 0.5 * n_far / fs
+    # a line is stamped when its window is sampled: its pulse left one echo delay earlier
+    tx_time = t_line[0] + (lo + np.arange(P)) * pri - tau0 + float(time_bias)
+    if orbit is None:
+        ot, op, ov, osrc = lead['sv_time'], lead['sv_pos'], lead['sv_vel'], f'{len(lead["sv_time"])} state vectors of the leader'
+    else:
+        ot, op, ov = (np.asarray(a, np.float64) for a in orbit)
+        osrc = f'{len(ot)} state vectors given'
+        if tx_time.min() < ot[0] - 30.0 or tx_time.max() > ot[-1] + 30.0:
+            raise ValueError(f'the orbit given spans {ot[0]:.1f} to {ot[-1]:.1f} s of the day, the pulses {tx_time.min():.1f} to {tx_time.max():.1f}')
+    ephem = raw.hermite_orbit(ot, op, ov)
+    notes = [f'{lead["mission"]} SAR raw ({lead["facility"]} {lead["system"]}) {lead["scene_id"].strip(chr(0)).strip()}: {rows.size} lines of {n} '
+             f'samples at {fs / 1e6:.3f} MHz, chirp {bw / 1e6:.2f} MHz over {T * 1e6:.2f} us, PRF {1.0 / pri:.3f} Hz; orbit {osrc}'
+             + (' (rotated from the inertial frame)' if lead['sv_rotated'] and orbit is None else '')]
+    if rows.size < P:
+        notes.append(f'{P - rows.size} of {P} pulses have no line in the file (missing lines): left zero')
+    if nrec - int((keep & echo).sum()):
+        notes.append(f'{nrec - int((keep & echo).sum())} lines out of order, repeated or not echoes left out')
+    if s_max > s_min:
+        notes.append(f'sampling window start changes ({s_min} to {s_max}, {(s_max - s_min) * unit * 1e6:.2f} us): lines placed in a window of {n_ext} samples')
+    notes.append(f'electronic delay of {delay * 1e6:.3f} us removed; first sample at {tau0 * C / 2:.1f} m')
+    height = 0.0 if height is None else float(height)
+    tx_pos, tx_vel = ephem(tx_time)
+    speed = float(np.linalg.norm(tx_vel, axis=1).mean())
+    # the beam center: the Doppler centroid of the echoes, within half a PRF of zero
+    if isinstance(doppler, str):
+        if doppler != 'auto':
+            raise ValueError(f"doppler must be 'auto', a frequency in Hz or None, not {doppler!r}")
+        mid = len(rows) // 2
+        a_ = max(0, mid - 256)
+        _, z = raw.ers_lines(data, int(rows[a_]), int(rows[a_]) + min(512, nrec - int(rows[a_])))
+        z = z - z.mean()
+        fdc = float(np.angle(np.vdot(z[:-1], z[1:])) / (2.0 * np.pi * pri))
+        notes.append(f'Doppler centroid {fdc:.0f} Hz from the echoes (within half a PRF of zero): reference points at the beam center')
+    else:
+        fdc = 0.0 if doppler is None else float(doppler)
+        if fdc:
+            notes.append(f'reference points at the beam center of {fdc:.0f} Hz')
+    squint = (C / fc) * fdc / (2.0 * speed)
+    r_mid = C * tau_mid / 2.0 if reference_range is None else float(reference_range)
+    if reference_range is not None:
+        notes.append(f'reference points at {r_mid / 1e3:.1f} km slant range')
+    srp = raw.zero_doppler_points(tx_pos, tx_vel, r_mid, 'right', height=height, squint=squint)
+    rcv_pos, _ = ephem(tx_time + 2.0 * np.linalg.norm(srp - tx_pos, axis=1) / C)
+    tau_ref = (np.linalg.norm(tx_pos - srp, axis=1) + np.linalg.norm(rcv_pos - srp, axis=1)) / C
+    t0 = np.broadcast_to(tau0 - _tropo(troposphere, tx_pos, rcv_pos, srp, notes), (P,))
+    # the bias of the 5-bit samples from a spread of lines
+    pick = rows[np.linspace(0, len(rows) - 1, min(64, len(rows))).astype(int)]
+    bias = np.mean([raw.ers_lines(data, int(i), int(i) + 1)[1].mean() for i in pick])
+    S = None
+    for p0 in range(0, P, block):
+        p1 = min(P, p0 + block)
+        z = np.zeros((p1 - p0, n_ext), np.complex64)
+        inb = np.nonzero((kk >= p0) & (kk < p1))[0]
+        if inb.size:
+            r0_, r1_ = int(rows[inb[0]]), int(rows[inb[-1]]) + 1
+            _, zz = raw.ers_lines(data, r0_, r1_)
+            zz -= np.complex64(bias)
+            for j in inb:
+                z[kk[j] - p0, shift[j]:shift[j] + n] = zz[rows[j] - r0_]
+        blk, fmin, df = raw.fx_history(raw.range_compress(z, chirp), fs, fc, t0[p0:p1], tau_ref[p0:p1], bw, band_margin)
+        if S is None:
+            S = np.empty((P, blk.shape[1]), np.complex64)
+        S[p0:p1] = blk
+    r0 = C * tau0 / 2.0
+    near_far = [raw.zero_doppler_points(tx_pos[[0, -1]], tx_vel[[0, -1]], r, 'right', height=height, squint=squint) for r in (r0, r0 + n_far * dr)]
+    corners = np.stack([near_far[0][0], near_far[1][0], near_far[1][1], near_far[0][1]])
+    y, mo, d = lead['sv_day']
+    info = dict(tx_time=tx_time, rcv_time=tx_time + tau_ref, pulses=(lo, hi), polarization='VV', channel='VV', channel_index=0,
+                mode='STRIPMAP', start=f'{y:04d}-{mo:02d}-{d:02d}T00:00:00 + {tx_time[0]:.6f} s', collector=lead['mission'],
+                core_name=name.rsplit('.', 1)[0], doppler=fdc, prf=1.0 / pri, slant_range=(r0, r0 + n_far * dr))
     out = _assemble(S, tx_pos, rcv_pos, srp, fmin, df, notes, None, meta, info)
     if meta:
         col, info = out
@@ -1667,6 +1950,193 @@ def read_sentinel1(path, polarization=None, meta=False, height=None, band_margin
     info = dict(tx_time=tx_time, rcv_time=tx_time + tau_ref, pulses=(int(echo[0]), int(echo[-1]) + 1), polarization=pol, channel=pol,
                 channel_index=0, mode='STRIPMAP', start=f'GPS {tx_time[0]:.6f} s', collector=base.split('-')[0].upper(),
                 core_name=base.rsplit('.', 1)[0])
+    out = _assemble(S, tx_pos, rcv_pos, srp, fmin, df, notes, None, meta, info)
+    if meta:
+        col, info = out
+        info['image_area'] = (corners - info['origin']) @ info['R'].T
+        info['refpt'] = np.zeros(3)
+        return col, info
+    return out
+
+
+def read_radarsat1(path, meta=False, height=None, band_margin=1.0, block=1024, troposphere='model', reference_range=None, pulses=None,
+                   range_delay=None, time_bias=0.0, doppler='auto', orbit=None, chirp='replica', agc=True, rank=None):
+    """A RADARSAT-1 raw signal product in CEOS format (the data file and its leader: dat_01.001 and lea_01.001 of
+    the Canadian processing facility's RAW product, or the .raw and .ldr files of a level 0 frame; a directory or
+    zip holding them, or the data file) of a single-beam mode (standard, fine, wide) as read_cphd returns a CPHD.
+    Everything about the radar is in the 50 bytes of auxiliary data each line carries after its 192-byte prefix:
+    the beam, the ADC rate (32.3, 18.5 or 12.9 MHz), the PRF and receive window codes, the time stamp, whether the
+    line carries the pulse replica (every eighth line does, ahead of its echo, and its record is longer by it),
+    and the receiver's attenuation. The reader takes the 4-bit I and Q samples (two's complement, one per byte)
+    past the replica, scales each line by its attenuation (agc=False: not), places the lines on the uniform pulse
+    train their time stamps give (lines the file lacks stay zero) in a window from the earliest window start,
+    range compresses with a linear FM pulse and references each pulse to a ground point at mid swath at the given
+    height (default 0).
+    chirp: 'replica' fits the pulse's rate to the replicas of the file (the mean of up to 64, searched within 4%
+    of the nominal rate), falling back to 'nominal' (-7.214e11, -4.1619e11 or -2.7931e11 Hz/s by ADC rate) when
+    the file has none or they hold no clear pulse; the pulse length is the nominal 42 us either way. The first sample lies start + rank PRI - range_delay after its pulse
+    (range_delay default 4.04e-6 s, ASF's calibration on the Delta Junction reflectors); rank, the pulse intervals
+    an echo spans, is the one that puts mid swath nearest the beam's nominal incidence angle from the orbit's
+    height, unless given. A line's time stamp is taken as the time its window was sampled, one echo delay after
+    its pulse, as ERS's proved to be (unverified for RADARSAT-1); time_bias (s) is added.
+    doppler: the beam center's Doppler frequency (Hz) toward which the reference points are placed. RADARSAT-1 is
+    not yaw steered and its centroid is several kHz: 'auto' takes the fraction of the PRF from the echoes
+    (pulse-pair phase) and the number of PRFs from the geometry of a beam perpendicular to the inertial velocity
+    (raw.broadside_doppler); a number gives it; None places the points at zero Doppler.
+    State vectors: the leader's, turned from the inertial frame by its hour angle where the leader says so; where
+    they are more than a minute apart (the Canadian products: 8 minutes) the orbit between them is integrated from
+    the nearest vector (raw.propagate_orbit). orbit: (time, position, velocity) in their place (s of the leader's
+    day, ECF). ScanSAR products (several beams in the auxiliary data) are refused.
+    Format: RADARSAT International, RADARSAT-1 Data Products Specifications, RSI-GS-026 rev. 3/0 (2004), section
+    4.2 and Appendix B (signal data record B-18, platform position B-13); the auxiliary data's bits as the readers
+    of ASF's MapReady and of Cumming and Wong's CD (Digital Processing of Synthetic Aperture Radar Data, 2005,
+    Appendix A) decode the X-band interface document, which is not public."""
+    import datetime
+    from . import raw
+    led, data, name = _ceos_pair(path, _CEOS_LEADERS, _CEOS_DATA)
+    lead = raw.rsat_leader(led)
+    starts, lengths, (year, doy), aux = raw.rsat_records(data)
+    a = raw.rsat_aux(aux)
+    if int(np.median(a['beams'])) > 1:
+        raise ValueError(f'{path}: a ScanSAR product ({int(np.median(a["beams"]))} beams in the auxiliary data); read_radarsat1 reads single-beam modes')
+    use = a['imaging'].copy()
+    if not use.any():
+        raise ValueError(f'{path}: no line with the payload imaging')
+    adc = int(np.bincount(a['adc'][use]).argmax())
+    if adc not in (0, 1, 2):
+        raise ValueError(f'{path}: ADC rate code {adc}')
+    fs = raw.RSAT_OSCILLATOR / (4.0, 7.0, 10.0)[adc]
+    unit, fc = 6.0 / fs, raw.RSAT_CARRIER
+    beam = int(np.bincount(a['beam'][use]).argmax())
+    bname = raw.RSAT_BEAMS.get(beam, f'beam {beam}')
+    pcode = raw.steady_code(a['prf_code'])
+    pri = (2.0 + float(np.bincount(pcode[use]).argmax())) * unit
+    scode = raw.steady_code(a['start_code'])
+    dcode = int(np.bincount(raw.steady_code(a['duration_code'])[use]).argmax())
+    nrep = int(raw.RSAT_REPLICA * fs)                                 # complex samples of a replica
+    skip = np.where(a['replica'], 2 * nrep, 0)
+    n = int(min(8 * (((dcode + 1) * 6 - 2) // 8), ((lengths - 242 - skip) // 2)[use].min()))
+    if n < 64:
+        raise ValueError(f'{path}: {n} echo samples per line')
+    # the lines on the pulse train of their time stamps
+    sec = a['seconds'] + 86400.0 * ((datetime.date(year, 1, 1) + datetime.timedelta(doy - 1)) - datetime.date(*lead['sv_day'])).days
+    k = np.round((sec - sec[use][0]) / pri).astype(np.int64)
+    use &= np.r_[True, np.diff(np.maximum.accumulate(k)) > 0] & (k >= 0)
+    rows, kk = np.nonzero(use)[0], k[use]
+    t_first = float(np.mean(sec[rows] - kk * pri))                    # the stamps' own microsecond steps averaged out
+    P_all = int(kk[-1]) + 1
+    lo, hi = (0, P_all) if pulses is None else (max(0, int(pulses[0])), min(P_all, int(pulses[1])))
+    sel = (kk >= lo) & (kk < hi)
+    rows, kk = rows[sel], kk[sel] - lo
+    P = hi - lo
+    if P < 2 or rows.size < 2:
+        raise ValueError(f'{path}: {rows.size} imaging lines in the pulses selected')
+    notes = [f'RADARSAT-1 raw {name}: beam {bname}, {rows.size} lines of {n} samples at {fs / 1e6:.3f} MHz, PRF {1.0 / pri:.2f} Hz, '
+             f'{lead["side"]}-looking']
+    # the pulse: fitted to the file's replicas, or nominal
+    rate, T = raw.RSAT_CHIRP_RATE[adc], raw.RSAT_PULSE
+    if chirp not in ('replica', 'nominal'):
+        raise ValueError(f"chirp must be 'replica' or 'nominal', not {chirp!r}")
+    reps = rows[a['replica'][rows]][:64]
+    if chirp == 'replica' and reps.size:
+        mean_rep = np.mean([raw.rsat_samples(data, starts[i], 0, nrep) for i in reps], 0)
+        fit = raw.fit_chirp(mean_rep, fs, nominal=rate)
+        if fit is not None and abs(fit[1] / T - 1.0) < 0.1:
+            # the rate from the replica; the length stays the nominal one, which the range delay was calibrated with
+            # (a reference shorter by dT moves every echo by dT / 2)
+            rate = fit[0]
+            notes.append(f'chirp rate from {reps.size} replicas: {rate / 1e11:.4f}e11 Hz/s (their pulse spans {fit[1] * 1e6:.2f} us; '
+                         f'{T * 1e6:.1f} us used)')
+        else:
+            notes.append('the replicas do not fit a linear FM pulse near the nominal one: nominal chirp used')
+    else:
+        notes.append(f'nominal chirp: {rate / 1e11:.4f}e11 Hz/s over {T * 1e6:.1f} us' + ('' if reps.size or chirp == 'nominal' else ' (no replica in the file)'))
+    bw = abs(rate) * T
+    Lc = int(round(T * fs))
+    u = (np.arange(Lc) - 0.5 * (Lc - 1)) / fs
+    replica = np.exp(1j * np.pi * rate * u ** 2).astype(np.complex64)
+    s_min = int(scode[rows].min())
+    shift = 6 * (scode[rows] - s_min)
+    n_ext = n + int(shift.max())
+    n_far = max(1, n_ext - Lc)
+    delay = raw.RSAT_RANGE_DELAY if range_delay is None else float(range_delay)
+    dwp = (5.0 + s_min) * unit
+    if orbit is None:
+        ot, op, ov = lead['sv_time'], lead['sv_pos'], lead['sv_vel']
+        osrc = f'{len(ot)} state vectors of the leader' + (' (rotated from the inertial frame)' if lead['sv_rotated'] else '')
+        t_a, t_b = t_first + lo * pri - 2.0, t_first + hi * pri + 2.0
+        if len(ot) < 2 or np.diff(ot).max() > 60.0 or t_a < ot[0] - 60.0 or t_b > ot[-1] + 60.0:
+            tt = np.arange(np.floor(t_a) - 4.0, np.ceil(t_b) + 5.0, 2.0)
+            op, ov = raw.propagate_orbit(ot, op, ov, tt)
+            ot = tt
+            osrc += ', the orbit integrated from the nearest of them'
+    else:
+        ot, op, ov = (np.asarray(v_, np.float64) for v_ in orbit)
+        osrc = f'{len(ot)} state vectors given'
+    ephem = raw.hermite_orbit(ot, op, ov)
+    notes[0] += f'; orbit {osrc}'
+    mid_pos, mid_vel = ephem(np.array([t_first + 0.5 * (lo + hi) * pri]))
+    if rank is None:
+        r_nom = raw.nominal_range(mid_pos[0], raw.RSAT_INCIDENCE.get(bname, 35.0))
+        rank = int(round((2.0 * r_nom / C - dwp - 0.5 * n_far / fs + delay) / pri))
+    rank = int(rank)
+    tau0 = dwp + rank * pri - delay
+    tau_mid = tau0 + 0.5 * n_far / fs
+    tx_time = t_first + (lo + np.arange(P)) * pri - tau0 + float(time_bias)      # stamped when the window is sampled
+    notes.append(f'rank {rank}, electronic delay of {delay * 1e6:.2f} us removed; first sample at {tau0 * C / 2:.1f} m')
+    if rows.size < P:
+        notes.append(f'{P - rows.size} of {P} pulses have no line in the file (missing lines): left zero')
+    if shift.max() > 0:
+        notes.append(f'receive window start changes ({shift.max() / fs * 1e6:.2f} us): lines placed in a window of {n_ext} samples')
+    gain = 10.0 ** (a['agc'] / 20.0) if agc else np.ones(len(a['agc']))
+    if agc and np.ptp(a['agc'][rows]) > 0:
+        notes.append(f'receiver attenuation {a["agc"][rows].min():.0f} to {a["agc"][rows].max():.0f} dB compensated per line')
+    height = 0.0 if height is None else float(height)
+    tx_pos, tx_vel = ephem(tx_time)
+    speed = float(np.linalg.norm(tx_vel, axis=1).mean())
+    lam = C / fc
+    r_mid = C * tau_mid / 2.0 if reference_range is None else float(reference_range)
+    side = lead['side']
+    if isinstance(doppler, str):
+        if doppler != 'auto':
+            raise ValueError(f"doppler must be 'auto', a frequency in Hz or None, not {doppler!r}")
+        plain = rows[~a['replica'][rows]]
+        pair = plain[:-1][(np.diff(plain) == 1) & (np.diff(kk[~a['replica'][rows]]) == 1)]
+        pair = pair[len(pair) // 2 - 128:len(pair) // 2 + 128] if len(pair) > 256 else pair
+        acc = sum(np.vdot(raw.rsat_samples(data, starts[i], 0, n), raw.rsat_samples(data, starts[i + 1], 0, n)) for i in pair) if len(pair) else 0.0
+        f_bb = float(np.angle(acc) / (2.0 * np.pi * pri)) if len(pair) else 0.0
+        f_geo = float(raw.broadside_doppler(mid_pos, mid_vel, r_mid, side, lam, height)[0])
+        fdc = f_bb + round((f_geo - f_bb) * pri) / pri
+        notes.append(f'Doppler centroid {fdc:.0f} Hz: {f_bb:.0f} Hz from the echoes, the PRF ambiguity from the broadside geometry ({f_geo:.0f} Hz)')
+    else:
+        fdc = 0.0 if doppler is None else float(doppler)
+    squint = lam * fdc / (2.0 * speed)
+    if reference_range is not None:
+        notes.append(f'reference points at {r_mid / 1e3:.1f} km slant range')
+    srp = raw.zero_doppler_points(tx_pos, tx_vel, r_mid, side, height=height, squint=squint)
+    rcv_pos, _ = ephem(tx_time + 2.0 * np.linalg.norm(srp - tx_pos, axis=1) / C)
+    tau_ref = (np.linalg.norm(tx_pos - srp, axis=1) + np.linalg.norm(rcv_pos - srp, axis=1)) / C
+    t0 = np.broadcast_to(tau0 - _tropo(troposphere, tx_pos, rcv_pos, srp, notes), (P,))
+    S = None
+    for p0 in range(0, P, block):
+        p1 = min(P, p0 + block)
+        z = np.zeros((p1 - p0, n_ext), np.complex64)
+        for j in np.nonzero((kk >= p0) & (kk < p1))[0]:
+            i = rows[j]
+            line = raw.rsat_samples(data, starts[i], skip[i], n)
+            z[kk[j] - p0, shift[j]:shift[j] + n] = (line - line.mean()) * np.float32(gain[i])
+        blk, fmin, df = raw.fx_history(raw.range_compress(z, replica), fs, fc, t0[p0:p1], tau_ref[p0:p1], bw, band_margin)
+        if S is None:
+            S = np.empty((P, blk.shape[1]), np.complex64)
+        S[p0:p1] = blk
+    r0, dr = C * tau0 / 2.0, C / (2.0 * fs)
+    near_far = [raw.zero_doppler_points(tx_pos[[0, -1]], tx_vel[[0, -1]], r, side, height=height, squint=squint) for r in (r0, r0 + n_far * dr)]
+    corners = np.stack([near_far[0][0], near_far[1][0], near_far[1][1], near_far[0][1]])
+    y, mo, d = lead['sv_day']
+    info = dict(tx_time=tx_time, rcv_time=tx_time + tau_ref, pulses=(lo, hi), polarization='HH', channel='HH', channel_index=0,
+                mode='STRIPMAP', start=f'{y:04d}-{mo:02d}-{d:02d}T00:00:00 + {tx_time[0]:.6f} s', collector='RADARSAT-1',
+                core_name=name.rsplit('.', 1)[0], doppler=fdc, prf=1.0 / pri, beam=bname, rank=rank, chirp_rate=rate, pulse_length=T,
+                slant_range=(r0, r0 + n_far * dr))
     out = _assemble(S, tx_pos, rcv_pos, srp, fmin, df, notes, None, meta, info)
     if meta:
         col, info = out

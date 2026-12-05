@@ -6,8 +6,8 @@ Using FastSAR:
 - [Product options](product-options.md): area, plane, autofocus, weighting, SICD and SIDD output
 - [Several collections of one scene](stack.md): a common grid, registration, the average, coherence and change
 - [API reference](api.md)
-- [Real data](real-data.md): the CPHD reader, Umbra, Capella and ICEYE collections, NISAR, Sentinel-1 and ALOS
-  PALSAR raw data
+- [Real data](real-data.md): the CPHD reader, Umbra, Capella and ICEYE collections, NISAR, Sentinel-1, ALOS
+  PALSAR (stripmap and ScanSAR), ERS and RADARSAT-1 raw data
 
 Methods and results:
 
