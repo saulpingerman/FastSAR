@@ -147,9 +147,9 @@ time of each stage.
 
 | Data | Modes | Status |
 |---|---|---|
-| Capella CPHD | stripmap, spotlight, sliding spotlight | checked against vendor SICDs; a 2022 dynamic stripmap is correct near the center only |
+| Capella CPHD | stripmap, spotlight, sliding spotlight | checked against vendor SICDs; a 2022 dynamic stripmap's file holds 1.3 km of the 2.4 km of slant range its vendor imaged: checked over that part (0.8 m, coherence 0.8), empty beyond it |
 | Umbra CPHD | spotlight | three open-data collections on the vendor's grid |
-| ICEYE CPHD | dwell spotlight | formed (28 GB history); not compared with the vendor image |
+| ICEYE CPHD | dwell spotlight | a 28 GB dwell checked against the vendor's SICD on 52 chips over its 5 km scene: within 0.3 m at the center, coherence 0.63 after autofocus, which these files need |
 | NISAR L0B (RRSD) | stripmap | `io.read_nisar`; corner reflectors placed against the survey and JPL's RSLC |
 | Sentinel-1 Level-0 | stripmap, wave | `io.read_sentinel1`; IW and EW bursts not split |
 | ALOS PALSAR level 1.0 | stripmap (FBS, FBD) | `io.read_palsar`; ScanSAR not handled |

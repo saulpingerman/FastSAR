@@ -271,6 +271,40 @@ def test_band_of_a_vendor_sicd_on_a_sliding_beam(tmp_path):
     assert sum("vendor SICD's centers of aperture" in n for n in o['notes']) == 1, o['notes']
 
 
+def test_vendor_centers_that_do_not_move():
+    """A vendor SICD of a moving beam that states one center of aperture for the whole scene: on a range and
+    zero-Doppler grid whose image formation block gives a Doppler centroid of zero at the center of aperture, the
+    vendor's band is taken about zero Doppler (a 2022 Capella dynamic stripmap's SICD, whose image was measured
+    so); on any other grid there is no center to take, and the product's own beam center serves (FastSAR's own
+    SICDs state one time). Centers that move along the track are taken as before."""
+    from types import SimpleNamespace as NS
+    c = ms.collection('centers.cphd', TG, slide=4.0, P=2400)
+    col, meta = io.read_cphd('centers.cphd', meta=True)
+    ant = col['ant']
+    P = len(ant)
+    t = np.asarray(meta['tx_time'], np.float64)
+    arr = lambda v: NS(get_array=lambda: np.asarray(v, np.float64))
+    apc = io.local_to_ecf(ant, meta)
+    arp = [np.polynomial.polynomial.polyfit(t, apc[:, k], 3) for k in range(3)]
+    flight = (apc[-1] - apc[0]) / np.linalg.norm(apc[-1] - apc[0])
+    scp = io.local_to_ecf(np.asarray(meta['srp_pulses'], np.float64)[P // 2][None], meta)[0]
+
+    def sicd(tcoa, kind='RGZERO', centroid=0.0, at_coa=True):
+        inca = NS(DopCentroidCOA=at_coa, DopCentroidPoly=arr([[centroid]]))
+        return NS(Grid=NS(Type=kind, TimeCOAPoly=arr(tcoa), Col=NS(UVectECF=arr(flight), SS=0.25)),
+                  Position=NS(ARPPoly=NS(X=arr(arp[0]), Y=arr(arp[1]), Z=arr(arp[2]))), GeoData=NS(SCP=NS(ECF=arr(scp))),
+                  ImageData=NS(SCPPixel=NS(Col=120), FirstCol=0, NumCols=241), RMA=NS(INCA=inca) if kind == 'RGZERO' else None)
+    g = dict(meta=meta, ant=ant)
+    tm = float(t[P // 2])
+    sine, how = moving._vendor_center(sicd([[tm, 1e-6]]), g)                     # one time, within 60 microseconds
+    assert how.startswith('zero Doppler') and sine.shape == (P,) and not sine.any()
+    assert moving._vendor_center(sicd([[tm, 1e-6]], kind='PLANE'), g) == (None, None)
+    assert moving._vendor_center(sicd([[tm, 1e-6]], centroid=40.0), g) == (None, None)
+    assert moving._vendor_center(sicd([[tm, 1e-6]], at_coa=False), g) == (None, None)
+    sine, how = moving._vendor_center(sicd([[tm, 4.0 / c.v]]), g)                # centers that move with a sliding beam
+    assert how == "the vendor SICD's centers of aperture" and np.ptp(sine) > 0.5 * np.ptp(c.s_srp)
+
+
 def test_errors(strip):
     name, c = strip
     for kw, match in ((dict(plane='slant'), 'moving beam'), (dict(weighting='sva', product='sidd', spacing=0.5), 'spacing'),

@@ -332,3 +332,60 @@ def test_mode_outside_enumeration(spot):
     cphd('nomode.cphd', spot.S, spot.ant, np.repeat(srp0[None], spot.P, 0), spot.col.fmin, spot.col.df, spot.prf, mode=None)
     _, meta = io.read_cphd('nomode.cphd', meta=True)
     assert meta['mode'] is None and not any('enumeration' in n for n in meta['notes']), meta
+
+
+# ---------------------------------------------------------------------------------------------- (c) the band's place
+
+def test_band_off_the_sample_grid(spot):
+    """A file whose SC0 does not put its band on its sample grid, as ICEYE's dwell files of 2026 (FX1 4,400 samples
+    before the first one, the band in the middle of an array 1.6 times as wide): read_cphd takes the grid with the
+    stated band's middle on the middle sample and says so. The image is then the image of the same samples under an
+    SC0 that states the grid right, and the targets are where they lie; with SC0 as stated they would be sought
+    18% farther from the reference point across range than their range walk is."""
+    col, S, P, K, ant, prf = spot.col, spot.S, spot.P, spot.K, spot.ant, spot.prf
+    Kw = 2 * (K // 2) + 2 * (K // 3)                              # the band in the middle of a wider array
+    start = Kw // 2 - K // 2
+    W = np.zeros((P, Kw), np.complex64)
+    W[:, start:start + K] = S
+    f_first = col.fmin - start * col.df                             # the frequency of the wide array's first sample
+    srp = np.repeat(srp0[None], P, 0)
+    band = dict(FX1=np.full(P, col.fmin), FX2=np.full(P, col.fmin + 2 * (K // 2) * col.df))
+    cphd('band_right.cphd', W, ant, srp, f_first, col.df, prf, image_area=(50.0, 50.0))
+    cphd('band_off.cphd', W, ant, srp, f_first + 0.18 * (col.fmin + K / 2 * col.df), col.df, prf, image_area=(50.0, 50.0))
+    for name in ('band_right.cphd', 'band_off.cphd'):
+        FILES[name]['pvp'].update(band)
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')                              # a band on its grid: no word about it
+        right, mr = io.read_cphd('band_right.cphd', meta=True)
+    with pytest.warns(UserWarning, match='does not lie on its sample grid'):
+        off, mo = io.read_cphd('band_off.cphd', meta=True)
+    assert abs(right['fmin'] - f_first) < 1e-3 and abs(off['fmin'] - f_first) < 1e-3, (right['fmin'], off['fmin'], f_first)
+    assert sum('does not lie on its sample grid' in n and 'the middle sample' in n for n in mo['notes']) == 1
+    assert not any('sample grid' in n for n in mr['notes'])
+    with pytest.warns(UserWarning, match='does not lie on its sample grid'):
+        a = fastsar.form_cphd('band_off.cphd', backend='cpu')
+    b = fastsar.form_cphd('band_right.cphd', backend='cpu')
+    assert np.array_equal(a['image'], b['image'])                 # the same samples on the same grid: the same image
+    from fastsar import quality
+    tl = io.ecf_to_local(ecf(spot.tg), a['meta'])
+    far = np.argsort(-np.abs((tl - a['center']) @ a['e1']))[:4]     # the four farthest from the center across range
+    for t in tl[far]:
+        i, j = (t - a['origin']) @ a['e1'] / a['spx'], (t - a['origin']) @ a['e2'] / a['spy']
+        m = quality.point_target(a['image'], (round(i), round(j)), a['spx'], a['spy'], half=8)
+        assert np.hypot(m['i'] - i, m['j'] - j) < 0.3, (i, j, m['i'], m['j'])
+    # the rule alone: a band one sample past the grid's end, as Capella states it, is on the grid; a selection of
+    # samples, or a device's read, has no spectrum to measure and takes the middle sample; a band the samples
+    # hold elsewhere is taken where it is; samples that hold another width leave SC0 alone
+    sc0, df, n = np.full(5, 9.0e9), np.full(5, 1e5), 4000
+    fx = lambda a, b: (np.full(5, 9.0e9 + a * 1e5), np.full(5, 9.0e9 + b * 1e5))
+    assert io.band_on_grid(sc0, df, *fx(0, n), n)[1] is None and io.band_on_grid(sc0, df, *fx(-3, n + 4), n)[1] is None
+    new, note = io.band_on_grid(sc0, df, *fx(-1500, 500), n)        # 2,000 samples wide, stated 1,500 before the grid
+    assert note and np.allclose(new, 9.0e9 - 1500e5 + 1000e5 - (n // 2) * 1e5)
+    rng = np.random.default_rng(1)
+    held = np.zeros((40, n), np.complex64)
+    held[:, 1200:3200] = rng.standard_normal((40, 2000)) + 1j * rng.standard_normal((40, 2000))
+    new, note = io.band_on_grid(sc0, df, *fx(-1500, 500), n, held)  # held about sample 2,200, not 2,000
+    assert 'sample 22' in note and np.abs(new - (9.0e9 - 500e5 - 2200e5)).max() < 5e5, (note, new[0])
+    new, note = io.band_on_grid(sc0, df, *fx(-1500, -500), n, held)     # 1,000 samples stated, 2,000 held
+    assert 'left as the file gives it' in note and np.array_equal(new, sc0)
