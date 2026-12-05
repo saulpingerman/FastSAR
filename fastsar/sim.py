@@ -71,7 +71,8 @@ def delta_range(ant, pos):
 
 
 def simulate(col, pos, amp, eps=1e-12, nthreads=0):
-    """Phase history [Np, K] complex128 via one type-1 NUFFT per pulse."""
+    """Phase history [Np, K] complex128 via one type-1 NUFFT per pulse. A tolerance that finufft finds below what
+    the problem's conditioning allows (finufft 2.6 refuses it) is raised by factors of 4 until it is accepted."""
     import finufft
     out = np.empty((col.Np, col.K), np.complex128)
     kw = dict(eps=eps, isign=-1)
@@ -83,7 +84,14 @@ def simulate(col, pos, amp, eps=1e-12, nthreads=0):
         dr = np.sqrt(np.einsum('nk,nk->n', d, d)) - r0[p]
         x = (4.0 * np.pi * col.df / C) * dr
         c = amp * np.exp(-1j * (4.0 * np.pi * col.fref / C) * dr)
-        out[p] = finufft.nufft1d1(x, c, col.K, **kw)
+        while True:
+            try:
+                out[p] = finufft.nufft1d1(x, c, col.K, **kw)
+                break
+            except RuntimeError as e:
+                if 'tolerance too small' not in str(e) or kw['eps'] > 1e-8:
+                    raise
+                kw['eps'] *= 4.0
     return out
 
 
