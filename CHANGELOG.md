@@ -3,6 +3,37 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The date of a version is the day it
 was published on PyPI.
 
+## [Unreleased]
+
+### Added
+
+- Sentinel-1 IW (TOPS) Level-0, one burst at a time ([docs/dev/sentinel1-tops.md](docs/dev/sentinel1-tops.md)):
+  `io.sentinel1_bursts(path)` lists the bursts of each subswath; `io.read_sentinel1(path, swath='IW2', burst=k)`
+  reads one, its echoes after the first RANK packets, with the steering law fitted to the packets' azimuth beam
+  addresses (`sentinel1.fit_steering`, 0.008 degrees per address) and the residual Doppler centroid estimated from
+  the data (`sentinel1.doppler_centroid`); `meta['beam']` and `meta['receive']` carry the beam center of each pulse
+  and the receiver's motion. `sentinel1.bursts` segments a file's echo packets.
+- `fastsar.backproject(..., beam=)`: a per-pixel azimuth window for a steered beam (a generalized Hamming window of
+  the pixel's place in each pulse's beam over a band of look angles that may grow with range, optionally divided by
+  a uniform aperture's two-way pattern), and receivers moved to each pixel's own echo delay; C++, CUDA and JAX.
+  `sentinel1.tops_beam(meta)` builds it with ESA's processing parameters.
+- `sim.write_sentinel1_tops`: an IW Level-0 look-alike with bursts of several subswaths, stepped beam addresses and
+  echoes weighted by the steered pattern; `sim.write_sentinel1(bursts=, aba=, gain=)` and `sim.raw_echoes(gain=)`.
+
+### Changed
+
+- The Sentinel-1 carrier is ESA's 5.405000454334350 GHz (was 5.405 GHz).
+- The internal delay of Sentinel-1C and 1D combines the tx, rx and epdn calibration pulses (they have no ta and apdn
+  pulses, and signal type 11 is their tx isolation pulse); calibration pulses of another pulse length are used when
+  none has the echoes' (IW). `read_sentinel1` refuses an IW subswath without `burst=`.
+
+### Fixed
+
+- `fastsar.backproject` on CUDA and JAX: a grid of points [n0, n1, 3] is grouped into tiles of its own indices
+  (256 points, about square in metres) instead of Morton order, whose blocks could straddle the curve's jumps and
+  hold points kilometres apart in float32 offsets; on an IW burst's grid (38 million points over 21 by 60 km) the
+  CUDA image went from -52 dB of float64 backprojection (blocks at -28 dB) to -65 dB, and twice as fast.
+
 ## [0.3.1] - 2026-11-15
 
 The README and the docs carry the 0.3.1 release records: the three Umbra collections on the six devices,

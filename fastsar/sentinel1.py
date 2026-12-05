@@ -29,11 +29,20 @@ import numpy as np
 
 C = 299792458.0
 F_REF = 37.53472224e6                       # Hz, the instrument's reference frequency
-F_CARRIER = 5.405e9                         # Hz
+F_CARRIER = 5.405000454334350e9             # Hz, the radar frequency of ESA's products and TOPS deramping note
 T_SUPPRESSED = 320.0 / (8.0 * F_REF)        # s, decimation filter transient at the start of the sampling window
 T_LATCH = 1.439e-6              # the time stamp's latch event before the rising edge of the transmit pulse (DAD 9.23.2)
 DECIMATION = {0: (3, 4), 1: (2, 3), 3: (5, 9), 4: (4, 9), 5: (3, 8), 6: (1, 3), 7: (1, 6), 8: (3, 7), 9: (5, 16), 10: (3, 26), 11: (4, 11)}
 SIGNAL_TYPES = {0: 'echo', 1: 'noise', 8: 'tx cal', 9: 'rx cal', 10: 'epdn cal', 11: 'ta cal', 12: 'apdn cal', 15: 'txh cal iso'}
+# Sentinel-1C and 1D (S1CD-IF-ASD-IF01-0005 issue 2): 11 is tx cal iso, and there are no ta and apdn calibration pulses
+SIGNAL_TYPES_CD = {0: 'echo', 1: 'noise', 8: 'tx cal', 9: 'rx cal', 10: 'epdn cal', 11: 'tx cal iso'}
+# the swath numbers of the echo packets of the burst modes (the IW subswaths as the 2026 datatakes number them; the
+# calibration packets between bursts carry other numbers)
+SWATH_NAMES = {10: 'IW1', 11: 'IW2', 12: 'IW3'}
+# the azimuth steering per azimuth beam address (rad): the addresses of a TOPS burst step by one at a uniform rate,
+# and the ratio of ESA's annotated steering rate (IW SLC productInformation/azimuthSteeringRate) to that rate is
+# 0.0079998, 0.0080000 and 0.0080003 degrees per address for IW1 to IW3 on an S1D datatake of 2026
+ABA_STEP = np.radians(0.008)
 
 # Table 5.2-1: simple reconstruction parameters A (BAQ) and B (FDBAQ) by threshold index
 A_BAQ = {3: [3.0, 3.0, 3.12, 3.55], 4: [7.0, 7.0, 7.0, 7.17, 7.4, 7.76],
@@ -235,6 +244,82 @@ def parse_packets(data):
     return out
 
 
+def bursts(hdr):
+    """The bursts of a measurement file's echo packets: runs of echo packets of one swath number whose PRI counts
+    follow one another (a stripmap file is one run). -> list in time order of dict(swath (number), name ('IW2', or
+    'S<n>' and '?<n>' for other numbers), index (the burst's place among its swath's bursts in the file), packets
+    (indices into hdr of every echo packet of the run, including the first RANK, whose windows hold no echo of the
+    burst's own pulses), echoes (packets[rank:], the packets whose data are echoes of the burst's pulses), rank,
+    pri, n (echoes), t0, t1 (GPS seconds of the first and last echo packet), complete (False for a run with fewer
+    packets than the swath's longest, such as a burst cut by the start or end of the file), aba (the azimuth beam
+    addresses of the packets) and steering (fit_steering's dict))."""
+    st = np.asarray(hdr['signal_type'])
+    echo = np.nonzero(st == 0)[0]
+    if echo.size == 0:
+        return []
+    sw, pc = np.asarray(hdr['swath'])[echo], np.asarray(hdr['pri_count'])[echo].astype(np.int64)
+    brk = np.nonzero((np.diff(sw) != 0) | (np.diff(pc) != 1))[0] + 1
+    out, count = [], {}
+    for a, b in zip(np.r_[0, brk], np.r_[brk, len(echo)]):
+        pk = echo[a:b]
+        s = int(sw[a])
+        k = count.get(s, 0)
+        count[s] = k + 1
+        rank = int(hdr['rank'][pk[0]])
+        name = SWATH_NAMES.get(s, (f'S{s}' if 1 <= s <= 6 else f'?{s}'))
+        out.append(dict(swath=s, name=name, index=k, packets=pk, echoes=pk[rank:], rank=rank, pri=float(hdr['pri'][pk[0]]),
+                        n=max(0, len(pk) - rank), t0=float(hdr['time'][pk[0]]), t1=float(hdr['time'][pk[-1]]),
+                        aba=np.asarray(hdr['azimuth_beam'])[pk]))
+    longest = {}
+    for b in out:
+        longest[b['swath']] = max(longest.get(b['swath'], 0), len(b['packets']))
+    for b in out:
+        b['complete'] = len(b['packets']) == longest[b['swath']]
+        b['steering'] = fit_steering(np.asarray(hdr['time'])[b['packets']], b['aba'])
+    return out
+
+
+def fit_steering(t, aba, tol=3.0):
+    """The azimuth steering of a burst from its packets' times t [n] (GPS s) and azimuth beam addresses aba [n]: a
+    straight line fitted to the times at which the address changes (each value's first packet), refitted without the
+    values more than tol addresses off the first fit (the first packets of an IW3 burst carry addresses of another
+    setting). -> dict(rate: rad/s (ABA_STEP times the addresses per second; 0 for a fixed beam), t_ref: the mean
+    time of the changes, aba_ref: the fitted address at t_ref, residual: the largest misfit in addresses of the
+    values kept, kept: the number of changes fitted)."""
+    t = np.asarray(t, np.float64)
+    a = np.asarray(aba, np.float64)
+    ch = np.r_[0, np.nonzero(np.diff(a) != 0)[0] + 1]
+    if len(ch) < 3:
+        return dict(rate=0.0, t_ref=float(t.mean()), aba_ref=float(np.median(a)), residual=0.0, kept=len(ch))
+    tc, ac = t[ch], a[ch]
+    keep = np.ones(len(tc), bool)
+    for _ in range(3):
+        tm = tc[keep].mean()
+        p = np.polyfit(tc[keep] - tm, ac[keep], 1)
+        res = np.abs(ac - np.polyval(p, tc - tm))
+        new = res <= tol
+        if new.sum() < 3 or np.array_equal(new, keep):
+            break
+        keep = new
+    tm = tc[keep].mean()
+    p = np.polyfit(tc[keep] - tm, ac[keep], 1)
+    return dict(rate=float(p[0] * ABA_STEP), t_ref=float(tm), aba_ref=float(p[1]),
+                residual=float(np.abs(ac[keep] - np.polyval(p, tc[keep] - tm)).max()), kept=int(keep.sum()))
+
+
+def doppler_centroid(z, prf, phase=None):
+    """The Doppler centroid (Hz, within +-prf/2) of pulses z [P, n] (raw, range-compressed or frequency-domain
+    samples, pulses in time order at the rate prf) by the phase of the average correlation of neighbouring pulses,
+    after the pulses are multiplied by exp(-j phase) (phase [P], rad: a known Doppler history to remove, such as a
+    TOPS burst's steering). -> (frequency, coherence of the correlation)."""
+    z = np.asarray(z)
+    if phase is not None:
+        z = z * np.exp(-1j * np.asarray(phase, np.float64))[:, None].astype(np.complex64)
+    c = np.sum(z[1:] * np.conj(z[:-1]))
+    e = np.sqrt(np.sum(np.abs(z[1:]) ** 2) * np.sum(np.abs(z[:-1]) ** 2))
+    return float(np.angle(c) * prf / (2 * np.pi)), float(np.abs(c) / e) if e > 0 else 0.0
+
+
 def sampling_frequency(range_decimation):
     """Hz, after the decimation filter of the given code (Table 3.2-14: L / M times 4 f_ref)."""
     L, M = DECIMATION[int(range_decimation)]
@@ -322,23 +407,32 @@ def chirp(tx_start_frequency, tx_ramp_rate, tx_pulse_length, fs):
 
 
 CAL_TYPES = {8: 'tx', 9: 'rx', 10: 'epdn', 11: 'ta', 12: 'apdn'}
+# the peak delays the replica reconstruction combines, with their signs: Sentinel-1A and 1B tx + rx + ta - epdn - apdn;
+# Sentinel-1C and 1D, which lack the ta and apdn pulses, tx + rx - epdn
+REPLICA_AB = {8: 1, 9: 1, 11: 1, 10: -1, 12: -1}
+REPLICA_CD = {8: 1, 9: 1, 10: -1}
 
 
-def internal_delay(data, hdr, echo_packet, max_packets=64):
+def internal_delay(data, hdr, echo_packet, max_packets=64, mission=None):
     """The instrument's internal time delay (s) estimated as ESA's processor does from the calibration packets (Level
     1 Detailed Algorithm Definition, 4.2.1.4): the correlation peak of each calibration pulse type with the nominal
     chirp, located to a fraction of a sample by a parabola, the median over the packets of a type, and the five
-    types of the replica reconstruction combined as the replica is (tx, rx and ta less epdn and apdn; the packet data
-    start at the nominal transmit time, so the peak time is the delay). Only calibration packets with the pulse
-    length of the given echo packet, the tx type alone when the others are missing. -> (delay, packets used) or
+    types of the replica reconstruction combined as the replica is (tx, rx and ta less epdn and apdn; on Sentinel-1C
+    and 1D (mission 'S1C' or 'S1D'), which have no ta and apdn pulses and use signal type 11 for the tx isolation
+    pulse, tx and rx less epdn; the packet data start at the nominal transmit time, so the peak time is the delay). Only calibration packets with the pulse
+    length of the given echo packet, or all of them when none has it (in IW the calibration pulses are those of the
+    first subswath for every subswath), the tx type alone when the others are missing. -> (delay, packets used) or
     (None, 0)."""
     k = int(echo_packet)
     # the calibration pulses of the echoes' pulse length (their start frequency and ramp are those of the mode's first
     # sub-swath, so each packet's own values build its replica)
-    same = ((hdr['error_flag'] == 0) & (hdr['baq_mode'] == 0) & (hdr['quads'] > 0)
-            & (np.abs(hdr['tx_pulse_length'] - hdr['tx_pulse_length'][k]) < 1e-9))
+    combo = REPLICA_CD if str(mission).upper() in ('S1C', 'S1D') else REPLICA_AB
+    cal = (hdr['error_flag'] == 0) & (hdr['baq_mode'] == 0) & (hdr['quads'] > 0) & np.isin(hdr['signal_type'], list(combo))
+    same = cal & (np.abs(hdr['tx_pulse_length'] - hdr['tx_pulse_length'][k]) < 1e-9)
+    if not same.any():
+        same = cal
     peaks, used = {}, 0
-    for st in CAL_TYPES:
+    for st in combo:
         sel = np.nonzero(same & (hdr['signal_type'] == st))[0][:max_packets]
         if sel.size == 0:
             continue
@@ -360,8 +454,36 @@ def internal_delay(data, hdr, echo_packet, max_packets=64):
         if t:
             peaks[st] = float(np.median(t))
             used += len(t)
-    if all(st in peaks for st in CAL_TYPES):
-        return peaks[8] + peaks[9] + peaks[11] - peaks[10] - peaks[12], used
+    if all(st in peaks for st in combo):
+        return sum(sign * peaks[st] for st, sign in combo.items()), used
     if 8 in peaks:
         return peaks[8], used
     return None, 0
+
+
+# ESA's azimuth processing bandwidth of IW SLC products (Hz; the annotation's azimuthProcessing/processingBandwidth,
+# IPF 3.x), the default band of tops_beam
+IW_AZIMUTH_BANDWIDTH = {'IW1': 327.0, 'IW2': 313.0, 'IW3': 314.0}
+
+
+def tops_beam(meta, bandwidth=None, window=0.75, antenna_length=12.3, moving_receiver=True):
+    """fastsar.backproject's beam argument for a TOPS burst read by io.read_sentinel1(..., burst=k, meta=True): each
+    pulse weighs a pixel by the pixel's place in the steered beam, the window spanning the band of look angles in
+    which a target's Doppler sweeps `bandwidth` Hz (default ESA's processed band of the subswath,
+    IW_AZIMUTH_BANDWIDTH) with a generalized Hamming window of coefficient `window` (ESA's 0.75; 1 a rectangle). The
+    image then has the azimuth spectrum of ESA's frequency-domain processing of the burst: each target integrated
+    over the pulses that see it inside that band, centered where the beam center crosses it. antenna_length (m): the
+    weights are divided by the two-way azimuth pattern of a uniform aperture that long (Sentinel-1's antenna is 12.3
+    m), as ESA's processor divides the band by its azimuth antenna pattern; None leaves the pattern in.
+    moving_receiver: each pixel's receiver is taken where the platform is when that pixel's echo arrives (the reader
+    takes it at the mid-swath delay, about 1.5 m of track from where it is for the near and far ends of an IW
+    subswath)."""
+    b = meta['beam']
+    if bandwidth is None:
+        bandwidth = IW_AZIMUTH_BANDWIDTH[meta['burst']['name']]
+    c0, c1 = b['band']
+    out = dict(d=b['d'], s=b['s'], width=(bandwidth * c0, bandwidth * c1), window=float(window),
+               antenna=0.0 if not antenna_length else float(antenna_length) * F_CARRIER / 299792458.0)
+    if moving_receiver and 'receive' in meta:
+        out.update(rcv_vel=meta['receive']['vel'], rcv_delay=meta['receive']['delay'])
+    return out

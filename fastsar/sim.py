@@ -287,14 +287,14 @@ def write_cphd(path, col, S, lat, lon, height=0.0, heading=0.0, speed=200.0, srp
     _cphdxml.write_cphd(path, xml, [v], [np.asarray(S, np.complex64)])
 
 
-def raw_echoes(col, pos, amp, fs, chirp, r_near, n, lat, lon, height=0.0, heading=0.0, vel=None, troposphere=False):
+def raw_echoes(col, pos, amp, fs, chirp, r_near, n, lat, lon, height=0.0, heading=0.0, vel=None, troposphere=False, gain=None):
     """Baseband raw echo lines [Np, n] (complex64) of scatterers pos [N, 3] (simulator frame) with amplitudes amp
     [N], for a collection placed by to_ecf: the receive window starts at the slant range r_near (m) and holds n
     samples at the rate fs (Hz); each echo is the chirp [L] (baseband replica at fs) delayed by the two-way time
     and carrying the carrier phase exp(-j 2 pi fc tau) with fc the collection's center frequency. With vel [Np, 3]
     (ECF, m/s) the receiver has moved on by the echo's travel time, as a satellite does. troposphere: the echoes also
     carry the standard atmosphere's delay (io.troposphere_delay), as real ones do. The sum is exact (direct
-    O(Np N L))."""
+    O(Np N L)). gain [Np, N]: a complex gain of each scatterer in each pulse (an antenna pattern), on top of amp."""
     ant = to_ecf(np.asarray(col.ant, np.float64), lat, lon, height, heading)
     pts = to_ecf(np.asarray(pos, np.float64), lat, lon, height, heading)
     fc = col.fmin + (col.K // 2) * col.df
@@ -313,7 +313,10 @@ def raw_echoes(col, pos, amp, fs, chirp, r_near, n, lat, lon, height=0.0, headin
             rcv = a[None] + (vel[i][None] if vel is not None else 0.0) * tau[:, None]
             tau = tau + troposphere_delay(np.repeat(a[None], len(pts), 0), rcv, pts)
         line = np.zeros(n, np.complex128)
-        for d, A in zip(tau, np.asarray(amp)):
+        amp_i = np.asarray(amp) if gain is None else np.asarray(amp) * gain[i]
+        for d, A in zip(tau, amp_i):
+            if A == 0:
+                continue
             m = (d - tau0) * fs                            # fractional start sample of this echo
             m0 = int(np.floor(m))
             frac = m - m0
@@ -509,7 +512,7 @@ def write_palsar(directory, col, pos, amp, lat, lon, height=0.0, heading=0.0, sp
 
 def write_sentinel1(path, col, pos, amp, lat, lon, height=0.0, heading=0.0, speed=7500.0, bandwidth=None, range_decimation=0,
                     chirp_duration=20e-6, r_margin=200.0, rank=None, pol='HH', swath=1, gps_start=1.4e9, internal_delay=433e-9,
-                    cal_packets=4, troposphere=True):
+                    cal_packets=4, troposphere=True, bursts=None, aba=None, gain=None):
     """Write a Sentinel-1 Level-0 measurement file look-alike of scatterers pos [N, 3] (simulator frame): one
     space packet per pulse with the primary and secondary headers io.read_sentinel1 reads (datation, radar
     configuration with the chirp encoded as start frequency, ramp rate and length, rank, PRI, SWST, SWL, SES
@@ -519,7 +522,11 @@ def write_sentinel1(path, col, pos, amp, lat, lon, height=0.0, heading=0.0, spee
     given; internal_delay (s) the instrument's internal delay, which delays the echoes and positions the chirp in the
     cal_packets calibration packets of each type written ahead of the echoes (io.read_sentinel1 estimates it from
     them); the data of each packet are the echo of the pulse sent `rank` intervals earlier (default: as many as the
-    near range spans), and the packet is stamped at the latch time before its own pulse. The radar looks right. troposphere: the echoes carry the standard atmosphere's delay, which the reader removes by default."""
+    near range spans), and the packet is stamped at the latch time before its own pulse. The radar looks right. troposphere: the echoes carry the standard atmosphere's delay, which the reader removes by default.
+    Burst modes: bursts [(swath number, first pulse, pulses), ...] writes only those pulses, each run with its swath
+    number and with the first `rank` packets of each run empty (their windows close before the run's first echo
+    returns, as in IW); aba [Np] the azimuth beam address of each packet; gain [Np, N] the scatterers' gain in each
+    pulse's echo (raw_echoes; a steered beam's pattern). write_sentinel1_tops builds all three."""
     from . import sentinel1 as s1
     ant_l = np.asarray(col.ant, np.float64)
     ant = to_ecf(ant_l, lat, lon, height, heading)
@@ -558,7 +565,8 @@ def write_sentinel1(path, col, pos, amp, lat, lon, height=0.0, heading=0.0, spee
     nq = n // 2
     # the instrument's internal delay: echoes arrive late by it, and the calibration packets (the chirp through the
     # internal paths, the packet data starting at the nominal transmit time) show it as the chirp's position
-    z = raw_echoes(col, pos, amp, fs, chirp, C * (tau0 - internal_delay) / 2.0, n, lat, lon, height, heading, vel=vel, troposphere=troposphere)
+    z = raw_echoes(col, pos, amp, fs, chirp, C * (tau0 - internal_delay) / 2.0, n, lat, lon, height, heading, vel=vel, troposphere=troposphere,
+                   gain=gain)
     scale = 400.0 / max(np.abs(z.real).max(), np.abs(z.imag).max(), 1e-30)
     zi = np.clip(np.round(z.real * scale), -511, 511).astype(int); zq = np.clip(np.round(z.imag * scale), -511, 511).astype(int)
     swl_code = int(round(n / fs * s1.F_REF))
@@ -581,7 +589,7 @@ def write_sentinel1(path, col, pos, amp, lat, lon, height=0.0, heading=0.0, spee
     def align(b):
         return b + '0' * (-len(b) % 16)
 
-    def packet(seq, time, zr, zq_, signal_type, nq_, subcom=0):
+    def packet(seq, time, zr, zq_, signal_type, nq_, subcom=0, swath_=swath, aba_=0):
         user_bits = align(codes(zr[0::2])) + align(codes(zr[1::2])) + align(codes(zq_[0::2])) + align(codes(zq_[1::2]))
         user_bits += '0' * (-len(user_bits) % 32)
         user = bytes(int(user_bits[k:k + 8], 2) for k in range(0, len(user_bits), 8))
@@ -596,7 +604,8 @@ def write_sentinel1(path, col, pos, amp, lat, lon, height=0.0, heading=0.0, spee
         h[37] = 0; h[38] = 31; h[40] = range_decimation; h[41] = 0
         h[42:44] = (0x8000 | prr_code).to_bytes(2, 'big'); h[44:46] = (psf_code & 0x7FFF).to_bytes(2, 'big'); h[46:49] = pl_code.to_bytes(3, 'big')
         h[49] = rank; h[50:53] = pri_code.to_bytes(3, 'big'); h[53:56] = swst_code.to_bytes(3, 'big'); h[56:59] = swl_code.to_bytes(3, 'big')
-        h[59] = ({'HH': 1, 'HV': 2, 'VH': 5, 'VV': 6}[pol.upper()] << 4); h[62] = 0; h[63] = signal_type << 4; h[64] = swath
+        h[59] = ({'HH': 1, 'HV': 2, 'VH': 5, 'VV': 6}[pol.upper()] << 4); h[62] = 0; h[63] = signal_type << 4; h[64] = swath_
+        h[60] = (aba_ >> 6) & 0xF; h[61] = (aba_ & 0x3F) << 2
         h[65:67] = nq_.to_bytes(2, 'big')
         return bytes(h) + user
 
@@ -607,11 +616,55 @@ def write_sentinel1(path, col, pos, amp, lat, lon, height=0.0, heading=0.0, spee
         for _ in range(cal_packets):
             out += packet(0, t[0] - (5 * cal_packets - ncal) * pri - s1.T_LATCH, zci, zcq, st, n_cal // 2)
             ncal += 1
-    for i in range(P):
-        out += packet(i, t[i] - s1.T_LATCH, zi[i], zq[i], 0, nq, (i % 64) + 1)      # stamped at the latch before the pulse
+    runs = [(swath, 0, P)] if bursts is None else bursts
+    for sw_, first, count in runs:
+        for i in range(first, first + count):
+            empty = bursts is not None and i - first < rank
+            out += packet(i, t[i] - s1.T_LATCH, 0 * zi[i] if empty else zi[i], 0 * zq[i] if empty else zq[i], 0, nq, (i % 64) + 1,
+                          swath_=sw_, aba_=0 if aba is None else int(aba[i]))     # stamped at the latch before the pulse
     with open(path, 'wb') as fh:
         fh.write(bytes(out))
-    return dict(fs=fs, chirp=chirp, n=n, tx=ant, times=t - rank * pri, tau0=tau0)
+    return dict(fs=fs, chirp=chirp, n=n, tx=ant, times=t - rank * pri, tau0=tau0, rank=rank, pri=pri)
+
+
+def write_sentinel1_tops(path, pos, amp, lat, lon, height=0.0, heading=0.0, r0=850e3, graze_deg=48.0, speed=7500.0, prf=1450.0,
+                         bandwidth=40e6, bursts=((11, 400),), gap=0, steering_rate_deg=1.0, antenna_length=12.3, **kw):
+    """An IW (TOPS) Level-0 look-alike of scatterers pos [N, 3] (simulator frame): a straight track at `speed` m/s
+    whose mid point lies at slant range r0 and grazing angle graze_deg from the scene center, pulses at the PRF, and
+    bursts [(swath number, pulses), ...] one after the other (gap pulses between them) on that pulse train. In each
+    burst the beam is steered from backward to forward at steering_rate_deg deg/s about its mid time, in steps of
+    the azimuth beam address (sentinel1.ABA_STEP, the addresses centered on 125), and each echo carries the two-way
+    pattern sinc^2(L (sin(look) - sin(steer)) / lambda) of a uniform aperture of length antenna_length, the look
+    angle from broadside counted along the track (forward positive). Other keywords as write_sentinel1.
+    -> write_sentinel1's dict and bursts: [(swath, first pulse, pulses, mid time)], steer [Np] (rad, the addresses'
+    angles), track_times."""
+    from . import sentinel1 as s1
+    fc = s1.F_CARRIER
+    lam = C / fc
+    total = sum(n for _, n in bursts) + gap * (len(bursts) - 1)
+    g = np.radians(graze_deg)
+    yy = (np.arange(total) - (total - 1) / 2.0) * speed / prf
+    ant = np.stack([np.full(total, -r0 * np.cos(g)), yy, np.full(total, r0 * np.sin(g))], 1)
+    K = _even(bandwidth / 1e5)
+    col = Collect(fmin=fc - (K // 2) * 1e5, df=1e5, K=K, ant=ant, res=C / (2 * bandwidth))
+    t = np.arange(total) / prf
+    runs, steer, aba = [], np.zeros(total), np.zeros(total, int)
+    p0 = 0
+    for sw, n in bursts:
+        tm = t[p0] + (n - 1) / (2 * prf)
+        a = np.round(125 + np.radians(steering_rate_deg) * (t[p0:p0 + n] - tm) / s1.ABA_STEP).astype(int)
+        aba[p0:p0 + n] = a
+        steer[p0:p0 + n] = (a - 125) * s1.ABA_STEP
+        runs.append((sw, p0, n, tm))
+        p0 += n + gap
+    pts = np.asarray(pos, np.float64)
+    u = pts[None, :, :] - ant[:, None, :]
+    sin_look = u[..., 1] / np.linalg.norm(u, axis=2)
+    gain = np.sinc(antenna_length * (sin_look - np.sin(steer)[:, None]) / lam) ** 2
+    info = write_sentinel1(path, col, pts, amp, lat, lon, height, heading, speed=speed, bandwidth=bandwidth,
+                           bursts=[(sw, f, n) for sw, f, n, _ in runs], aba=aba, gain=gain, **kw)
+    info.update(bursts=runs, steer=steer, track_times=t)
+    return info
 
 
 # ---------------------------------------------------------------- scenes

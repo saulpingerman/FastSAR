@@ -31,25 +31,45 @@ def _window(P, K):
 
 
 def _order(points):
-    """Permutation grouping points into spatially compact blocks of BLOCK (Morton order on a grid fine enough that
-    a block spans few cells), block centers, and offsets of each point from its block's center."""
+    """Points [..., 3] grouped into spatially compact blocks of BLOCK: (index [nb * BLOCK] of the point in each
+    block slot, mask [nb * BLOCK] of the slots that hold their point for the output (padding repeats points), block
+    centers [nb, 3], offsets of each slot's point from its block's center [nb, BLOCK, 3] float32). A grid of points
+    [n0, n1, 3] is cut into tiles of its own indices (a by b = BLOCK, about square in metres), compact whatever its
+    size; other point sets go in
+    Morton order on a grid fine enough that a block spans few cells (where the curve jumps between quadrants a block
+    can span the jump, which on a large grid puts float32 offsets of kilometres into it)."""
     p = points.reshape(-1, 3).astype(np.float64)
     N = len(p)
-    lo, hi = p.min(0), p.max(0)
-    q = ((p - lo) / np.maximum(hi - lo, 1e-9) * 1023).astype(np.int64)
+    if points.ndim == 3 and points.shape[0] >= 2 and points.shape[1] >= 2 and BLOCK == 256:
+        n0, n1 = points.shape[:2]
+        # tiles of a by b = 256 points, the shape whose longer side in metres is the shortest at the grid's center
+        c0, c1 = n0 // 2, n1 // 2
+        s0 = np.linalg.norm(points[min(c0 + 1, n0 - 1), c1] - points[min(c0, n0 - 2), c1])
+        s1 = np.linalg.norm(points[c0, min(c1 + 1, n1 - 1)] - points[c0, min(c1, n1 - 2)])
+        a = min((2 ** k for k in range(9)), key=lambda a: max(a * s0, (256 // a) * s1))
+        b = 256 // a
+        m0, m1 = -(-n0 // a) * a, -(-n1 // b) * b
+        idx = np.pad(np.arange(N).reshape(n0, n1), ((0, m0 - n0), (0, m1 - n1)), mode='edge')
+        own = np.pad(np.ones((n0, n1), bool), ((0, m0 - n0), (0, m1 - n1)))
+        index = idx.reshape(m0 // a, a, m1 // b, b).transpose(0, 2, 1, 3).reshape(-1)
+        mask = own.reshape(m0 // a, a, m1 // b, b).transpose(0, 2, 1, 3).reshape(-1)
+    else:
+        lo, hi = p.min(0), p.max(0)
+        q = ((p - lo) / np.maximum(hi - lo, 1e-9) * 1023).astype(np.int64)
 
-    def spread(v):
-        v = v & 0x3FF
-        v = (v | (v << 16)) & 0x030000FF
-        v = (v | (v << 8)) & 0x0300F00F
-        v = (v | (v << 4)) & 0x030C30C3
-        return (v | (v << 2)) & 0x09249249
-    order = np.argsort(spread(q[:, 0]) | (spread(q[:, 1]) << 1) | (spread(q[:, 2]) << 2), kind='stable')
-    nb = -(-N // BLOCK)
-    pad = np.concatenate([order, np.full(nb * BLOCK - N, order[-1])])
-    pb = p[pad].reshape(nb, BLOCK, 3)
+        def spread(v):
+            v = v & 0x3FF
+            v = (v | (v << 16)) & 0x030000FF
+            v = (v | (v << 8)) & 0x0300F00F
+            v = (v | (v << 4)) & 0x030C30C3
+            return (v | (v << 2)) & 0x09249249
+        order = np.argsort(spread(q[:, 0]) | (spread(q[:, 1]) << 1) | (spread(q[:, 2]) << 2), kind='stable')
+        nb = -(-N // BLOCK)
+        index = np.concatenate([order, np.full(nb * BLOCK - N, order[-1])])
+        mask = np.arange(nb * BLOCK) < N
+    pb = p[index].reshape(-1, BLOCK, 3)
     cen = 0.5 * (pb.min(1) + pb.max(1))
-    return order, cen, (pb - cen[:, None, :]).astype(np.float32)
+    return index, mask, cen, (pb - cen[:, None, :]).astype(np.float32)
 
 
 def range_compress(S, nfft, xp=np):
@@ -135,6 +155,68 @@ extern "C" void bp_points(const float* rre, const float* rim, int P, int nfft, c
     oim[n] += aim;
   });
 }
+// the same with a per-pixel azimuth window: pulse p weighs pixel x by wa + (1 - wa) cos(2 pi u), zero for |u| > 1/2,
+// u = (sin_p(x) - sb[p]) / (w0 + w1 R), sin_p(x) = dir_p . (x - a_p) / |x - a_p| (the mean of the two legs when
+// bistatic) and R the pixel's range (the legs' mean)
+// ant > 0 divides the weight by the two-way pattern of a uniform aperture, sinc^2(ant (sin_p(x) - sb[p])) with
+// ant = length / wavelength (ESA's azimuth antenna pattern correction). rvel, rdel: the receiver's velocity [P, 3]
+// and the two-way delay [P] at which rcv was taken; the receiver of each pixel is then moved to its own delay
+extern "C" void bp_points_beam(const float* rre, const float* rim, int P, int nfft, const double* tx, const double* rcv,
+                               const double* ref, const double* pts, int N, double inv_dr, double kcyc, const double* dir,
+                               const double* sb, double w0, double w1, double wa, double ant, const double* rvel,
+                               const double* rdel, double* ore, double* oim) {
+  const double c_light = 299792458.0, pi = 3.141592653589793;
+  const double two_pi = 6.283185307179586;
+  par::for_dynamic(N, 64, [&](long n) {
+    const double x = pts[3*n], y = pts[3*n+1], z = pts[3*n+2];
+    double are = 0.0, aim = 0.0;
+    for (int p = 0; p < P; ++p) {
+      const double* a = tx + 3*p;
+      const double* dv = dir + 3*p;
+      double ax = x - a[0], ay = y - a[1], az = z - a[2];
+      double r1 = std::sqrt(ax*ax + ay*ay + az*az), R = r1;
+      double sn = (dv[0]*ax + dv[1]*ay + dv[2]*az) / r1;
+      if (rcv) {
+        const double* b = rcv + 3*p;
+        double bx = x - b[0], by = y - b[1], bz = z - b[2];
+        double r2 = std::sqrt(bx*bx + by*by + bz*bz);
+        if (rvel) {                               // the receiver where it is when this pixel's echo arrives
+          const double* v = rvel + 3*p;
+          const double dtau = (r1 + r2) / c_light - rdel[p];
+          bx -= v[0] * dtau; by -= v[1] * dtau; bz -= v[2] * dtau;
+          r2 = std::sqrt(bx*bx + by*by + bz*bz);
+        }
+        R = 0.5 * (r1 + r2);
+        sn = 0.5 * (sn + (dv[0]*bx + dv[1]*by + dv[2]*bz) / r2);
+      }
+      const double u = (sn - sb[p]) / (w0 + w1 * R);
+      if (!(u >= -0.5 && u <= 0.5)) continue;
+      double wt = wa + (1.0 - wa) * std::cos(two_pi * u);
+      if (ant > 0) {
+        const double q = pi * ant * (sn - sb[p]);
+        const double g = (std::fabs(q) < 1e-9) ? 1.0 : std::sin(q) / q;
+        wt /= g * g;
+      }
+      const double dR = R - ref[p];
+      double t = dR * inv_dr + (nfft / 2);
+      double tf = std::floor(t);
+      long i = (long)tf % nfft;
+      if (i < 0) i += nfft;
+      const long i1 = (i + 1 == nfft) ? 0 : i + 1;
+      double w = t - tf;
+      const float* rr = rre + (long)p * nfft;
+      const float* ri = rim + (long)p * nfft;
+      double vre = rr[i] + w * (rr[i1] - rr[i]), vim = ri[i] + w * (ri[i1] - ri[i]);
+      double ph = kcyc * dR;
+      ph = two_pi * (ph - std::nearbyint(ph));
+      double c = std::cos(ph), s = std::sin(ph);
+      are += wt * (vre * c - vim * s);
+      aim += wt * (vre * s + vim * c);
+    }
+    ore[n] += are;
+    oim[n] += aim;
+  });
+}
 '''
 _cpu_lib = None
 
@@ -149,11 +231,14 @@ def _cpu():
         f64 = np.ctypeslib.ndpointer(np.float64, flags='C_CONTIGUOUS')
         L.bp_points.argtypes = [f32, f32, ctypes.c_int, ctypes.c_int, f64, ctypes.c_void_p, f64, f64, ctypes.c_int,
                                 ctypes.c_double, ctypes.c_double, f64, f64]
+        L.bp_points_beam.argtypes = [f32, f32, ctypes.c_int, ctypes.c_int, f64, ctypes.c_void_p, f64, f64, ctypes.c_int,
+                                     ctypes.c_double, ctypes.c_double, f64, f64, ctypes.c_double, ctypes.c_double,
+                                     ctypes.c_double, ctypes.c_double, ctypes.c_void_p, ctypes.c_void_p, f64, f64]
         _cpu_lib = L
     return _cpu_lib
 
 
-def _run_cpu(S, tx, rcv, ref, pts, nfft, inv_dr, kcyc, chunk):
+def _run_cpu(S, tx, rcv, ref, pts, nfft, inv_dr, kcyc, chunk, beam=None):
     L = _cpu()
     N = len(pts)
     if N > 2**31 - 1:
@@ -165,8 +250,16 @@ def _run_cpu(S, tx, rcv, ref, pts, nfft, inv_dr, kcyc, chunk):
         rc = range_compress(S[sl].astype(np.complex64), nfft).astype(np.complex64)
         t = np.ascontiguousarray(tx[sl])
         r = None if rcv is None else np.ascontiguousarray(rcv[sl])
-        L.bp_points(np.ascontiguousarray(rc.real), np.ascontiguousarray(rc.imag), len(t), nfft, t,
-                    None if r is None else r.ctypes.data, np.ascontiguousarray(ref[sl]), pts, N, inv_dr, kcyc, ore, oim)
+        args = (np.ascontiguousarray(rc.real), np.ascontiguousarray(rc.imag), len(t), nfft, t,
+                None if r is None else r.ctypes.data, np.ascontiguousarray(ref[sl]), pts, N, inv_dr, kcyc)
+        if beam is None:
+            L.bp_points(*args, ore, oim)
+        else:
+            rv = None if beam['rcv_vel'] is None else np.ascontiguousarray(beam['rcv_vel'][sl])
+            rd = None if beam['rcv_vel'] is None else np.ascontiguousarray(beam['rcv_delay'][sl])
+            L.bp_points_beam(*args, np.ascontiguousarray(beam['d'][sl]), np.ascontiguousarray(beam['s'][sl]), beam['w0'],
+                             beam['w1'], beam['a'], beam['antenna'], None if rv is None else rv.ctypes.data,
+                             None if rd is None else rd.ctypes.data, ore, oim)
     return (ore + 1j * oim).astype(np.complex64)
 
 
@@ -232,9 +325,108 @@ extern "C" __global__ void bp_blocks(const float2* rc, int P, int nfft, const do
 '''
 
 
-def _run_cuda(S, tx, rcv, ref, cen, d, nfft, inv_dr, kcyc, chunk):
+_CUDA_BEAM_SRC = r'''
+extern "C" __global__ void bp_blocks_beam(const float2* rc, int P, int nfft, const double* tx, const double* rcv,
+                                          const double* ref, const double* cen, const float* d, double inv_dr, double kcyc,
+                                          const double* dir, const double* sb, double w0, double w1, double wa, double ant,
+                                          const double* rvel, const double* rdel, float2* out) {
+  // bp_blocks with the per-pixel azimuth window of the cpu kernel bp_points_beam: the sine of a pixel's look angle
+  // from pulse p is (dir . (cen - a) + dir . d) / |x - a|, the first term per block and pulse in float64
+  __shared__ float s_wt[256][3], s_rt[256], s_wr[256][3], s_rr[256], s_tf[256], s_ph[256], s_dir[256][3], s_dt[256], s_dr[256], s_sb[256];
+  __shared__ float s_rv[256][3], s_dtau[256];
+  __shared__ int s_ti[256];
+  const int b = blockIdx.x, j = threadIdx.x;
+  const double cx = cen[3*b], cy = cen[3*b+1], cz = cen[3*b+2];
+  const float dx = d[(b*256 + j)*3], dy = d[(b*256 + j)*3 + 1], dz = d[(b*256 + j)*3 + 2];
+  const float dd = dx*dx + dy*dy + dz*dz;
+  const float two_pi = 6.283185307f;
+  float are = 0.f, aim = 0.f;
+  for (int p0 = 0; p0 < P; p0 += 256) {
+    const int p = p0 + j;
+    if (p < P) {
+      const double* a = tx + 3*p;
+      const double* dv = dir + 3*p;
+      double wx = cx - a[0], wy = cy - a[1], wz = cz - a[2];
+      double rt = sqrt(wx*wx + wy*wy + wz*wz), dR = rt;
+      s_wt[j][0] = (float)wx; s_wt[j][1] = (float)wy; s_wt[j][2] = (float)wz; s_rt[j] = (float)rt;
+      s_dir[j][0] = (float)dv[0]; s_dir[j][1] = (float)dv[1]; s_dir[j][2] = (float)dv[2];
+      s_dt[j] = (float)(dv[0]*wx + dv[1]*wy + dv[2]*wz);
+      s_sb[j] = (float)sb[p];
+      if (rcv) {
+        const double* q = rcv + 3*p;
+        double vx = cx - q[0], vy = cy - q[1], vz = cz - q[2];
+        double rr = sqrt(vx*vx + vy*vy + vz*vz);
+        dR = 0.5 * (dR + rr);
+        s_wr[j][0] = (float)vx; s_wr[j][1] = (float)vy; s_wr[j][2] = (float)vz; s_rr[j] = (float)rr;
+        s_dr[j] = (float)(dv[0]*vx + dv[1]*vy + dv[2]*vz);
+        if (rvel) {
+          const double* v = rvel + 3*p;
+          s_rv[j][0] = (float)v[0]; s_rv[j][1] = (float)v[1]; s_rv[j][2] = (float)v[2];
+          s_dtau[j] = (float)((rt + rr) / 299792458.0 - rdel[p]);      // the block center's delay offset
+        }
+      }
+      dR -= ref[p];
+      double t = dR * inv_dr + (nfft / 2), tf = floor(t), ph = kcyc * dR;
+      s_ti[j] = (int)tf; s_tf[j] = (float)(t - tf); s_ph[j] = (float)(ph - rint(ph));
+    }
+    __syncthreads();
+    const int np = min(256, P - p0);
+    for (int k = 0; k < np; ++k) {
+      float dw = dx*s_wt[k][0] + dy*s_wt[k][1] + dz*s_wt[k][2];
+      float del1 = (2.f*dw + dd) / (sqrtf(fmaxf(s_rt[k]*s_rt[k] + 2.f*dw + dd, 0.f)) + s_rt[k]), del = del1;
+      float dd_dir = dx*s_dir[k][0] + dy*s_dir[k][1] + dz*s_dir[k][2];
+      float sn = (s_dt[k] + dd_dir) / (s_rt[k] + del1), R = s_rt[k] + del1;
+      if (rcv) {
+        float dv = dx*s_wr[k][0] + dy*s_wr[k][1] + dz*s_wr[k][2];
+        float del2 = (2.f*dv + dd) / (sqrtf(fmaxf(s_rr[k]*s_rr[k] + 2.f*dv + dd, 0.f)) + s_rr[k]);
+        float dr_dir = s_dr[k] + dd_dir;
+        if (rvel) {
+          // the receiver moved on by v dtau: |x - b - v dtau| - |x - b| to first order (v dtau is metres, the range
+          // hundreds of kilometres), with the pixel's own delay offset
+          float dtau = s_dtau[k] + (del1 + del2) * 3.3356409519815204e-9f;
+          float vb = (s_rv[k][0]*(s_wr[k][0] + dx) + s_rv[k][1]*(s_wr[k][1] + dy) + s_rv[k][2]*(s_wr[k][2] + dz)) / (s_rr[k] + del2);
+          del2 -= vb * dtau;
+          dr_dir -= (s_dir[k][0]*s_rv[k][0] + s_dir[k][1]*s_rv[k][1] + s_dir[k][2]*s_rv[k][2]) * dtau;
+        }
+        del = 0.5f * (del1 + del2);
+        sn = 0.5f * (sn + dr_dir / (s_rr[k] + del2));
+        R = 0.5f * (R + s_rr[k] + del2);
+      }
+      float u = (sn - s_sb[k]) / (float)(w0 + w1 * (double)R);
+      if (!(u >= -0.5f && u <= 0.5f)) continue;
+      float wt = (float)wa + (1.f - (float)wa) * __cosf(two_pi * u);
+      if (ant > 0) {
+        float q = 3.14159265f * (float)ant * (sn - s_sb[k]);
+        float g = fabsf(q) < 1e-6f ? 1.f : __sinf(q) / q;
+        wt /= g * g;
+      }
+      float t = s_tf[k] + del * (float)inv_dr, tf = floorf(t);
+      int i = (s_ti[k] + (int)tf) % nfft;
+      if (i < 0) i += nfft;
+      const int i1 = (i + 1 == nfft) ? 0 : i + 1;
+      float w = t - tf;
+      float2 r0 = rc[(long)(p0 + k) * nfft + i], r1 = rc[(long)(p0 + k) * nfft + i1];
+      float vre = r0.x + w * (r1.x - r0.x), vim = r0.y + w * (r1.y - r0.y);
+      float ph = s_ph[k] + (float)kcyc * del;
+      float s, c;
+      sincospif(2.f * (ph - rintf(ph)), &s, &c);
+      are += wt * (vre * c - vim * s);
+      aim += wt * (vre * s + vim * c);
+    }
+    __syncthreads();
+  }
+  float2 o = out[b*256 + j];
+  out[b*256 + j] = make_float2(o.x + are, o.y + aim);
+}
+'''
+
+
+def _run_cuda(S, tx, rcv, ref, cen, d, nfft, inv_dr, kcyc, chunk, beam=None):
     import cupy as cp
-    k = cp.RawKernel(_CUDA_SRC, 'bp_blocks', options=('-use_fast_math',))
+    if beam is None:
+        k = cp.RawKernel(_CUDA_SRC, 'bp_blocks', options=('-use_fast_math',))
+    else:
+        k = cp.RawKernel(_CUDA_BEAM_SRC, 'bp_blocks_beam', options=('-use_fast_math',))
     nb = len(cen)
     out = cp.zeros(nb * BLOCK, cp.complex64)
     cen_d, d_d = cp.asarray(cen, cp.float64), cp.asarray(d.reshape(-1), cp.float32)
@@ -243,29 +435,54 @@ def _run_cuda(S, tx, rcv, ref, cen, d, nfft, inv_dr, kcyc, chunk):
         rc = range_compress(cp.asarray(S[sl], cp.complex64), nfft, xp=cp).astype(cp.complex64)
         t = cp.asarray(tx[sl], cp.float64)
         r = None if rcv is None else cp.asarray(rcv[sl], cp.float64)
-        k((nb,), (BLOCK,), (rc, np.int32(len(t)), np.int32(nfft), t, r if r is not None else cp.uint64(0),
-                             cp.asarray(ref[sl], cp.float64), cen_d, d_d,
-                             np.float64(inv_dr), np.float64(kcyc), out))
+        args = (rc, np.int32(len(t)), np.int32(nfft), t, r if r is not None else cp.uint64(0),
+                cp.asarray(ref[sl], cp.float64), cen_d, d_d, np.float64(inv_dr), np.float64(kcyc))
+        if beam is not None:
+            mv = beam['rcv_vel'] is not None
+            args += (cp.asarray(beam['d'][sl], cp.float64), cp.asarray(beam['s'][sl], cp.float64), np.float64(beam['w0']),
+                     np.float64(beam['w1']), np.float64(beam['a']), np.float64(beam['antenna']),
+                     cp.asarray(beam['rcv_vel'][sl], cp.float64) if mv else cp.uint64(0),
+                     cp.asarray(beam['rcv_delay'][sl], cp.float64) if mv else cp.uint64(0))
+        k((nb,), (BLOCK,), args + (out,))
     return cp.asnumpy(out)
 
 
 # ---------------------------------------------------------------------------------------------------- JAX
 
-def _run_jax(S, tx, rcv, ref, cen, d, nfft, inv_dr, kcyc, chunk):
+def _run_jax(S, tx, rcv, ref, cen, d, nfft, inv_dr, kcyc, chunk, beam=None):
     import jax, jax.numpy as jnp
     nb = len(cen)
     bis = rcv is not None
+    use_beam = beam is not None
+    w0, w1, wa = (float(beam['w0']), float(beam['w1']), float(beam['a'])) if use_beam else (0.0, 0.0, 1.0)
+    ant = float(beam['antenna']) if use_beam else 0.0
+    moving = use_beam and bis and beam['rcv_vel'] is not None
 
     @jax.jit
-    def step(acc, rc, ti, tf, ph, wt, rt, wr, rr, dd_):
+    def step(acc, rc, ti, tf, ph, wt, rt, wr, rr, dd_, dirs, dt, dr, sb, rv, dtc):
         def one(acc, xs):
-            rcp, ti, tf, ph, wt, rt, wr, rr = xs
+            rcp, ti, tf, ph, wt, rt, wr, rr, dv_, dt, dr, sb, rv, dtc = xs
             dw = (dd_ * wt[:, None, :]).sum(-1)
             q = (dd_ * dd_).sum(-1)
-            de = (2 * dw + q) / (jnp.sqrt(jnp.maximum(rt[:, None] ** 2 + 2 * dw + q, 0)) + rt[:, None])
+            de1 = (2 * dw + q) / (jnp.sqrt(jnp.maximum(rt[:, None] ** 2 + 2 * dw + q, 0)) + rt[:, None])
+            de = de1
+            if use_beam:
+                ddir = (dd_ * dv_[None, None, :]).sum(-1)
+                sn = (dt[:, None] + ddir) / (rt[:, None] + de1)
+                R = rt[:, None] + de1
             if bis:
                 dv = (dd_ * wr[:, None, :]).sum(-1)
-                de = 0.5 * (de + (2 * dv + q) / (jnp.sqrt(jnp.maximum(rr[:, None] ** 2 + 2 * dv + q, 0)) + rr[:, None]))
+                de2 = (2 * dv + q) / (jnp.sqrt(jnp.maximum(rr[:, None] ** 2 + 2 * dv + q, 0)) + rr[:, None])
+                drd = dr[:, None] + ddir if use_beam else None
+                if moving:                  # the receiver moved on by v dtau, to first order
+                    dtau = dtc[:, None] + (de1 + de2) / C
+                    vb = ((wr[:, None, :] + dd_) * rv[None, None, :]).sum(-1) / (rr[:, None] + de2)
+                    de2 = de2 - vb * dtau
+                    drd = drd - (dv_ * rv).sum() * dtau
+                de = 0.5 * (de1 + de2)
+                if use_beam:
+                    sn = 0.5 * (sn + drd / (rr[:, None] + de2))
+                    R = 0.5 * (R + rr[:, None] + de2)
             t = tf[:, None] + de * inv_dr
             fl = jnp.floor(t)
             i = ti[:, None] + fl.astype(jnp.int32)
@@ -274,19 +491,41 @@ def _run_jax(S, tx, rcv, ref, cen, d, nfft, inv_dr, kcyc, chunk):
             v = rcp[ic] * (1 - w) + rcp[jnp.mod(ic + 1, nfft)] * w
             p = ph[:, None] + kcyc * de
             p = p - jnp.round(p)
-            return acc + v * jnp.exp(2j * jnp.pi * p), None
-        acc, _ = jax.lax.scan(one, acc, (rc, ti, tf, ph, wt, rt, wr, rr))
+            v = v * jnp.exp(2j * jnp.pi * p)
+            if use_beam:
+                u = (sn - sb) / (w0 + w1 * R)
+                g = jnp.where(jnp.abs(u) <= 0.5, wa + (1 - wa) * jnp.cos(2 * jnp.pi * u), 0.0)
+                if ant > 0:
+                    g = g / jnp.sinc(ant * (sn - sb)) ** 2
+                v = v * g
+            return acc + v, None
+        acc, _ = jax.lax.scan(one, acc, (rc, ti, tf, ph, wt, rt, wr, rr, dirs, dt, dr, sb, rv, dtc))
         return acc
 
     acc = jnp.zeros((nb, BLOCK), jnp.complex64)
     dd_ = jnp.asarray(d)
     for p0 in range(0, len(S), chunk):
         sl = slice(p0, min(len(S), p0 + chunk))
+        n = sl.stop - sl.start
         rc = _rc_jax(jnp.asarray(S[sl], jnp.complex64), nfft).astype(jnp.complex64)
         ct = _centers(tx[sl], None if rcv is None else rcv[sl], ref[sl], cen, nfft, inv_dr, kcyc)
-        z = np.zeros((sl.stop - sl.start, nb), np.float32)
+        z = np.zeros((n, nb), np.float32)
+        if use_beam:
+            dirs = np.asarray(beam['d'][sl], np.float64)
+            # dir . (cen - a) per pulse and block in float64, then float32 (the offsets' part is added in float32)
+            dt = np.einsum('pc,pbc->pb', dirs, cen[None, :, :] - tx[sl][:, None, :]).astype(np.float32)
+            dr = z if rcv is None else np.einsum('pc,pbc->pb', dirs, cen[None, :, :] - rcv[sl][:, None, :]).astype(np.float32)
+            sb = np.asarray(beam['s'][sl], np.float32)
+        else:
+            dirs, dt, dr, sb = np.zeros((n, 3), np.float32), z, z, np.zeros(n, np.float32)
+        rv, dtc = np.zeros((n, 3), np.float32), z
+        if moving:
+            rv = np.asarray(beam['rcv_vel'][sl], np.float32)
+            dtc = (np.linalg.norm(cen[None] - tx[sl][:, None], axis=2) + np.linalg.norm(cen[None] - rcv[sl][:, None], axis=2)) / C \
+                - np.asarray(beam['rcv_delay'][sl])[:, None]
+            dtc = dtc.astype(np.float32)
         acc = step(acc, rc, ct['ti'], ct['tf'], ct['ph'], ct['wt'], ct['rt'], ct.get('wr', np.zeros_like(ct['wt'])),
-                   ct.get('rr', z), dd_)
+                   ct.get('rr', z), dd_, dirs.astype(np.float32), dt, dr, sb, rv, dtc)
     return np.asarray(acc).reshape(-1)
 
 
@@ -300,12 +539,23 @@ def _rc_jax(S, nfft):
 
 # ---------------------------------------------------------------------------------------------------- entry point
 
-def backproject(S, ant, fmin, df, points, *, rcv=None, ref=None, backend='auto', upsample=8, window=True, chunk=256):
+def backproject(S, ant, fmin, df, points, *, rcv=None, ref=None, backend='auto', upsample=8, window=True, chunk=256,
+                beam=None):
     """Complex image at points [..., 3] (shape [...], complex64). ant [P, 3] is the antenna phase center
     (monostatic) or the transmitter position when rcv [P, 3] is given. ref [P] is the range (one way, or the mean
     of the two legs) to which each pulse was motion compensated; by default the distance to the origin, the fixed
     scene reference point. A moving reference point (sliding spotlight, stripmap CPHD) passes its per-pulse range.
-    backend: 'cpu' (float64 throughout), 'cuda', 'jax' (float32 with float64 block centers), or 'auto'."""
+    backend: 'cpu' (float64 throughout), 'cuda', 'jax' (float32 with float64 block centers), or 'auto'.
+    beam: a per-pixel azimuth window in place of window's window across pulses (a steered or moving beam, such as a
+    TOPS burst's; fastsar.sentinel1.tops_beam builds one): dict(d [P, 3] unit direction of flight, s [P] the sine of
+    the beam center's look angle from broadside, width (w0, w1) and window a): pulse p weighs the pixel at x by
+    a + (1 - a) cos(2 pi u) for |u| <= 1/2 and 0 beyond, u = (sin_p(x) - s_p) / (w0 + w1 R), with
+    sin_p(x) = d_p . (x - ant_p) / |x - ant_p| (the mean of the two legs' with rcv) and R the pixel's range
+    (a = 1: a rectangle; a = 0.75: ESA's Hamming window). window then weighs only the frequency samples. Optional
+    beam keys: antenna = L / lambda divides each weight by the two-way pattern sinc^2(antenna (sin_p(x) - s_p)) of a
+    uniform aperture of length L (ESA's azimuth antenna pattern correction); rcv_vel [P, 3] and rcv_delay [P] (with
+    rcv): the receiver's velocity and the two-way delay at which its position was taken, so that each pixel's
+    receiver is moved to the time its own echo arrives (to first order in the move)."""
     from .api import _backend, _check_history, _check_positions
     backend = 'jax' if backend == 'tpu' else _backend(backend)
     S = _check_history(np.asarray(S))
@@ -321,10 +571,14 @@ def backproject(S, ant, fmin, df, points, *, rcv=None, ref=None, backend='auto',
     if ref.shape != (P,):
         raise ValueError(f'ref must hold one range per pulse, shape ({P},), got {ref.shape}')
     shape = points.shape[:-1]
+    if beam is not None:
+        beam = _beam(beam, P)
     # one complex64 copy, windowed in row blocks (whole-array products went through complex128 and took over 128 GB
     # for a 320,360-pulse Capella spotlight)
     Sw = np.empty((P, K), np.complex64)
     wp, wk = _window(P, K) if window else (None, None)
+    if window and beam is not None:
+        wp = np.ones(P)
     for p0 in range(0, P, 4096):
         sl = slice(p0, min(P, p0 + 4096))
         Sw[sl] = S[sl]
@@ -335,17 +589,45 @@ def backproject(S, ant, fmin, df, points, *, rcv=None, ref=None, backend='auto',
     inv_dr = 2.0 * df * nfft / C
     kcyc = 2.0 * (fmin + (K // 2) * df) / C
     if backend == 'cpu':
-        return _run_cpu(S, tx, rcv, ref, points.reshape(-1, 3), nfft, inv_dr, kcyc, chunk).reshape(shape)
-    order, cen, d = _order(points)
+        return _run_cpu(S, tx, rcv, ref, points.reshape(-1, 3), nfft, inv_dr, kcyc, chunk, beam).reshape(shape)
+    index, mask, cen, d = _order(points)
     if backend == 'cuda':
-        flat = _run_cuda(S, tx, rcv, ref, cen, d, nfft, inv_dr, kcyc, chunk)
+        flat = _run_cuda(S, tx, rcv, ref, cen, d, nfft, inv_dr, kcyc, chunk, beam)
     elif backend == 'jax':
-        flat = _run_jax(S, tx, rcv, ref, cen, d, nfft, inv_dr, kcyc, chunk)
+        flat = _run_jax(S, tx, rcv, ref, cen, d, nfft, inv_dr, kcyc, chunk, beam)
     else:
         raise ValueError(f'unknown backend {backend!r}')
-    out = np.empty(len(order), np.complex64)
-    out[order] = flat[:len(order)]
+    out = np.empty(int(np.prod(shape)), np.complex64)
+    out[index[mask]] = flat[mask]
     return out.reshape(shape)
+
+
+def _beam(beam, P):
+    """backproject's beam argument checked -> dict(d [P, 3], s [P] float64, w0, w1, a)."""
+    try:
+        d = np.ascontiguousarray(beam['d'], np.float64)
+        s = np.ascontiguousarray(beam['s'], np.float64)
+        w = beam.get('width')
+        w0, w1 = (float(w), 0.0) if np.ndim(w) == 0 else (float(w[0]), float(w[1]))
+        a = float(beam.get('window', 1.0))
+        ant = float(beam.get('antenna', 0.0) or 0.0)
+        rv = beam.get('rcv_vel')
+        rd = beam.get('rcv_delay')
+        rv = None if rv is None else np.ascontiguousarray(rv, np.float64)
+        rd = None if rd is None else np.ascontiguousarray(rd, np.float64)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise ValueError("beam must be dict(d=[P, 3], s=[P], width=w0 or (w0, w1), window=a[, antenna, rcv_vel, rcv_delay])") from None
+    if (rv is None) != (rd is None) or (rv is not None and (rv.shape != (P, 3) or rd.shape != (P,))):
+        raise ValueError(f'beam: rcv_vel [{P}, 3] and rcv_delay [{P}] go together')
+    if d.shape != (P, 3) or s.shape != (P,):
+        raise ValueError(f'beam: d must be [{P}, 3] and s [{P}], got {d.shape} and {s.shape}')
+    if not (np.isfinite(d).all() and np.isfinite(s).all() and np.isfinite([w0, w1, a]).all()):
+        raise ValueError('beam has non-finite values')
+    if w0 <= 0 or w1 < 0 or not 0 <= a <= 1:
+        raise ValueError(f'beam: width (w0, w1) must have w0 > 0 and w1 >= 0 and the window 0 <= a <= 1, got ({w0}, {w1}), {a}')
+    if ant < 0 or not np.isfinite(ant):
+        raise ValueError(f'beam: antenna (length over wavelength) must be >= 0, got {ant}')
+    return dict(d=d / np.linalg.norm(d, axis=1, keepdims=True), s=s, w0=w0, w1=w1, a=a, antenna=ant, rcv_vel=rv, rcv_delay=rd)
 
 
 def plane_points(nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), height=None):
