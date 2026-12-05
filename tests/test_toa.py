@@ -136,8 +136,8 @@ def test_round_trip(K, n):
     direct = (x[:, None, :] * np.exp(-2j * np.pi * (fk[None, :, None] - (fmin + 0.5 * (K - 1) * df)) * tau[None, None, :])).sum(-1) / N
     assert np.abs(S3 - direct).max() < 1e-11
     part, f0p, _ = toa.to_fx(x, sc0, scss, fmin, fmin + (K - 1) * df, samples=(5, 40), block=1)
-    # the same values to rounding: bit for bit on x86-64; on 64-bit ARM the FFT of one vector and of a batch round
-    # differently (fused multiply-adds)
+    # the same values to rounding: bit for bit on x86-64, not on 64-bit ARM, where the FFT of one vector and of a
+    # batch round differently
     assert np.abs(part - S2[:, 5:40]).max() <= 1e-12 * np.abs(S2).max() and np.allclose(f0p, f0 + 5 * df2)
     single = toa.to_fx(x.astype(np.complex64), sc0, scss, fmin, fmin + (K - 1) * df)[0]
     assert single.dtype == np.complex64 and np.abs(single - S2).max() < 2e-6 * np.abs(S2).max()
