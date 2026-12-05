@@ -27,7 +27,17 @@ the ellipsoid normal, with its origin at the (mid-aperture) scene reference poin
   (`TDTropoSRP` is zero) while ICEYE's images include the correction, so an uncorrected image lies about 6 m in
   ground range from theirs at 26 degrees of incidence; `troposphere='model'` removes the delay of a standard
   atmosphere instead (`io.troposphere_delay`, hydrostatic, about 2.3 m at the zenith at sea level)
-- a warning when the valid delay window (TOA1 to TOA2) exceeds the unambiguous range c/(2 df)
+- the range window: frequency samples df apart hold one period c / (2 df) of slant range, and repeat it beyond.
+  `read_cphd` takes the period about each pulse's scene reference point (`meta['range_window']` and
+  `meta['range_period']`: its center and width; `io.range_window`), and `form_cphd` leaves the pixels beyond it zero, with a note, where a grid is wider
+  than the file's samples reach. The delay window a file states (TOA1 to TOA2) does not place the period:
+  Umbra's files and Capella's spotlights state a window about the reference point, ICEYE's one that starts at
+  it, a Capella stripmap's drifts past it, and the images of all of them lie about the reference point. A stated
+  window wider than the period is reported with a warning. `backproject` and `form_image` take the samples as
+  periodic
+- the band's place on the sample grid: where a file's SC0 does not put the band it states (FX1 to FX2) on its
+  samples, the grid is taken with the stated band's middle on the middle sample, with a warning
+  (`io.band_on_grid`; ICEYE's files, [below](#iceye-dwell-spotlight))
 
 Time-of-arrival (TOA) CPHD raises a `ValueError`.
 
@@ -48,7 +58,7 @@ are also without the troposphere correction, which `read_cphd` applies by defaul
 | Capella dynamic stripmap, 2022 (yes) | 0.224 | 0.752 |
 
 Amplitude correlation is limited by speckle where the two processors' windows or azimuth bands differ; the averaged intensity is the better indicator of common structure. The 2022 dynamic stripmap (Capella's name for sliding
-spotlight) is the collection [below](#capella-dynamic-stripmap-scene-center-only).
+spotlight) is the collection [below](#capella-dynamic-stripmap-of-2022), measured there over its whole scene.
 
 ## Umbra spotlight
 
@@ -104,21 +114,86 @@ A 2025 Capella spotlight (54,267 pulses of 17,282 samples) serves the timings of
 Capella's open-data CPHDs declare SGN = +1, but both collections follow SGN = -1 (with +1, correlation with the
 vendor's image is -0.01 to 0.05). `read_cphd` takes -1 for Capella and says so in `notes`; `phase_sign` overrides.
 
-### Capella dynamic stripmap: scene center only
+### Capella dynamic stripmap of 2022
 
-The 2022 Capella dynamic stripmap collection (mode SS, the sliding spotlight of the study's paper) forms correctly
-only near the scene center. Its valid delay window is 2,962 m long, 4.1 to 7.1 km beyond the scene reference point,
-but its 114.3 kHz frequency spacing gives an unambiguous range of 1,311 m. FastSAR does not model this convention, and `read_cphd` warns about it. Near the center `form_cphd`
-and exact backprojection match the vendor's image after a 2-pixel registration (intensity correlation 0.75 after 5 by
-5 averaging); near the swath edge they fail. The mosaic agrees with a float64 backprojection of the same samples to
--62 dB; this tests internal consistency only.
+The 2022 Capella dynamic stripmap collection (mode SS, the sliding spotlight of the study's paper; 123,799 pulses
+of 2,629 samples) differs from the vendor's image in two ways, and both are properties of the files.
+
+The CPHD file holds 1,311 m of slant range and the vendor's image 2,387 m. The samples are 114.3 kHz apart, so each
+pulse holds one period c / (2 df) = 1,311 m of slant range, which is 6,561 samples of the radar's 750 MHz sampling:
+the compressed echo cut to that window about the scene reference point before the transform to frequency. The
+file's own delay window (TOA1 to TOA2) reads 4.1 to 7.1 km beyond the reference point, a length the samples
+cannot hold, and `read_cphd` reports it. Against the vendor's SICD, FastSAR's image matches where the slant range
+is within 656 m of the reference point's (half the period; the edges were located within 25 m of it) and nowhere else. Up to
+0.3.1 the rest of the grid showed the same 1,311 m again, a period away and out of focus; the scene the vendor
+imaged there is not in the file. `form_cphd` now leaves those pixels zero (45% of the vendor's footprint) and
+says so.
+
+The vendor formed its image about zero Doppler, and the beam was elsewhere. The antenna follows the scene
+reference points, whose look turns from 3.3 degrees ahead of broadside to 3.8 degrees behind it over the
+collection: half-second blocks of pulses are brightest at a pixel when the reference point passes it, 3.5 s into
+the collection 0.7 km along the scene and 7.5 s at 7.4 km. The same blocks correlate with the vendor's image where
+the pixel is at zero Doppler, 5.0 s and 6.1 s into the collection at those two places, and 6.7 s at 9.9 km, where
+the beam's center passes at 9.6 s. The vendor's SICD states one center of aperture for the whole scene (within
+14 ms) and a Doppler centroid of zero there. `form_cphd` and `process_cphd` center each pixel's band on the beam,
+as the file's antenna block and reference points place it, and the two images then share their looks in the
+middle of the scene alone: over open water the amplitude correlation on 512 by 512 pixel tiles of the vendor's
+grid is 0.48 at 4.5 km along the track and 0.01 at the ends. `process_cphd(sicd=)` with that SICD takes its word
+for zero Doppler and forms the vendor's band, 1.204 cycles/m about each pixel's zero-Doppler time.
+
+With both accounted for, the two images agree over the whole of the window the file holds. The amplitude
+correlation over open water is 0.41 to 0.50 along the first 9 km of the track and 0.23 to 0.38 over the last
+1.3 km, where the vendor's image fades; the product is unweighted and on its own ground grid, the vendor's
+weighted and on a slant grid. Formed by exact backprojection onto the vendor's own pixels, from the vendor's band
+and with the vendor's range weighting, 24 chips of 256 by 256 pixels at three slant ranges are coherent with the
+vendor's image at 0.78 to 0.89 (0.53 to 0.60 at the scene's far end). FastSAR's image lies 0.79 m
+farther in slant range (0.77 to 0.80 m over the chips and the tiles) and 0.5 to 0.8 m along the track from the
+vendor's. The file gives no troposphere delay (`TDTropoSRP` is zero) and none is removed.
 
 ## ICEYE dwell spotlight
 
 ICEYE dwell files declare the non-standard radar mode EXPERIMENTAL (`meta['mode']` None). `form_cphd` takes
 ICEYE's SICD metadata `.xml` (`sicd='scene_SICD.xml'`). A 91,426-pulse dwell (28 GB) is read in place or streamed
 ([performance.md](performance.md#large-collections)); the plan of a 71,790 by 10,000 pixel image takes 0.1 s and
-2.7 GB. No comparison with ICEYE's image is published.
+2.7 GB.
+
+The X38 dwell of 2026-03-14 (Vandenberg, 1.2 GHz, 10.8 degrees of aperture) was compared with ICEYE's own SICD of
+the acquisition (22,640 by 71,790 pixels of 0.221 by 0.070 m on the ground plane, unweighted) on chips of the
+vendor's pixel grid: 25 chips of 512 by 1,024 pixels on a lattice over the 5 km scene, 25 more along a line in
+range, and two of 1,024 by 2,048 pixels around bright point-like returns. Three things set these files apart.
+
+The sample grid. The file states an SC0 (9.41875 GHz) with which its band (FX1 to FX2, 9.2 to 10.4 GHz) does not
+lie on its samples: FX1 falls 4,451 samples before the first of 38,784, and the samples hold the 1.2 GHz in the
+middle of the array. `read_cphd` takes the grid with the stated band's middle on the middle sample (first sample
+8.84690 GHz), warns, and checks the band the samples hold (`io.band_on_grid`); up to 0.3.1 it took SC0 as stated,
+572 MHz high. A scatterer's range comes from the slope of the phase over the samples, which SC0 does not enter,
+and its cross-range from the phase itself, in proportion to the frequency, so the image was in focus at the scene
+reference point alone: on the lattice its coherence with the vendor's image was 0.006 (the median; 0.025 at
+most), and 22 of the 25 chips showed no correlation peak at all. With the grid in place every chip matches, and
+the two images keep one scale along the track to 1 part in 100,000.
+
+The troposphere. The file gives no delay (`TDTropoSRP` is zero) and ICEYE's image includes the correction:
+`troposphere='model'` brings the image from 6.0 m of the vendor's in ground range to 0.3 m at the scene center.
+
+Autofocus. ICEYE's image carries a global azimuth autofocus (its SICD says `AzAutofocus` GLOBAL); the CPHD's
+samples do not. As formed, FastSAR's image differs from the vendor's by a phase over the aperture, 18 to 22 rad at
+one end of the azimuth band and under 1.1 rad at the other, on every chip; the coherence between the two images
+is 0.35 (0.27 to 0.39), and 0.63 (0.54 to 0.73) once that phase is taken out. Point-like returns are 0.16 to
+0.17 m wide in azimuth where the vendor's are 0.073 to 0.078 m, and 0.26 m in ground range in both. FastSAR's own
+phase gradient autofocus on one chip with bright returns finds the same phase: its returns come to 0.09 m, and
+taken out of the 25 chips of the lattice, as an autofocus of the whole image would, it leaves 0.36 rad rms
+against the vendor's image (the median over the chips) and a coherence of 0.63 (0.27 to 0.74). On chips without
+bright returns the phase gradient estimate is not to be trusted (the coherence falls). `form_cphd(autofocus=True)`
+and `process_cphd`, which autofocuses by default, are the calls for these collections.
+
+Position, with the modeled troposphere and that autofocus: 0.07 m in azimuth (0.04 to 0.09 m), and 0.20 m in
+ground range at the scene center, falling by 0.33 m per km of ground range (+0.9 m at the near edge of the lattice,
+-0.4 m at the far edge) at every azimuth. The fall is a staircase: steps of 0.10 to 0.15 m about every 0.7 km of
+ground range (305 m of slant range, a tenth of the period the samples hold), and the phase between the two images
+at the band's end runs from 18.6 to 22.3 rad over each stretch, which points at blocks in the vendor's processing;
+backprojection has none. Which of the two scales is the ground's would take surveyed points. The amplitude ratio
+of the two images is level in range (within 0.07 dB over 4.8 km) and falls 1.6 dB toward 2 km on either side in
+azimuth: the vendor's image compensates the antenna pattern (`ImageBeamComp` SV) and `form_cphd`'s does not.
 
 ## NISAR Level 0B
 

@@ -74,8 +74,9 @@
   track) in m. `height`: grid height above the ellipsoid. Returns a dict: `image` [nx, ny] complex64, `origin`
   (pixel (0, 0)), `e1`, `e2`, `spx`, `spy`, `mode`, `band` (first and last frequency), `bandwidth` (spatial
   frequency support along e1, e2), `window`, `phase_error` (or None), `meta` (from `read_cphd`), `notes`, and the
-  grid's geometry: `plane`, `axes`, `center`, `height`, `graze`, `pulses`, and `dsin` (a moving beam's processed
-  spread of the sine of the look angle). `axes`: `'track'`, `'los'` (a spotlight:
+  grid's geometry: `plane`, `axes`, `center`, `height`, `graze`, `pulses`, `dsin` (a moving beam's processed
+  spread of the sine of the look angle) and `range_window` (`width`: the period of slant range the file's samples
+  hold, c / (2 df); `held`: the fraction of the grid inside it, the pixels beyond being zero). `axes`: `'track'`, `'los'` (a spotlight:
   e2 along the line of sight on the ground) or `'auto'`. `aperture`: `'auto'`, `'square'`, `'full'` or the pulses
   (first, last + 1). `azimuth_window`: a moving beam's weighting of each pixel's processed azimuth band, `'hann'`
   (the default with `window`), `'taylor'` or `'uniform'`. `band`: the frequencies to use, (first, last) in Hz or
@@ -144,7 +145,8 @@ the CPU), `'auto'`. Precision: `'float32'`, `'float16'` (CUDA, JAX),
   have no channel identifiers, so their channels are identified by the index as a string, `'0'`, `'1'`, ...; their
   polarizations are taken from `RadarCollection.RcvChannels` only when it lists one per channel, or for a single
   channel from a `Polarization` or `Polarisation` parameter of `CollectionInfo`). `meta=True` also returns `tx`, `rcv`, `ref`, `R`, `origin`, `srp`, `tx_time`,
-  `rcv_time`, `pulses`, `polarization`, `channel`, `mode`, `start`, `collector`, `core_name`, `cphd_version`,
+  `rcv_time`, `range_window` and `range_period` (the one-way range about which each pulse's samples hold one period
+  c / (2 df), and the period), `pulses`, `polarization`, `channel`, `mode`, `start`, `collector`, `core_name`, `cphd_version`,
   `notes` (which for a 0.3 file begin with `'CPHD 0.3 file'`). In a 0.3 file the TropoSRP field, whose units 0.3
   does not define, is reported in `notes` and not applied (`troposphere='model'` applies the modeled delay, and
   `troposphere=True` is refused); a 0.3 file whose frequencies are offsets from a reference frequency it does not give
@@ -172,6 +174,11 @@ the CPU), `'auto'`. Precision: `'float32'`, `'float16'` (CUDA, JAX),
 - `local_to_ecf(points, meta)`, `ecf_to_local(points, meta)`, `ecf_to_geodetic(ecf)`, `geodetic_to_ecf(lat, lon,
   h)`: frame and WGS-84 conversions (degrees, meters).
 - `rereference(S, fmin, df, dref)`: moves each pulse's reference point by `dref` m of range.
+- `range_window(toa1, toa2, df, P)`: the slant range a file's samples hold, as an offset [P] of each pulse's period
+  c / (2 df) from its reference point's range (zeros: the period is taken about the reference point) and a note
+  where the delay window the file states is wider than the period. `band_on_grid(sc0, scss, fx1, fx2, K, S=None)`:
+  the frequency of each pulse's first sample, moved where the band the file states (FX1 to FX2) does not lie on
+  the grid SC0 gives it, and a note ([real-data.md](real-data.md#reading-cphd)).
 
 ## `fastsar.products`
 

@@ -1,8 +1,8 @@
 # Processing chain
 
 The calls from a CPHD file to products, as [`examples/chain.py`](../examples/chain.py) runs them; signatures are in
-the [API reference](api.md). Not covered: TOA-domain CPHD, Capella's 2022 dynamic stripmap
-convention, speckle filters, coregistration across grids, phase unwrapping,
+the [API reference](api.md). Not covered: TOA-domain CPHD, speckle filters, coregistration across grids, phase
+unwrapping,
 radiometric calibration beyond the SICD `Radiometric` block of a spotlight collection whose file states `PTRef`
 ([product-options.md](product-options.md#radiometric-calibration)).
 
@@ -30,7 +30,9 @@ image lies on a ground-plane grid along and across track, over `extent=` meters 
 else the CPHD image area. Its height is `height=`, else that of the SICD's scene center point, else that of the
 CPHD's image-area reference point. The optional SICD also sets the
 spacing and the azimuth band; without it a moving beam uses 0.8 of the PRF band (`azimuth_fraction`). Pixel (i, j)
-lies at `origin + i*spx*e1 + j*spy*e2` in `read_cphd`'s local frame.
+lies at `origin + i*spx*e1 + j*spy*e2` in `read_cphd`'s local frame. Pixels beyond the slant range the file's
+samples hold (one period c / (2 df) about each pulse's reference point) are zero, and a note says how much of the
+grid that is ([real-data.md](real-data.md#reading-cphd)).
 
 Lower-level calls:
 

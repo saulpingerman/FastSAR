@@ -3,6 +3,56 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The date of a version is the day it
 was published on PyPI.
 
+## [Unreleased]
+
+### Fixed
+
+- ICEYE's CPHD files were read on a frequency grid 572 MHz too high, and their images were in focus at the scene
+  reference point alone. ICEYE's dwell files of 2026 state an SC0 (the frequency of each pulse's first sample)
+  with which the band they state (FX1 to FX2, 9.2 to 10.4 GHz) does not lie on the sample grid: FX1 falls 4,400
+  samples before the first one, while the samples hold the 1.2 GHz in the middle of the array (measured on two
+  files: the half-power band centered on sample 19,392.0 of 38,784 and on 20,420 of 40,832). `read_cphd` took SC0
+  as stated, 9.419 GHz for a first sample that lies at 8.847 GHz. A scatterer's range comes from the slope of the
+  phase over the samples, which SC0 does not enter, and its cross-range from the phase itself, in proportion to
+  the frequency, so a scatterer off the reference point was sought 6% from where its range walk is. Against
+  ICEYE's own SICD of the X38 dwell of 2026-03-14, on 25 chips of 512 by 1,024 of the vendor's pixels over the
+  5 km scene, the image read that way had a coherence of 0.006 with the vendor's (the median; 0.025 at most), and
+  22 of the 25 chips no correlation peak at all. `read_cphd` now takes the grid with the stated band's middle on
+  the middle sample wherever the stated band leaves the grid by more than a sample and a thousandth of the
+  samples, checks that against the band the samples hold, and says so with a warning (`io.band_on_grid`). No
+  Capella or Umbra file at hand is touched by the rule (41 files: their bands end within one sample of the grid).
+  Every chip then matches the vendor's: 0.3 m in ground range at the scene center with the modeled troposphere
+  (6.0 m without), 0.3 m in azimuth, a coherence of 0.35. What remains is the vendor's global azimuth autofocus
+  (its SICD states one), a phase of 18 to 22 rad at one end of the aperture: with that phase taken out the
+  coherence is 0.63, and FastSAR's own phase gradient autofocus on one chip of bright returns, applied to all 25,
+  leaves 0.36 rad rms against the vendor's image, the same coherence, and 0.07 m in azimuth
+  ([docs/real-data.md](docs/real-data.md#iceye-dwell-spotlight)).
+- `form_cphd` and `process_cphd` repeated a scene beyond the slant range a file's samples hold. Frequency samples
+  df apart hold one period c / (2 df) of slant range and are periodic beyond it, and a mosaic's range gates read
+  the period again for a patch that lies past it. A 2022 Capella dynamic stripmap's file holds 1,311 m of the
+  2,387 m of slant range its vendor imaged (the compressed echo cut to 6,561 samples about the scene reference
+  point), and FastSAR's image showed that 1,311 m twice over the rest of the vendor's footprint, out of focus, where
+  the README said "correct near the center only". `read_cphd` now gives the period each pulse's samples hold
+  (`meta['range_window']` and `meta['range_period']`, about the scene reference point: `io.range_window`), a mosaic's gates take each pulse's
+  bins inside its period and zeros for the others, a gate longer than the period is laid among zeros on a finer
+  frequency grid, and `form_cphd` leaves the pixels beyond the window zero, with a note and the product's
+  `range_window` entry (the period, and the fraction of the grid inside it); a spotlight formed over more than its
+  period is cut the same way. Collections whose grids lie inside their period, every other collection of the
+  documentation, form as before. The delay window a file states (TOA1 to TOA2) does not place the period (Umbra,
+  Capella and ICEYE fill those fields three ways); `read_cphd`'s warning for a stated window wider than the period
+  now says what is done about it. `backproject` and `form_image` take the samples as periodic, as before.
+- `process_cphd(sicd=)` with a vendor's SICD whose centers of aperture do not move along the track of a moving
+  beam, on a range and zero-Doppler grid that states a Doppler centroid of zero there, forms the vendor's band
+  about each pixel's zero-Doppler time; it fell back on the beam's center. The 2022 Capella dynamic stripmap's
+  SICD is such a file, and its image was measured so: half-second blocks of pulses correlate with it where the
+  pixel is at zero Doppler, up to 2.8 s from where the beam's center passes the pixel. On the part of the scene
+  the file holds, the amplitude correlation with the vendor's image over 512 by 512 pixel tiles of open water was
+  0.48 in the middle of the scene and 0.01 at its ends, and is 0.41 to 0.50 along the first 9 km of the track
+  (0.23 to 0.38 over the last 1.3 km, where the vendor's image fades); chips formed on the vendor's own pixels with
+  its range weighting are coherent with its image at 0.78 to 0.89. FastSAR's image lies 0.79 m in slant range and
+  0.5 to 0.8 m along the track from the vendor's
+  ([docs/real-data.md](docs/real-data.md#capella-dynamic-stripmap-of-2022)).
+
 ## [0.3.1] - 2026-11-15
 
 The README and the docs carry the 0.3.1 release records: the three Umbra collections on the six devices,
