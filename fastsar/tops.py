@@ -358,10 +358,13 @@ def zero_doppler_grid(meta, times, ranges, height=0.0, step=32):
     if len(kk) < 4:
         kk = np.arange(N)                                # few ranges: every one exactly
     out = np.empty((L, N, 3))
-    for i in range(L):
-        P = zero_doppler_points(np.repeat(pos[i][None], len(kk), 0), np.repeat(vel[i][None], len(kk), 0), ranges[kk], 'right',
-                                height=h0)
-        out[i] = CubicSpline(ranges[kk], P, axis=0)(ranges) if len(kk) < N else P
+    nk = len(kk)
+    for i0 in range(0, L, 512):                          # the lines' nodes in one call (its bisection is 60 passes)
+        sl = slice(i0, min(L, i0 + 512))
+        n = sl.stop - sl.start
+        P = zero_doppler_points(np.repeat(pos[sl], nk, 0), np.repeat(vel[sl], nk, 0), np.tile(ranges[kk], n), 'right',
+                                height=h0).reshape(n, nk, 3)
+        out[sl] = CubicSpline(ranges[kk], P, axis=1)(ranges) if nk < N else P
     if per_pixel:
         # p = a + r (cos q down + sin q right) on each line's zero-Doppler circle: q moved until the point's height
         # is the pixel's (dh / dq = up . dp / dq; the start is within the relief of the heights' median)
