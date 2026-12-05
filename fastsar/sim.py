@@ -529,7 +529,8 @@ def write_sentinel1(path, col, pos, amp, lat, lon, height=0.0, heading=0.0, spee
     follows the range decimation code (default 0: 112.6 MHz) and the chirp bandwidth is the collection's unless
     given; internal_delay (s) the instrument's internal delay, which delays the echoes and positions the chirp in the
     cal_packets calibration packets of each type written ahead of the echoes (io.read_sentinel1 estimates it from
-    them); the data of each packet are the echo of the pulse sent `rank` intervals earlier (default: as many as the
+    them; in burst modes the echoes arrive sentinel1.RANGE_CALIBRATION earlier than that, as the instrument's do and the
+    reader corrects); the data of each packet are the echo of the pulse sent `rank` intervals earlier (default: as many as the
     near range spans), and the packet is stamped at the latch time before its own pulse. The radar looks right. troposphere: the echoes carry the standard atmosphere's delay, which the reader removes by default.
     Burst modes: bursts [(swath number, first pulse, pulses), ...] writes only those pulses, each run with its swath
     number and with the first `rank` packets of each run empty (their windows close before the run's first echo
@@ -568,12 +569,15 @@ def write_sentinel1(path, col, pos, amp, lat, lon, height=0.0, heading=0.0, spee
     if swst_code < 0:
         raise ValueError('the near range is too short for this rank and PRI')
     tau0 = rank * pri + swst_code / s1.F_REF + s1.T_SUPPRESSED
-    n = int(np.ceil(2.0 * (r.max() + r_margin) / C * fs - (tau0 - internal_delay) * fs)) + L
+    # in burst modes the echoes' delay is the calibration packets' less the reader's range calibration, as found for
+    # the instrument (sentinel1.RANGE_CALIBRATION, which io.read_sentinel1 adds back)
+    echo_delay = internal_delay - (s1.RANGE_CALIBRATION['default'] if bursts is not None else 0.0)
+    n = int(np.ceil(2.0 * (r.max() + r_margin) / C * fs - (tau0 - echo_delay) * fs)) + L
     n += n % 2
     nq = n // 2
     # the instrument's internal delay: echoes arrive late by it, and the calibration packets (the chirp through the
     # internal paths, the packet data starting at the nominal transmit time) show it as the chirp's position
-    z = raw_echoes(col, pos, amp, fs, chirp, C * (tau0 - internal_delay) / 2.0, n, lat, lon, height, heading, vel=vel, troposphere=troposphere,
+    z = raw_echoes(col, pos, amp, fs, chirp, C * (tau0 - echo_delay) / 2.0, n, lat, lon, height, heading, vel=vel, troposphere=troposphere,
                    gain=gain)
     scale = 400.0 / max(np.abs(z.real).max(), np.abs(z.imag).max(), 1e-30)
     zi = np.clip(np.round(z.real * scale), -511, 511).astype(int); zq = np.clip(np.round(z.imag * scale), -511, 511).astype(int)

@@ -426,7 +426,7 @@ def build(f):
     collector, core_name, mode ('SPOTLIGHT', 'STRIPMAP', 'DYNAMIC STRIPMAP'), application, created (the creation
     time, 'YYYY-MM-DDThh:mm:ss.ffffffZ'), rows, cols, scp_pixel (row, col), scp [3] (ECF, m), plane ('GROUND' or
     'SLANT'), t_coa (s), row and col (each dict(u [3] ECF, ss (m), wid (m), bw, kctr, k1, k2, dk (cycles/m), window
-    (None, 'hann', 'taylor' or 'sva'))), start (the collection start, as created), duration (s), arp [3, n] (the
+    (None, 'hann', 'taylor', 'sva' or ('hamming', a)))), start (the collection start, as created), duration (s), arp [3, n] (the
     polynomial coefficients of X, Y and Z in t), f0, f1 (Hz), pol ('V:V' or 'UNKNOWN'), t0, t1 (the processed
     times, s), autofocus ('NO', 'GLOBAL' or 'SV'))."""
     wgt = {None: [el('WindowName', 'UNIFORM')], 'hann': [el('WindowName', 'HANNING')],
@@ -437,7 +437,9 @@ def build(f):
         return el(tag, [el('UVectECF', np.asarray(a['u'], np.float64)), el('SS', float(a['ss'])),
                         el('ImpRespWid', float(a['wid'])), el('Sgn', -1), el('ImpRespBW', float(a['bw'])),
                         el('KCtr', float(a['kctr'])), el('DeltaK1', float(a['k1'])), el('DeltaK2', float(a['k2'])),
-                        poly('DeltaKCOAPoly', [[float(a['dk'])]]), el('WgtType', wgt[a['window']])])
+                        poly('DeltaKCOAPoly', [[float(a['dk'])]]),
+                        el('WgtType', wgt[a['window']] if not isinstance(a['window'], tuple) else
+                           [el('WindowName', 'HAMMING'), el('Parameter', f"{a['window'][1]:g}", name='COEFFICIENT')])])
     pol = f['pol']
     arp = np.asarray(f['arp'], np.float64)
     root = el('SICD', [

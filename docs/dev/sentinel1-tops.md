@@ -124,6 +124,27 @@ can see it inside the processed band, about an eighth of the burst in IW2, which
 rather than to multiply zeros. The moving-SRP planner in `moving.py` assumes SRPs slower than the footprint (`_steer` recenters a sliding
 spotlight on the boresight); TOPS needs the other branch: SRPs at the beam center, which is where the band is.
 
+**Factorized backprojection as built (milestone 2).** `tops.ground_burst(method='factorized')` runs
+`patches.form_mosaic` with three hooks: the aperture weight of each final subaperture and tile, the track of
+phase centers, and a per-pulse range shift. The weight is not ESA's window. A factorized former's final subapertures
+average the weight over their length, so a window with a step at the band edge leaks; the former instead takes a flat
+weight over the processed band widened by a pad (30 percent each side), with raised-cosine edges over half the pad,
+and the window, the antenna pattern's inverse and the band limit are applied afterwards in the image's azimuth
+spectrum: the image is taken to baseband with the steering's sine at each line (`moving.baseband`), multiplied by
+W / G over the band (`moving.band_limit`), and the carrier restored. The track is the equivalent monostatic phase
+center (the midpoint of transmitter and receiver moved along the line of sight so the bistatic range is matched),
+which removes a constant phase the midpoint alone leaves. The chirp's Doppler range shift cannot be one shift per
+patch (it varies across a patch's band); it is applied to the baseband image as a shift along e2 per line (the band
+center's sine where the beam crosses the line) plus one proportional to azimuth frequency (`tops._doppler_shift`).
+Tiles of 16 pulses keep the final subapertures short against the band's edges, and patches of 256 by 256 pixels are
+the default (larger patches are faster and less accurate). The exact path uses the same steps, so the two differ
+only in formation. On S1 IW at the burst lengths ESA uses (about 1500 pulses), exact backprojection that skips the
+pulses whose beam misses a block of pixels is already cheap; see the study notes for the measured trade.
+
+**Pulse gating.** With a beam, the exact kernels skip whole blocks of pulses per block of pixels: the CPU kernel takes
+each point block's first and last pulse of the beam's span (`bp._beam_span`, evaluated on a coarse sample of the
+block), the CUDA kernel exits early for pulse chunks outside it. `FASTSAR_BEAM_GATE=0` turns it off.
+
 **Polar format and frequency-domain chains.** Polar format assumes one scene reference point for the whole
 aperture and a plane wavefront over the scene; a TOPS burst spans 20 km by 60 km with a reference point moving 20 km,
 so polar format applies only piecewise (patches with their own fixed reference and the pulses that see them), at a
@@ -148,9 +169,30 @@ bursts coherently is an option: it widens the band in overlaps but makes the imp
 The grid is FastSAR's default ground plane (along and across track, at a height or on a DEM), written as SICD and
 GeoTIFF like the other modes; per-subswath radiometry needs the elevation pattern (below).
 
-## API
+As built (milestone 2): `tops.write_ground(out, path)` writes the ground image as SICD (Grid.Type PLANE, one center
+of aperture time for the image: SICD's projection is exact on the plane and approximate off it), a GeoTIFF of the
+amplitude on a north-up map, and a JSON sidecar (bursts, burst IDs, the tiles' choice, corrections, notes).
+`tops.write_slc(burst, path)` writes one SLC burst as a complex GeoTIFF with ground control points and a JSON
+sidecar holding the grid and the deramp: the azimuth spectrum's center of each pixel from geometry (`tops.slc_doppler`:
+the Doppler where the steered beam center crosses it) and per sample its straight-line fit in zero-Doppler time, in
+the form of ESA's deramp function (kt and fdc about the burst's middle line). A SICD of the SLC (RGZERO grid with
+the varying DeltaKCOA) is not written yet.
 
-Now (milestone 1):
+**Elevation pattern and range spreading loss.** With ESA's AUX_CAL and AUX_INS products given
+(`form_sentinel1(aux_cal=, aux_ins=)`, or `slc_burst` and `ground_burst`), each pixel is multiplied by ESA's range
+gain correction (DAD 6.1.2, 9.5, 9.6; `sentinel1.range_gain`): the reciprocal of the complex elevation pattern with
+the square root taken of its modulus only, the pattern at the look angle from nadir less the antenna's roll (from the
+platform height by AUX_INS's roll steering law), times (R / 800 km)^(3/2). The roll law and our look angle reproduce
+the roll and elevation angles ESA annotates to 0.01 and 0.001 degrees, and ESA's annotated pattern is AUX_CAL's at
+those angles. Nothing is fetched; without the files the images keep both, and the notes say so.
+
+**Range calibration.** The internal delay estimated from the calibration packets leaves FastSAR's IW images short
+in slant range against surveyed corner reflectors by a constant common to S1A and S1D and to IW1, IW2 and IW3 (so
+not a decimation filter's delay). `sentinel1.RANGE_CALIBRATION` adds it back to the echoes' delays in IW and EW
+bursts (`read_sentinel1(range_calibration=True)`, the default; stripmap is unchanged until checked). The
+simulator's burst modes model the instrument the same way. The held-out passes test the value.
+
+## API
 
 ```python
 bursts = fastsar.io.sentinel1_bursts(safe)          # name, index, echoes, times, PRF, rank, steering rate
@@ -158,22 +200,22 @@ col, meta = fastsar.io.read_sentinel1(safe, swath='IW2', burst=7, meta=True, orb
 beam = fastsar.sentinel1.tops_beam(meta)            # ESA's band, Hamming 0.75, 12.3 m antenna, moving receiver
 img = fastsar.backproject(col['S'], meta['tx'], col['fmin'], col['df'], points, rcv=meta['rcv'], ref=meta['ref'],
                           beam=beam, window=False, backend='cuda')
+
+out = fastsar.form_sentinel1(safe, orbit=poeorb, grid='ground', spacing=(10, 5), method='exact',
+                             aux_cal=cal, aux_ins=ins)                     # all complete bursts of all subswaths
+fastsar.tops.write_ground(out, 'scene', formats=('sicd', 'geotiff'))
+slcs = fastsar.form_sentinel1(safe, orbit=poeorb, swaths=['IW2'], grid='slc')        # or annotation=<ESA file>
+fastsar.tops.write_slc(slcs[0], 'iw2_b0', meta=slcs[0]['meta'])
 ```
 
-`read_sentinel1` refuses an IW file without `burst=` and names `sentinel1_bursts`. `meta['burst']` holds the
-subswath, the steering fit and the residual centroid; `meta['beam']` the beam of each pulse; `meta['receive']` the
-receiver's velocity and reference delay.
-
-Planned (milestone 2):
-
-```python
-out = fastsar.form_sentinel1(safe, orbit=poeorb, swaths='all', bursts='all', grid='ground', spacing=10.0,
-                             height=None, dem=None, backend='auto', output='scene.sicd')
-slc = fastsar.form_sentinel1(safe, orbit=poeorb, swaths=['IW2'], bursts=[7], grid='slc')   # or grid=<annotation>
-```
-
-returning `form_cphd`'s dict (image, grid, notes) and writing SICD or GeoTIFF; `process_cphd`'s product chain
-(SIDD, remaps) on top.
+`read_sentinel1` refuses an IW or EW file without `burst=` and names `sentinel1_bursts`. `meta['burst']` holds the
+subswath, the steering fit, the residual centroid, the chirp, the window, the internal delay, the ascending node time,
+the relative orbit and ESA's burst ID (`sentinel1.burst_id`, DAD 9.25; from the manifest's ascending node).
+`meta['beam']` holds the beam of each pulse, `meta['receive']` the receiver's velocity and reference delay.
+`form_sentinel1(grid='ground')` returns `form_cphd`'s keys (image, origin, e1, e2, spx, spy, meta, band, bandwidth,
+window) plus timing, tiles (with each tile's bursts and seconds) and notes; `method='both'` forms every tile both ways
+and records the factorized-against-exact error per tile (for validation). `grid='slc'` returns one dict per burst
+(image, grid, burst, notes, meta).
 
 ## Validation
 
@@ -183,36 +225,43 @@ estimator, the burst listing and reader on a look-alike (`sim.write_sentinel1_to
 empty first RANK packets, addresses stepping with the steering and echoes weighted by the steered two-way pattern),
 three targets focusing at their positions with consistent phase on CPU, JAX and CUDA, the beam weight against its
 formula on every backend, the per-pixel receiver against receivers placed by fixed-point iteration, and the
-float32 backends against float64 on a grid at an IW SLC's spacing.
+float32 backends against float64 on a grid at an IW SLC's spacing. Milestone 2 adds: ESA's burst IDs of two real
+bursts, EW names and an EW look-alike's grid, the range calibration, the native SLC grid, one burst on a ground grid
+(the image-domain Doppler shift against the kernel's, factorized against exact), pulse gating against none, the SLC
+burst's azimuth spectrum centered where `slc_doppler` puts it and `write_slc` read back, ESA's range gain on AUX_CAL
+and AUX_INS look-alikes, and two bursts on one ground plane (both formers, the coherent sum over the overlap, SICD,
+GeoTIFF and sidecar read back).
 
 Real data: a development pair of one datatake (Level-0 and ESA's IW SLC, precise orbit) over a reflector array,
 compared pixel by pixel on ESA's grid (coherence, phase difference against a model of misregistration, amplitude
 ratio) and at the reflectors (positions against the surveyed ones and ESA's, widths, sidelobes). The results are in
-the study repository's notes. Release validation (milestone 3) adds held-out datatakes chosen and written down
-before any fix: other reflector sites and passes (each IW subswath, both pass directions, Sentinel-1A, 1C and 1D),
-EW, and the full suites on every backend.
+the study repository's notes. Release validation (milestone 3) runs the held-out datatakes chosen by the rule
+written before any milestone-2 fix (the study repository's `results/s1tops/HELDOUT_RULE.md`: eight collections drawn
+by metadata over IW and EW, S1A and S1C/D, both passes, reflector sites and land; pass criteria for the reader, the
+fast path, complex agreement with ESA, reflector positions and widths, and the wide-area product) and the full suites
+on every backend.
 
-## Decisions
+## Current defaults
 
-1. Azimuth window by default: ESA's (Hamming 0.75 over 327, 313, 314 Hz, antenna pattern divided out), so that the
-   SLC matches ESA's impulse response, or a FastSAR default (wider band, Taylor or uniform) for resolution.
-2. Elevation antenna pattern and range spreading loss: ESA applies both (the pattern complex, gain and phase, from
-   AUX_CAL). Leave the image uncompensated and say so, read AUX_CAL when given, or always fetch it.
-3. Corrections beyond ESA's: the per-pixel receiver (on by default now), the troposphere model (the raw readers
-   remove it by default; ESA's SLC keeps it), the range shift of the chirp's Doppler coupling (f_D c / (2 K_r), up
-   to about 0.4 m at IW burst edges; a per-pulse range offset in the kernel), solid earth tides and ionosphere (left
-   to the user; ESA distributes them separately as ETAD products). Which go in by default for the SLC grid and which for the ground product.
-4. The internal delay of Sentinel-1C and 1D: our replica combination gives 428.6 ns where ESA annotates 431.2 ns on
-   the development datatake. Keep the estimator and calibrate a per-mission offset only after reflector passes on
-   several datatakes, or adopt ESA's annotated value when an SLC is at hand.
-5. SLC grid: native (ESA's definitions from Level-0) as well as matching a given annotation, or only the latter.
-6. Overlaps: per-pixel selection (ESA's deburst) by default, coherent sum as an option.
-7. Formats: SICD per burst with a JSON sidecar of the TOPS deramping parameters, SICD and GeoTIFF for the ground
-   image; no SAFE writer.
-8. The fast path: factorized backprojection with the reference point at the beam center (CPU and CUDA in milestone
-   2, TPU in milestone 3), no frequency-domain TOPS chain.
-9. EW validation: ASF holds EW SLCs with their Level-0 (mostly Sentinel-1C over the Arctic and sea ice), but few
-   over reflector sites (two over the Delta Junction array since 2025). Validate EW by complex agreement with ESA's
-   EW SLC on a land scene, with or without an EW reflector pass.
-10. The held-out set for the release: the selection rule (sites, missions, subswaths, EW) to write down before any
-    fix of milestone 2.
+Taken for milestone 2; each may change.
+
+1. Azimuth window. On ESA's SLC grid, ESA's processing: Hamming 0.75 (0.70 for IW1, 0.50 for EW1) over ESA's bands
+   (327, 313, 314 Hz in IW; 233, 159, 156, 154, 159 Hz in EW), the antenna pattern divided out, so products compare
+   and interoperate. The ground image follows FastSAR's product defaults: unweighted over ESA's band, a window as an
+   option (`window=('hamming', 0.75)`).
+2. Elevation pattern and range spreading loss: applied when AUX_CAL and AUX_INS are given; nothing fetched;
+   uncompensated otherwise, stated in the notes.
+3. Corrections: receiver per pixel on; the chirp's Doppler range shift on; the troposphere model on for the ground
+   image and off on ESA's SLC grid (as ESA's SLCs keep it); tides and ionosphere left to the user.
+4. Internal delay: our estimator, plus `sentinel1.RANGE_CALIBRATION` (one value for all missions, from the reflector
+   passes of milestone 2); ESA's annotated value when an SLC annotation is given (`internal_delay=<annotation>`),
+   without the calibration.
+5. SLC grid: both, native from Level-0 by ESA's definitions (burst IDs) and matching a given annotation.
+6. Overlaps: per-pixel selection like ESA's deburst; coherent sum with `overlap='sum'`.
+7. Formats: SICD and GeoTIFF for the ground image with a JSON sidecar; per SLC burst a complex GeoTIFF and a JSON
+   sidecar with the deramp (SICD of the SLC burst later); no SAFE writer.
+8. Fast path: factorized backprojection with the reference point at the beam center; no frequency-domain TOPS chain.
+   `form_sentinel1` defaults to exact backprojection (with pulse gating), which on S1 IW bursts is as fast or faster.
+9. EW validation: the Delta Junction (Alaska) pairs and one EW pair over land with structure (Svalbard).
+10. Held-out set: the rule and the draw are in the study repository (`results/s1tops/HELDOUT_RULE.md`), committed
+    before any milestone-2 fix.

@@ -1279,6 +1279,56 @@ def _sentinel1_data(path, polarization):
     return np.memmap(s, np.uint8, 'r'), s
 
 
+def sentinel1_manifest(path):
+    """Fields of a Sentinel-1 Level-0 product's manifest.safe (path: the .SAFE directory, its zip, or a file in the
+    directory): dict(anx: GPS seconds of the ascending node, relative_orbit, absolute_orbit, mode, pass), with None
+    for what is missing (or for a file with no manifest beside it)."""
+    import os
+    import re
+    import zipfile
+    s = str(path)
+    txt = None
+    if s.lower().endswith('.zip'):
+        with zipfile.ZipFile(s) as z:
+            m = [n for n in z.namelist() if n.endswith('manifest.safe')]
+            txt = z.read(m[0]).decode('utf-8', 'replace') if m else None
+    else:
+        d = s if os.path.isdir(s) else os.path.dirname(os.path.abspath(s))
+        f = os.path.join(d, 'manifest.safe')
+        txt = open(f, encoding='utf-8', errors='replace').read() if os.path.exists(f) else None
+    out = dict(anx=None, relative_orbit=None, absolute_orbit=None, mode=None, pass_=None)
+    if txt is None:
+        return out
+    g = lambda pat: (re.search(pat, txt).group(1) if re.search(pat, txt) else None)
+    anx = g(r'<s1:ascendingNodeTime>([^<]+)<')
+    if anx:
+        out['anx'] = gps_seconds(anx)
+    for k, pat in (('relative_orbit', r'relativeOrbitNumber type="start">(\d+)<'), ('absolute_orbit', r'orbitNumber type="start">(\d+)<')):
+        v = g(pat)
+        out[k] = int(v) if v else None
+    out['mode'] = g(r'<s1sar:mode>([^<]+)<')
+    out['pass_'] = g(r'<s1:pass>([^<]+)<')
+    return out
+
+
+def gps_seconds(utc):
+    """GPS seconds (the packets' time scale, from 1980-01-06) of a UTC time 'YYYY-MM-DDThh:mm:ss.ffffff[Z]' after
+    2017 (GPS - UTC = 18 s)."""
+    t = np.datetime64(str(utc).rstrip('Z'), 'ns')
+    return float((t - np.datetime64('1980-01-06T00:00:00', 'ns')) / np.timedelta64(1, 's')) + 18.0
+
+
+def sentinel1_slc_delay(annotation):
+    """The internal time delay (s) an ESA Sentinel-1 SLC annotation file records (replicaInformation/referenceReplica/
+    timeDelay): read_sentinel1(internal_delay=<that file>) removes it instead of the estimate."""
+    import xml.etree.ElementTree as ET
+    r = ET.parse(annotation).getroot()
+    e = r.find('generalAnnotation/replicaInformationList/replicaInformation/referenceReplica/timeDelay')
+    if e is None:
+        raise ValueError(f'{annotation}: no replicaInformation/referenceReplica/timeDelay')
+    return float(e.text)
+
+
 def sentinel1_bursts(path, polarization=None):
     """The bursts of a Sentinel-1 Level-0 product (a .SAFE directory, its zip or one measurement .dat file) as
     fastsar.sentinel1.bursts lists them, without the packet arrays: dict(name ('IW1', ...), swath (number), index
@@ -1296,7 +1346,8 @@ def sentinel1_bursts(path, polarization=None):
 
 
 def read_sentinel1(path, polarization=None, meta=False, height=None, band_margin=1.0, block=512, pulses=None, swath=None,
-                   internal_delay=None, troposphere='model', reference_range=None, orbit=None, burst=None):
+                   internal_delay=None, troposphere='model', reference_range=None, orbit=None, burst=None,
+                   range_calibration=True):
     """A Sentinel-1 Level-0 product (a .SAFE directory or its zip, or one measurement .dat file) as read_cphd returns
     a CPHD: the echo packets of one polarization (default the first measurement file; 'HH', 'HV', 'VV' or 'VH'
     picks the file), decoded (fastsar.sentinel1: FDBAQ, BAQ or bypass), range compressed with the replica of the
@@ -1308,8 +1359,10 @@ def read_sentinel1(path, polarization=None, meta=False, height=None, band_margin
     pulses: (first, last) packet indices among the echo packets to read a part of the collection. swath: the swath
     number to keep when the file holds several (default the most frequent). internal_delay: the instrument's
     internal time delay (s, two way) subtracted from the echoes' delays as ESA's processor subtracts it; default
-    estimated from the product's calibration packets (fastsar.sentinel1.internal_delay, about 0.43 us), 0 none.
-    troposphere: 'model' (default) removes the standard atmosphere's delay (troposphere_delay), None keeps it (ESA's
+    estimated from the product's calibration packets (fastsar.sentinel1.internal_delay, about 0.43 us), 0 none, or
+    the path of an ESA SLC annotation file to take ESA's value (sentinel1_slc_delay). range_calibration: in IW and
+    EW bursts with the estimated internal delay, add fastsar.sentinel1.RANGE_CALIBRATION (the offset found against
+    surveyed corner reflectors) to the echoes' delays; False leaves the estimate alone. troposphere: 'model' (default) removes the standard atmosphere's delay (troposphere_delay), None keeps it (ESA's
     products do). reference_range: as read_nisar. orbit: state vectors in place of the packets' own records (which
     agree with ESA's precise orbit to 1.4 m on a 2014 datatake): the path of an ESA orbit file (AUX_POEORB or
     AUX_RESORB .EOF, fastsar.sentinel1.orbit_from_file) or (time, position, velocity) in GPS seconds and ECEF.
@@ -1398,9 +1451,18 @@ def read_sentinel1(path, polarization=None, meta=False, height=None, band_margin
             notes.append('no calibration packets: the internal time delay is not removed')
         else:
             notes.append(f'internal time delay {internal_delay * 1e9:.1f} ns from {ncal} calibration packets removed')
+    elif isinstance(internal_delay, (str, bytes)) or hasattr(internal_delay, '__fspath__'):
+        internal_delay = sentinel1_slc_delay(internal_delay)
+        notes.append(f'internal time delay {internal_delay * 1e9:.1f} ns from the SLC annotation removed')
     else:
         internal_delay = float(internal_delay)
         notes.append(f'internal time delay {internal_delay * 1e9:.1f} ns removed' if internal_delay else 'no internal time delay removed')
+        range_calibration = False
+    if range_calibration and tops and notes[-1].endswith('calibration packets removed'):
+        mission = base.split('-')[0].upper()
+        cal = s1.RANGE_CALIBRATION.get(mission, s1.RANGE_CALIBRATION['default'])
+        internal_delay = internal_delay - cal
+        notes.append(f'range calibration {cal * 1e9:+.2f} ns ({cal * s1.C / 2:+.2f} m) added to the echo delays')
     # two-way delay of sample 0 after that pulse: the window opens SWST after the transmit event, the decimation
     # filter's transient is dropped, and the instrument's internal delay makes echoes arrive late
     tau0 = rank * pri + swst + s1.T_SUPPRESSED - internal_delay
@@ -1445,8 +1507,18 @@ def read_sentinel1(path, polarization=None, meta=False, height=None, band_margin
     info = dict(tx_time=tx_time, rcv_time=tx_time + tau_ref, pulses=(int(echo[0]), int(echo[-1]) + 1), polarization=pol, channel=pol,
                 channel_index=0, mode='TOPS' if tops else 'STRIPMAP', start=f'GPS {tx_time[0]:.6f} s', collector=base.split('-')[0].upper(),
                 core_name=base.rsplit('.', 1)[0])
+    info['orbit'] = (ot, op, ov)                   # the state vectors used (GPS seconds, ECF), for zero-Doppler geometry
     if binfo is not None:
+        man = sentinel1_manifest(path)
+        t_mid = 0.5 * (binfo['t0'] + binfo['t1'])
+        mode = binfo['name'][:2]
         info['burst'] = dict(swath=swath, name=binfo['name'], index=int(burst), echoes=binfo['n'], complete=binfo['complete'],
+                             chirp_rate=txprr, chirp_length=txpl, fs=fs, samples=n, t_first=binfo['t0'], t_last=binfo['t1'],
+                             t_mid=t_mid, window=(float((rank * pri + swst + s1.T_SUPPRESSED).min() - internal_delay),
+                                                   float((rank * pri + swst + s1.T_SUPPRESSED).max() - internal_delay)),
+                             internal_delay=float(internal_delay), anx=man['anx'], relative_orbit=man['relative_orbit'],
+                             burst_id=(s1.burst_id(t_mid, man['anx'], man['relative_orbit'], mode)
+                                       if man['anx'] is not None and man['relative_orbit'] is not None and mode in s1.BURST_CYCLE else None),
                              steering=binfo['steering'], prf=1.0 / binfo['pri'], rank=binfo['rank'],
                              residual_doppler=beam.pop('residual_doppler'), coherence=beam.pop('coherence'))
     out = _assemble(S, tx_pos, rcv_pos, srp, fmin, df, notes, None, meta, info)

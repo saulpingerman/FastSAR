@@ -298,7 +298,16 @@ def sicd_meta(out):
         if k1 < -half * (1 + 1e-9) or k2 > half * (1 + 1e-9):
             k1, k2 = -half, half
         k1, k2 = max(k1, -half), min(k2, half)
-        return dict(u=u, ss=ss, wid=width[w] / bw, bw=bw, kctr=kctr, k1=k1, k2=k2, dk=dk, window=w)
+        if w in width:
+            wid = width[w]
+        else:                                       # ('hamming', a) or a coefficient a: a + (1 - a) cos(2 pi x)
+            a_ = float(w[1] if isinstance(w, (tuple, list)) else w)
+            x = np.linspace(-0.5, 0.5, 4097)
+            k = np.linspace(0, 2, 20001)
+            h = np.abs(np.trapezoid((a_ + (1 - a_) * np.cos(2 * np.pi * x))[None] * np.cos(2 * np.pi * k[:, None] * x[None]), x, axis=1))
+            wid = 2 * k[np.argmax(h < h[0] / np.sqrt(2))]
+            w = ('hamming', a_)
+        return dict(u=u, ss=ss, wid=wid / bw, bw=bw, kctr=kctr, k1=k1, k2=k2, dk=dk, window=w)
     pol = meta.get('polarization')
     pol = f'{pol[0]}:{pol[1]}' if pol else 'UNKNOWN'
     mode = str(meta.get('mode') or '').upper()

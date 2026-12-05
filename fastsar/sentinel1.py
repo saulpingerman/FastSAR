@@ -38,7 +38,12 @@ SIGNAL_TYPES = {0: 'echo', 1: 'noise', 8: 'tx cal', 9: 'rx cal', 10: 'epdn cal',
 SIGNAL_TYPES_CD = {0: 'echo', 1: 'noise', 8: 'tx cal', 9: 'rx cal', 10: 'epdn cal', 11: 'tx cal iso'}
 # the swath numbers of the echo packets of the burst modes (the IW subswaths as the 2026 datatakes number them; the
 # calibration packets between bursts carry other numbers)
-SWATH_NAMES = {10: 'IW1', 11: 'IW2', 12: 'IW3'}
+SWATH_NAMES = {10: 'IW1', 11: 'IW2', 12: 'IW3', 20: 'EW1', 21: 'EW2', 22: 'EW3', 23: 'EW4', 24: 'EW5'}
+# ESA's burst cycle and the time from the ascending node to the first burst cycle of the burst ID grid (Level 1
+# Detailed Algorithm Definition, table 9-7), s, and the orbit's repeat period over its 175 orbits
+BURST_CYCLE = {'IW': 2.758273, 'EW': 3.038376}
+BURST_ID_PRE = {'IW': 2.299849, 'EW': 2.299970}
+ORBIT_PERIOD = 12 * 24 * 3600 / 175
 # the azimuth steering per azimuth beam address (rad): the addresses of a TOPS burst step by one at a uniform rate,
 # and the ratio of ESA's annotated steering rate (IW SLC productInformation/azimuthSteeringRate) to that rate is
 # 0.0079998, 0.0080000 and 0.0080003 degrees per address for IW1 to IW3 on an S1D datatake of 2026
@@ -409,6 +414,13 @@ def chirp(tx_start_frequency, tx_ramp_rate, tx_pulse_length, fs):
 CAL_TYPES = {8: 'tx', 9: 'rx', 10: 'epdn', 11: 'ta', 12: 'apdn'}
 # the peak delays the replica reconstruction combines, with their signs: Sentinel-1A and 1B tx + rx + ta - epdn - apdn;
 # Sentinel-1C and 1D, which lack the ta and apdn pulses, tx + rx - epdn
+# Two-way delay (s) added to every echo after the internal delay estimated from the calibration packets
+# (io.read_sentinel1(range_calibration=True)): the mean slant-range offset of surveyed corner reflectors in
+# FastSAR's images of three IW passes (S1A and S1D, IW1 to IW3, 2026), the modeled troposphere and a global
+# ionosphere map's delay removed, was -0.49 m with a pass-to-pass spread of 0.1 m, the same for both missions
+# within it. One value for every mission until passes of each say otherwise.
+RANGE_CALIBRATION = {'default': 3.27e-9}
+
 REPLICA_AB = {8: 1, 9: 1, 11: 1, 10: -1, 12: -1}
 REPLICA_CD = {8: 1, 9: 1, 10: -1}
 
@@ -464,9 +476,25 @@ def internal_delay(data, hdr, echo_packet, max_packets=64, mission=None):
 # ESA's azimuth processing bandwidth of IW SLC products (Hz; the annotation's azimuthProcessing/processingBandwidth,
 # IPF 3.x), the default band of tops_beam
 IW_AZIMUTH_BANDWIDTH = {'IW1': 327.0, 'IW2': 313.0, 'IW3': 314.0}
+# ESA's processing of IW and EW SLCs (the annotations of IPF 3.x products of 2026: processed azimuth band in Hz,
+# azimuth and range Hamming coefficients), and the SLC grids (azimuth time interval, range sampling rate)
+ESA_PROCESSING = {'IW1': (327.0, 0.70, 0.75), 'IW2': (313.0, 0.75, 0.75), 'IW3': (314.0, 0.75, 0.75),
+                  'EW1': (233.0, 0.50, 0.60), 'EW2': (159.0, 0.75, 0.75), 'EW3': (156.0, 0.75, 0.75),
+                  'EW4': (154.0, 0.75, 0.75), 'EW5': (159.0, 0.75, 0.75)}
+AZIMUTH_BANDWIDTH = {k: v[0] for k, v in ESA_PROCESSING.items()}
+SLC_GRID = {'IW': (2.0555563e-3, 12.0 / 7.0 * F_REF), 'EW': (2.919194958309765e-3, 2.0 / 3.0 * F_REF)}
 
 
-def tops_beam(meta, bandwidth=None, window=0.75, antenna_length=12.3, moving_receiver=True):
+def burst_id(t_mid, t_anx, relative_orbit, mode='IW'):
+    """ESA's relative burst ID (Level 1 Detailed Algorithm Definition, 9.25): 1 + floor((dt - T_pre) / T_cycle) with
+    dt = t_mid - t_anx + (relative_orbit - 1) T_orbit, t_mid the burst's mid sensing time and t_anx the ascending node
+    time (both in seconds on one scale), T_orbit = 12 days / 175. The absolute ID takes the absolute orbit number in
+    place of the relative one."""
+    dt = float(t_mid) - float(t_anx) + (int(relative_orbit) - 1) * ORBIT_PERIOD
+    return int(1 + np.floor((dt - BURST_ID_PRE[mode]) / BURST_CYCLE[mode]))
+
+
+def tops_beam(meta, bandwidth=None, window=0.75, antenna_length=12.3, moving_receiver=True, doppler_shift=True):
     """fastsar.backproject's beam argument for a TOPS burst read by io.read_sentinel1(..., burst=k, meta=True): each
     pulse weighs a pixel by the pixel's place in the steered beam, the window spanning the band of look angles in
     which a target's Doppler sweeps `bandwidth` Hz (default ESA's processed band of the subswath,
@@ -477,13 +505,189 @@ def tops_beam(meta, bandwidth=None, window=0.75, antenna_length=12.3, moving_rec
     m), as ESA's processor divides the band by its azimuth antenna pattern; None leaves the pattern in.
     moving_receiver: each pixel's receiver is taken where the platform is when that pixel's echo arrives (the reader
     takes it at the mid-swath delay, about 1.5 m of track from where it is for the near and far ends of an IW
-    subswath)."""
+    subswath). doppler_shift: each pulse's echo is read where its Doppler shift moves the compressed chirp, by
+    -f_D c / (2 K_r) for Doppler f_D and chirp rate K_r (up to about 0.4 m at the ends of an IW burst; ESA's
+    processor leaves it in its products)."""
     b = meta['beam']
     if bandwidth is None:
-        bandwidth = IW_AZIMUTH_BANDWIDTH[meta['burst']['name']]
+        if meta['burst']['name'] not in AZIMUTH_BANDWIDTH:
+            raise ValueError(f"no default processed band for {meta['burst']['name']}: pass bandwidth= (Hz)")
+        bandwidth = AZIMUTH_BANDWIDTH[meta['burst']['name']]
     c0, c1 = b['band']
     out = dict(d=b['d'], s=b['s'], width=(bandwidth * c0, bandwidth * c1), window=float(window),
                antenna=0.0 if not antenna_length else float(antenna_length) * F_CARRIER / 299792458.0)
     if moving_receiver and 'receive' in meta:
         out.update(rcv_vel=meta['receive']['vel'], rcv_delay=meta['receive']['delay'])
+    if doppler_shift:
+        # f_D = 2 |v| sin / lambda, so the envelope moves by -sin |v| f_c / K_r: m per unit of the look angle's sine
+        out['range_shift'] = b['speed'] * F_CARRIER / float(meta['burst']['chirp_rate'])
     return out
+
+
+def mosaic_beam(beam, tx, rcv=None):
+    """The steered beam of tops_beam as NumPy functions for patches.form_mosaic: (u, w) with u(idx, points [m, 3]) ->
+    [len(idx), m] the pixels' place in the band of each pulse idx (|u| <= 1/2 inside: form_mosaic's beam with
+    umax=0.5) and w(idx, points) the weight backproject's beam applies (the window over the band, divided by the
+    antenna pattern, zero outside), tx and rcv [P, 3] the transmit and receive positions in the points' frame."""
+    d, s = np.asarray(beam['d'], np.float64), np.asarray(beam['s'], np.float64)
+    w0, w1 = beam['width'] if np.ndim(beam['width']) else (beam['width'], 0.0)
+    a, ant = float(beam.get('window', 1.0)), float(beam.get('antenna', 0.0) or 0.0)
+    edge = float(beam.get('edge', 0.0) or 0.0)
+    tx = np.asarray(tx, np.float64)
+    rcv = None if rcv is None else np.asarray(rcv, np.float64)
+
+    def geometry(idx, pts):
+        pts = np.asarray(pts, np.float64)
+        u1 = pts[None, :, :] - tx[idx][:, None, :]
+        r1 = np.linalg.norm(u1, axis=-1)
+        sn = (u1 * d[idx][:, None, :]).sum(-1) / r1
+        R = r1
+        if rcv is not None:
+            u2 = pts[None, :, :] - rcv[idx][:, None, :]
+            r2 = np.linalg.norm(u2, axis=-1)
+            sn = 0.5 * (sn + (u2 * d[idx][:, None, :]).sum(-1) / r2)
+            R = 0.5 * (r1 + r2)
+        return sn - s[idx][:, None], R
+
+    def u(idx, pts):
+        ds, R = geometry(idx, pts)
+        return ds / (w0 + w1 * R)
+
+    def w(idx, pts):
+        ds, R = geometry(idx, pts)
+        x = ds / (w0 + w1 * R)
+        if edge > 0:
+            au = np.abs(x) - (0.5 - edge)
+            out = np.where(np.abs(x) <= 0.5, np.where(au <= 0, 1.0, 0.5 * (1 + np.cos(np.pi * np.clip(au, 0, None) / edge))), 0.0)
+        else:
+            out = np.where(np.abs(x) <= 0.5, a + (1 - a) * np.cos(2 * np.pi * x), 0.0)
+        if ant > 0:
+            out = out / np.sinc(ant * ds) ** 2
+        return out
+    return u, w
+
+
+def mosaic_track(meta, moving_receiver=True):
+    """patches.form_mosaic's track for a burst read with meta=True: center [3] (local frame) -> equivalent monostatic
+    phase centers [P, 3]: the point midway between each pulse's transmitter and its receiver (at the time the
+    center's echo arrives with moving_receiver; the reader takes the receiver at the mid-swath delay, 1.5 m of track
+    from where it is at either end of an IW subswath), moved along the line of sight so that its distance to the
+    center is the mean of the two legs' (the bistatic range exceeds the midpoint's by b^2 / (8 R), 0.3 mm or 0.07 rad
+    at C band for the 44 m between transmitter and receiver of an IW pulse)."""
+    tx, rcv = np.asarray(meta['tx'], np.float64), np.asarray(meta['rcv'], np.float64)
+    vel, rdel = np.asarray(meta['receive']['vel'], np.float64), np.asarray(meta['receive']['delay'], np.float64)
+
+    def track(c):
+        c = np.asarray(c, np.float64)
+        r1 = np.linalg.norm(c - tx, axis=1)
+        rx = rcv
+        if moving_receiver:
+            dtau = (r1 + np.linalg.norm(c - rcv, axis=1)) / 299792458.0 - rdel
+            rx = rcv + vel * dtau[:, None]
+        mid = 0.5 * (tx + rx)
+        w = c - mid
+        rm = np.linalg.norm(w, axis=1)
+        delta = 0.5 * (r1 + np.linalg.norm(c - rx, axis=1)) - rm
+        return mid - (delta / rm)[:, None] * w
+    return track
+
+
+def mosaic_range_shift(meta, beam):
+    """patches.form_mosaic's range_shift for tops_beam's beam: center [3] -> the shift of the echoes' envelope (m) at
+    the center's band center (range_shift times the sine of the look angle where the steered beam crosses it), or 0
+    where the burst's beam does not cross it."""
+    if beam.get('range_shift') is None:
+        return None
+    u, _ = mosaic_beam(beam, meta['tx'], meta['rcv'])
+    tx, d = np.asarray(meta['tx'], np.float64), np.asarray(beam['d'], np.float64)
+    k = np.broadcast_to(np.asarray(beam['range_shift'], np.float64), (len(tx),))
+
+    def shift(c):
+        c = np.asarray(c, np.float64)
+        g = u(slice(None), c[None])[:, 0]
+        i = np.nonzero(np.diff(np.sign(g)))[0]
+        if len(i) == 0:
+            return 0.0
+        i = int(i[0])
+        f = g[i] / (g[i] - g[i + 1])
+        w = c - tx[i:i + 2]
+        sn = (w * d[i:i + 2]).sum(1) / np.linalg.norm(w, axis=1)
+        return float((k[i] * sn[0]) * (1 - f) + (k[i + 1] * sn[1]) * f)
+    return shift
+
+
+def _aux_xml(path, kind):
+    """The XML text of an ESA auxiliary product (a .SAFE directory, its zip, or the XML file); kind 'cal' or 'ins'."""
+    import os
+    import zipfile
+    s = str(path)
+    if s.lower().endswith('.zip'):
+        with zipfile.ZipFile(s) as z:
+            n = [x for x in z.namelist() if x.endswith('.xml') and f'aux-{kind}' in os.path.basename(x)]
+            return z.read(n[0]).decode('utf-8', 'replace')
+    if os.path.isdir(s):
+        import glob
+        n = glob.glob(os.path.join(s, 'data', f'*aux-{kind}*.xml'))
+        return open(n[0], encoding='utf-8', errors='replace').read()
+    return open(s, encoding='utf-8', errors='replace').read()
+
+
+def read_aux_cal(path):
+    """The elevation antenna patterns of an ESA AUX_CAL product: dict {(swath, polarisation): (angles [n] deg about
+    the antenna's boresight, complex values [n])}, as ESA's processor reads them (Level 1 Detailed Algorithm
+    Definition, 9.5: the pattern at the elevation angle less the roll)."""
+    import xml.etree.ElementTree as ET
+    r = ET.fromstring(_aux_xml(path, 'cal'))
+    out = {}
+    for c in r.iter('calibrationParams'):
+        e = c.find('elevationAntennaPattern')
+        if e is None:
+            continue
+        v = np.array(e.find('values').text.split(), np.float64)
+        v = v[0::2] + 1j * v[1::2]
+        inc = float(e.find('elevationAngleIncrement').text)
+        out[(c.find('swath').text, c.find('polarisation').text)] = ((np.arange(len(v)) - (len(v) - 1) / 2) * inc, v)
+    return out
+
+
+def read_aux_ins(path):
+    """Parameters of an ESA AUX_INS product: dict(roll=(reference angle deg, reference height m, sensitivity deg/m),
+    swst_bias s, azimuth_time_bias s, radar_frequency Hz, delta_tx_latch s, delta_t_suppr s). The antenna's roll
+    at platform height h is reference angle - sensitivity (h - reference height)."""
+    import re
+    t = _aux_xml(path, 'ins')
+    g = lambda tag: float(re.search(rf'<{tag}>([^<]+)<', t).group(1))
+    return dict(roll=(g('referenceAntennaAngle'), g('referenceHeight'), g('rollSteeringSensitivity')), swst_bias=g('swstBias'),
+                azimuth_time_bias=g('azimuthTimeBias'), radar_frequency=g('radarFrequency'), delta_tx_latch=g('deltaTXLatch'),
+                delta_t_suppr=g('deltaTSuppr'))
+
+
+def range_gain(meta, points, aux_cal, aux_ins, polarisation, reference_range=800e3, spreading=True):
+    """ESA's range-dependent gain correction at points [..., 3] (local frame) of a burst (Level 1 Detailed Algorithm
+    Definition, 6.1.2, 9.5, 9.6): the reciprocal of the complex elevation antenna pattern with the square root taken
+    of its modulus only, the pattern (aux_cal: read_aux_cal's dict or a path) at the look angle from nadir at the
+    burst's middle pulse less the roll (aux_ins: read_aux_ins's dict or a path; the roll from the platform's height),
+    and with spreading the range spreading loss (R / reference_range)^(3/2) in amplitude. -> complex [...]."""
+    from .io import local_to_ecf, ecf_to_geodetic
+    cal = read_aux_cal(aux_cal) if not isinstance(aux_cal, dict) else aux_cal
+    ins = read_aux_ins(aux_ins) if not isinstance(aux_ins, dict) else aux_ins
+    key = (meta['burst']['name'], str(polarisation).upper())
+    if key not in cal:
+        raise ValueError(f'the AUX_CAL product has no elevation pattern for {key}')
+    ang, val = cal[key]
+    P = len(meta['tx'])
+    a = local_to_ecf(0.5 * (np.asarray(meta['tx'][P // 2]) + np.asarray(meta['rcv'][P // 2])), meta)
+    lat, lon, h = ecf_to_geodetic(a)
+    ref, href, sens = ins['roll']
+    roll = ref - sens * (h - href)
+    la, lo = np.radians(lat), np.radians(lon)
+    up = np.array([np.cos(la) * np.cos(lo), np.cos(la) * np.sin(lo), np.sin(la)])
+    X = local_to_ecf(np.asarray(points, np.float64), meta)
+    w = X - a
+    R = np.linalg.norm(w, axis=-1)
+    look = np.degrees(np.arccos(np.clip(-(w @ up) / R, -1, 1)))
+    gpat = np.interp(look - roll, ang, val.real) + 1j * np.interp(look - roll, ang, val.imag)
+    corr = np.exp(-1j * np.angle(gpat)) / np.sqrt(np.abs(gpat))
+    if spreading:
+        corr = corr * (R / reference_range) ** 1.5
+    return corr

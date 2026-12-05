@@ -19,6 +19,8 @@ from . import planes, weighting, remap, sidd, resample, rgiqe, moving, stack  # 
 from . import terrain, quick  # noqa: F401
 from .stack import process_stack  # noqa: F401
 from .quick import quicklook  # noqa: F401
+from . import sentinel1, tops  # noqa: F401
+from .tops import form_sentinel1  # noqa: F401
 from .memory import MemoryWarning  # noqa: F401
 
 __all__ = ['form_image', 'available_backends', 'ImageFormer', 'ExactFormer', 'form_cphd', 'process_cphd', 'process_stack', 'quicklook', 'backproject', 'plane_points',

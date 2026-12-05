@@ -19,16 +19,45 @@ was published on PyPI.
   `sentinel1.tops_beam(meta)` builds it with ESA's processing parameters.
 - `sim.write_sentinel1_tops`: an IW Level-0 look-alike with bursts of several subswaths, stepped beam addresses and
   echoes weighted by the steered pattern; `sim.write_sentinel1(bursts=, aba=, gain=)` and `sim.raw_echoes(gain=)`.
+- `fastsar.form_sentinel1(path, grid='ground'|'slc')`: every complete burst of every IW or EW subswath of a
+  Level-0 product formed onto one ground plane (each pixel from the burst and subswath it lies most centrally in, as
+  ESA's deburst and merge; `overlap='sum'` adds overlapping bursts coherently), in tiles, by exact or factorized
+  backprojection (`method='both'` records the error of one against the other per tile); or each burst on its SLC
+  grid, native by ESA's definitions (`tops.native_grid`: lines on the burst cycle's grid from the ascending node,
+  ESA's sampling rates) or matching an ESA annotation, with ESA's processing (`tops.slc_burst`).
+- `fastsar.tops`: `ground_burst` (one burst on a ground grid; the window, antenna pattern and band limit applied in
+  the image's azimuth spectrum, the chirp's Doppler range shift in the image), `slc_burst`, `zero_doppler_grid`,
+  `native_grid`, `annotation_grid`, `scores`, `slc_doppler` (each SLC pixel's azimuth spectrum center and ESA's
+  deramp form), `write_ground` (SICD, GeoTIFF, JSON sidecar) and `write_slc` (complex GeoTIFF with ground control
+  points, JSON sidecar with the grid and deramp).
+- Sentinel-1 EW (EW1 to EW5) bursts. ESA's burst ID of each burst (`sentinel1.burst_id`, from the manifest's
+  ascending node time and relative orbit: `io.sentinel1_manifest`). `sentinel1.ESA_PROCESSING` (ESA's bands and
+  windows per subswath) and `sentinel1.SLC_GRID`.
+- ESA's elevation antenna pattern and range spreading loss corrections from AUX_CAL and AUX_INS
+  (`sentinel1.read_aux_cal`, `read_aux_ins`, `range_gain`; `form_sentinel1(aux_cal=, aux_ins=)`).
+- `sentinel1.tops_beam(doppler_shift=True)`: the chirp's range-Doppler coupling as a per-pulse range shift in the
+  beam kernels (`beam['range_shift']`), and a raised-cosine edge for the beam window (`beam['edge']`); C++, CUDA, JAX.
+  The beam kernels skip the pulses whose beam misses a block of pixels (`FASTSAR_BEAM_GATE=0` turns it off).
+- `patches.form_mosaic(weight=, track=, range_shift=)`: a caller's aperture weight, phase-center track and per-pulse
+  range shift.
+- `io.read_sentinel1(internal_delay=<SLC annotation>)` takes ESA's annotated internal delay
+  (`io.sentinel1_slc_delay`); `range_calibration=True` (the default) adds `sentinel1.RANGE_CALIBRATION` to the
+  echoes' delays in IW and EW bursts, a constant found against surveyed corner reflectors.
+- `products.sicd_meta` writes Hamming weights (`window=('hamming', a)`) with their impulse response width.
 
 ### Changed
 
 - The Sentinel-1 carrier is ESA's 5.405000454334350 GHz (was 5.405 GHz).
+- `bp.range_compress` uses scipy's FFT with all threads for NumPy input.
+- `sim.write_sentinel1` in burst modes delays the echoes by the calibration packets' delay less
+  `sentinel1.RANGE_CALIBRATION`, as the reader models the instrument.
 - The internal delay of Sentinel-1C and 1D combines the tx, rx and epdn calibration pulses (they have no ta and apdn
   pulses, and signal type 11 is their tx isolation pulse); calibration pulses of another pulse length are used when
   none has the echoes' (IW). `read_sentinel1` refuses an IW subswath without `burst=`.
 
 ### Fixed
 
+- `sim.simulate` retries finufft with a looser tolerance when finufft 2.6 refuses the requested one.
 - `fastsar.backproject` on CUDA and JAX: a grid of points [n0, n1, 3] is grouped into tiles of its own indices
   (256 points, about square in metres) instead of Morton order, whose blocks could straddle the curve's jumps and
   hold points kilometres apart in float32 offsets; on an IW burst's grid (38 million points over 21 by 60 km) the
