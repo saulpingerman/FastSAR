@@ -3,7 +3,8 @@
 The phase history follows the CPHD convention of motion compensation to the
 scene center:  S[p, k] = sum_n sigma_n exp(-j 4 pi f_k dR_pn / c)  with
 dR_pn = |x_n - a_p| - |a_p|.  It is synthesised with a type-1 NUFFT per pulse
-(finufft), which is exact to the requested tolerance and makes million-scatterer
+(finufft), which is exact to the tolerance asked for (1e-12, or the number of
+samples times machine epsilon where that is larger) and makes million-scatterer
 clutter scenes cheap.
 """
 from dataclasses import dataclass
@@ -71,10 +72,13 @@ def delta_range(ant, pos):
 
 
 def simulate(col, pos, amp, eps=1e-12, nthreads=0):
-    """Phase history [Np, K] complex128 via one type-1 NUFFT per pulse."""
+    """Phase history [Np, K] complex128 via one type-1 NUFFT per pulse. eps: the tolerance asked of the NUFFT,
+    raised to K times machine epsilon where it is smaller: the rounding of the phases limits a transform of K modes
+    to about that. At 24,000 samples finufft 2.5 returned 2e-12 where 1e-12 was asked, and finufft 2.6 refuses
+    a tolerance below 0.35 K times machine epsilon (1.9e-12 there) in place of returning less than was asked."""
     import finufft
     out = np.empty((col.Np, col.K), np.complex128)
-    kw = dict(eps=eps, isign=-1)
+    kw = dict(eps=max(float(eps), col.K * float(np.finfo(np.float64).eps)), isign=-1)
     if nthreads:
         kw['nthreads'] = nthreads
     r0 = np.linalg.norm(col.ant, axis=1)
