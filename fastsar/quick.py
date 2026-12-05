@@ -101,6 +101,7 @@ AUTO_CUDA_FIRST_SAMPLES = 100_000_000
 # 1.4 to 1.5 s on the device after a first call of 19 s (2.7 s with the programs in the persistent compilation
 # cache). Full quick looks at 1.1e9 samples: Capella 4.8 s on the cores and 6.0 s on the device, Umbra 2.4 s and
 # 1.8 s, first calls of 26 to 29 s on the device. A process's first look is the host's: the threshold stays above.
+# form_image's polar format, which runs these stages, takes its backend='auto' by the same thresholds (api._pfa_auto).
 AUTO_TPU_SAMPLES = 4_000_000_000
 JAX_DISPLAY = 'host'          # where a quick look on a JAX device is remapped (_jax_display)
 _LIB = []

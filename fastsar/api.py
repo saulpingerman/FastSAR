@@ -19,6 +19,11 @@ Backends for factorized backprojection (the same plan, filters and float64 geome
     'jax'   the plain JAX program, on whatever device JAX has
     'auto' tpu if JAX reports a TPU, else cuda if CuPy reports a GPU, else cpu
 
+Polar format (algorithm='pfa') runs the stages of fastsar.quick on every backend, and its 'auto' is chosen by the
+size of the history, from measured times (_pfa_auto): a GPU from a few hundred thousand samples on (from 1e8 in a
+process whose CUDA stages have not yet run), and on a TPU host the host's cores, which formed every polar-format
+image measured faster than the TPU, below quick.AUTO_TPU_SAMPLES.
+
 ref [P]: the range (one way) each pulse's samples are referenced to, when it is not |ant| (a bistatic collection's
 half path, a vendor's reference point); both algorithms honor it (polar format re-references the samples to |ant|).
 
@@ -692,8 +697,9 @@ def form_image(S, ant, fmin, df, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
             if v is not None:
                 raise ValueError(f"{n} applies to exact backprojection (algorithm='bp'), not to algorithm={algorithm!r}")
     # the formers scan S for NaN and inf themselves; polar format is checked here (its stages on their own threads)
-    how = _pfa_stages(backend, pfa_support) if algorithm == 'pfa' else None
-    S = _check_history(np.asarray(S), len(_check_positions(ant)), finite=algorithm == 'pfa' and how is None)
+    S = np.asarray(S)
+    how = _pfa_stages(backend, pfa_support, S.size) if algorithm == 'pfa' else None
+    S = _check_history(S, len(_check_positions(ant)), finite=algorithm == 'pfa' and how is None)
     if algorithm == 'bp':
         from .exact import ExactFormer
         return ExactFormer(ant, fmin, df, S.shape[1], nx, ny, spx, spy, e1, e2, backend=backend, window=window,
@@ -720,20 +726,57 @@ _PFA_PROGRAMS = {}
 _PFA_LOCK = threading.Lock()
 
 
-def _pfa_stages(backend, support):
+def _pfa_stages(backend, support, samples=None):
     """Which polar format forms on `backend`: 'cpu', 'cuda', 'jax' or 'tpu' for the stages of fastsar.quick (C++ on
     the host's cores, CuPy on a GPU, fastsar.quick_jax on a JAX device or a TPU), or None for the JAX program of
     fastsar.pfa2, the polar format of 0.3.0, which FASTSAR_PFA_PROGRAM=jax keeps on every backend
-    (FASTSAR_PFA_PROGRAM=stages, the default, is accepted)."""
+    (FASTSAR_PFA_PROGRAM=stages, the default, is accepted). 'auto' is resolved by the history's size, `samples`
+    (pulses times frequency samples; _pfa_auto)."""
     v = os.environ.get('FASTSAR_PFA_PROGRAM', '').strip().lower() or 'auto'
     if v not in ('auto', 'jax', 'stages'):
         raise ValueError(f"FASTSAR_PFA_PROGRAM must be 'jax', 'stages' or 'auto', got {v!r}")
-    b = _backend(backend)
     if support not in ('union', 'inscribed'):
         raise ValueError(f"support must be 'union' or 'inscribed', not {support!r}")
+    if backend == 'auto' and v != 'jax':
+        if samples is None:
+            raise ValueError("backend='auto' for polar format needs the history's size")
+        b = _pfa_auto(samples)
+        return _backend(b) if b in ('jax', 'tpu') else b         # (the jax and tpu backends settle JAX's cache)
+    b = _backend(backend)
     if v == 'jax':
         return None
     return b if b in ('cuda', 'jax', 'tpu') else 'cpu'
+
+
+def _pfa_auto(samples):
+    """backend='auto' for polar format: the backend that forms an image from a history of `samples` samples soonest,
+    by the thresholds of quick._auto, which were measured on these stages (form_image's polar format and the quick
+    look run the same ones; quick.py states the measurements by its AUTO_ constants).
+
+    A GPU (where CuPy has one) from quick.AUTO_CUDA_SAMPLES (5e5) on, in a process whose CUDA stages have run; a
+    process's first call pays for CuPy's import, the context and the kernels' load, which a GPU repays from
+    quick.AUTO_CUDA_FIRST_SAMPLES (1e8). Measured on a g2-standard-32 (an L4 beside 32 vCPUs): the L4 was the faster
+    at every cut from 4.7e5 samples on; the Panama image (2.2e8 samples) takes 0.62 s on it and 2.9 s on the host's
+    cores.
+
+    On a TPU host the host's cores below quick.AUTO_TPU_SAMPLES (4e9), the TPU from there. The release records and
+    the TPU measurements of 0.3.1 (docs/performance.md, 'On a TPU'), later calls, history in memory to the complex
+    image on the host, device / host's cores:
+
+        Panama, 2.2e8 samples, 12,207 by 8,808 pixels         v6e 1.39 to 1.49 s / 1.28 s (44 vCPUs)
+                                                              v5e 2.18 s / 1.8 s (24 vCPUs)
+        Capella spotlight, 19,092 by 13,216 pixels            v6e 6.1 s / 4.3 s;  v5e 9.3 s / 6.7 s
+        Capella quick look, 1.1e9 samples, 13,216 by 13,216   v6e 6.0 s / 4.8 s
+        Umbra quick look, 1.1e9 samples, 5,822 by 5,822      v6e 1.8 s / 2.4 s
+
+    and a process's first call on the device compiles its programs: 19 to 38 s in all, 2.7 to 11 s with them in
+    JAX's persistent cache (the device's later time plus 1.3 to 1.8 s). The host's cores formed every full image
+    faster; the device was the faster only on a quick look that read 31 history samples per pixel, and only once
+    compiled, by 0.6 s, where a first call costs 18 to 29 s of compilation. The host's cores therefore take every
+    history below quick.AUTO_TPU_SAMPLES (4e9 samples, 32 GB as complex64), the size from which the quick look
+    takes the device too and which no measured image reached; backend='tpu' forms on the device."""
+    from . import quick
+    return quick._auto(int(samples))
 
 
 def _pfa_staged(S, col, nx, ny, spx, spy, e1, e2, guard, window, support, backend):
@@ -773,25 +816,29 @@ def _pfa(S, col, nx, ny, spx, spy, e1, e2, guard=300.0, window=True, support='un
     gather form. The frequency samples are weighted by f_c / f_k so that polar format applies the same spectral
     weighting as backprojection (the polar Jacobian). The compiled program and its geometry arrays are kept per
     collection geometry (the last four), so repeated images of one geometry compile once; the window, the weighting
-    and the scaling run on the device."""
+    and the scaling run on the device. The device is JAX's default device as it stands (pfa2._device), and the
+    program, its kernels (C++ on a CPU device, CUDA on a GPU) and the upload follow it: a process that made its CPU
+    the default after JAX started on a GPU forms on the CPU."""
     import hashlib, sys
     from . import pfa2
     import jax
     import jax.numpy as jnp
     P, K = S.shape
+    dev = pfa2._device()
+    gpu = dev.platform == 'gpu'
     key = (P, K, float(col.fmin), float(col.df), nx, ny, float(spx), float(spy), tuple(e1), tuple(e2), float(guard), bool(window), support,
-           hashlib.sha1(np.ascontiguousarray(col.ant).tobytes()).hexdigest())
+           hashlib.sha1(np.ascontiguousarray(col.ant).tobytes()).hexdigest(), dev)
     with _PFA_LOCK:
         prog = _PFA_PROGRAMS.get(key)
     if prog is None:
         geo = pfa2.geometry(col, nx, ny, spx, spy, e1=e1, e2=e2, guard=guard, support=support)
         dist = pfa2.distortion(col, nx, ny, spx, spy, e1, e2)
-        fn = pfa2.make_pfa(geo, nx, ny, spx, spy, 'taps', None, jax.lax.Precision.HIGHEST, dist=dist)
-        arrs = pfa2.arrays(geo, P, 'taps')
+        fn = pfa2.make_pfa(geo, nx, ny, spx, spy, 'taps', None, jax.lax.Precision.HIGHEST, dist=dist, device=dev)
+        arrs = pfa2.arrays(geo, P, 'taps', device=dev)
         f_k = col.fmin + np.arange(K) * col.df
         wp, wk = _window(P, K) if window else (np.ones(P), np.ones(K))
-        wkf = jnp.asarray((wk * (col.fmin + (K // 2) * col.df) / f_k).astype(np.float32))
-        wpd = jnp.asarray(np.asarray(wp, np.float32))
+        wkf = jax.device_put((wk * (col.fmin + (K // 2) * col.df) / f_k).astype(np.float32), dev)
+        wpd = jax.device_put(np.asarray(wp, np.float32), dev)
 
         @jax.jit
         def prep(Sd):
@@ -806,12 +853,12 @@ def _pfa(S, col, nx, ny, spx, spy, e1, e2, guard=300.0, window=True, support='un
                 _PFA_PROGRAMS.pop(next(iter(_PFA_PROGRAMS)))
             _PFA_PROGRAMS[key] = prog
     fn, (W, alpha, eps_r, shift, eps_a), prep = prog
-    if 'cupy' in sys.modules and jax.default_backend() == 'gpu':
+    if 'cupy' in sys.modules and gpu:
         _mem.cuda_release()                   # blocks and FFT plans CuPy cached are not JAX's to use
     S = np.asarray(S, np.complex64)
-    if jax.default_backend() == 'gpu':
+    if gpu:
         import cupy as cp                                                # upload in row blocks through two pinned
-        dev = cp.empty(S.shape, cp.complex64)                            # staging buffers (several times faster than
+        hist = cp.empty(S.shape, cp.complex64)                           # staging buffers (several times faster than
         rows = max(1, (256 << 20) // max(S.shape[1] * 8, 1))             # JAX's copy from pageable memory, and
         bufs = [_mem._pinned(rows * S.shape[1] * 8) for _ in range(2)]   # without a second host copy of the history)
         stream = cp.cuda.Stream(non_blocking=True)
@@ -822,13 +869,13 @@ def _pfa(S, col, nx, ny, spx, spy, e1, e2, guard=300.0, window=True, support='un
                 events[b].synchronize()
             hb = np.frombuffer(bufs[b], np.complex64, rows * S.shape[1]).reshape(rows, S.shape[1])[:p1 - p0]
             np.copyto(hb, S[p0:p1])
-            dev[p0:p1].set(hb, stream=stream)
+            hist[p0:p1].set(hb, stream=stream)
             events[b] = cp.cuda.Event(); events[b].record(stream)
         stream.synchronize()
         del bufs
-        Sd = jax.dlpack.from_dlpack(dev)
+        Sd = jax.dlpack.from_dlpack(hist)
     else:
-        Sd = jax.device_put(S)
+        Sd = jax.device_put(S, dev)
     re, im, scale = prep(Sd)
     out = fn(re, im, W, alpha, eps_r, shift, eps_a, scale)               # scaled on the device
     if type(out).__module__.startswith('cupy'):                          # the CUDA gather wrote a CuPy image

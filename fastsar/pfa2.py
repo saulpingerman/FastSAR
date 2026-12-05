@@ -238,28 +238,40 @@ def _gather_kernels_on():
     return os.environ.get('FASTSAR_PFA_GATHER', '1') != '0'
 
 
-def _cpu_kernels_available():
-    """True when JAX runs on the CPU (the C++ kernels then apply)."""
-    import jax
-    return jax.default_backend() == 'cpu'
+def _device(device=None):
+    """The JAX device the program's arrays live on: `device`, else the device a new array lands on now (JAX's
+    default device). That is the default backend's first device unless the process has moved the default
+    (jax.default_device, as a test module does to keep its references on the CPU of a GPU host): jax.default_backend()
+    still names the GPU then, while the arrays lie on the CPU, and a choice of kernels by the backend handed CPU
+    arrays to the CUDA kernels."""
+    if device is not None:
+        return device
+    import jax.numpy as jnp
+    return next(iter(jnp.zeros((), jnp.float32).devices()))
 
 
-def _cuda_kernels_available():
-    """True when JAX runs on a GPU and CuPy can run kernels on it."""
+def _cpu_kernels_available(device=None):
+    """True when the program's arrays live on JAX's CPU device (the C++ kernels then apply)."""
+    return _device(device).platform == 'cpu'
+
+
+def _cuda_kernels_available(device=None):
+    """True when the program's arrays live on a GPU and CuPy can run kernels on it."""
     try:
+        if _device(device).platform != 'gpu':
+            return False
         import cupy  # noqa: F401
-        import jax
-        return jax.default_backend() == 'gpu'
+        return True
     except Exception:
         return False
 
 
-def _cpu_gather_available():
-    return _gather_kernels_on() and _cpu_kernels_available()
+def _cpu_gather_available(device=None):
+    return _gather_kernels_on() and _cpu_kernels_available(device)
 
 
-def _cuda_gather_available():
-    return _gather_kernels_on() and _cuda_kernels_available()
+def _cuda_gather_available(device=None):
+    return _gather_kernels_on() and _cuda_kernels_available(device)
 
 
 def _next_pow2(n):
@@ -438,7 +450,7 @@ def pulse_matrix(geo, P):
 
 
 def make_pfa(geo, nx, ny, spx, spy, resample='dense', mm_dtype=None, precision=None, orient=(1, -1), offset=(0.0, 0.0), rows=1024,
-             dist=None, oversample=2, crop=None, taps=6):
+             dist=None, oversample=2, crop=None, taps=6, device=None):
     """pfa(S_re, S_im, Wp or (idx, w), alpha, eps_r, shift, eps_a) -> complex64 image [nx, ny] on the native grid.
     mm_dtype / precision apply to the pulse-resampling product (bfloat16 operands, or the device default
     precision for float32 operands); the chirp-z transforms and FFTs run in complex64.
@@ -448,7 +460,17 @@ def make_pfa(geo, nx, ny, spx, spy, resample='dense', mm_dtype=None, precision=N
     dist: a distortion model from `distortion`; the image is then formed on a grid oversampled by `oversample`,
     without its carriers, and resampled at the apparent position of every pixel by a 4-tap cubic kernel along
     each axis, with the carriers restored at the apparent position. crop = (i0, j0, h, w) limits the corrected
-    output to a region of the native grid. taps: taps per axis of the Lanczos resampling kernel."""
+    output to a region of the native grid. taps: taps per axis of the Lanczos resampling kernel. device: the JAX
+    device the program runs on, which must hold its arguments (default: _device(), JAX's default device as it
+    stands); the C++ kernels serve a CPU device and the CUDA kernels a GPU, chosen by the device's platform."""
+    import jax
+    dev = _device(device)
+    with jax.default_device(dev):
+        return _make_pfa(geo, nx, ny, spx, spy, resample, mm_dtype, precision, orient, offset, rows, dist, oversample, crop, taps,
+                         dev)
+
+
+def _make_pfa(geo, nx, ny, spx, spy, resample, mm_dtype, precision, orient, offset, rows, dist, oversample, crop, taps, dev):
     import jax
     import jax.numpy as jnp
     f = jnp.float32
@@ -565,7 +587,7 @@ def make_pfa(geo, nx, ny, spx, spy, resample='dense', mm_dtype=None, precision=N
     def spectrum(S_re, S_im, W, alpha, eps_r, shift, eps_a):
         return stage2(stage1(S_re, S_im, W, alpha, eps_r), shift, eps_a)
 
-    if _cpu_kernels_available() and _direct_resampling():
+    if _cpu_kernels_available(dev) and _direct_resampling():
         lib = _cpu_gather_lib()
         taps_p = int(geo['taps'])
         tab = kernel_table(taps_p, geo['kaiser'])
@@ -593,9 +615,9 @@ def make_pfa(geo, nx, ny, spx, spy, resample='dense', mm_dtype=None, precision=N
             B = np.empty((nkr, nka), np.complex64)
             lib.pfa_resample_cols(Aw.view(np.float32).reshape(Pp, 2 * nkr), Pp, nkr, np.ascontiguousarray(np.asarray(shift), np.float32),
                                   np.ascontiguousarray(1.0 + np.asarray(eps_a), np.float32), nka, taps_p, tab, TABN, B.view(np.float32).reshape(nkr, 2 * nka))
-            return jnp.asarray(B)                                                               # [nkr, nka]
+            return jax.device_put(B, dev)                                                       # [nkr, nka]
 
-    if _cuda_kernels_available() and _direct_resampling():
+    if _cuda_kernels_available(dev) and _direct_resampling():
         # the two chirp-z transforms as direct resampling by the pulse-resampling kernel (Kaiser-windowed sinc of
         # geo['taps'] taps): a row kernel over the frequency samples of each resampled pulse and a column kernel
         # over the pulses of each wavenumber row, CUDA kernels on CuPy arrays
@@ -727,8 +749,8 @@ def make_pfa(geo, nx, ny, spx, spy, resample='dense', mm_dtype=None, precision=N
                 out = out + (wy[a] * wx[b_]) * jnp.take(base, yy * Nx2 + xx)
         return out * carr * norm
 
-    cuda = _cuda_gather_available()
-    cpu = (not cuda) and _cpu_gather_available()
+    cuda = _cuda_gather_available(dev)
+    cpu = (not cuda) and _cpu_gather_available(dev)
 
     def block_start(jb):
         """The base row start of a block from the apparent positions on a coarse grid (with margin), as
@@ -813,12 +835,14 @@ def make_pfa(geo, nx, ny, spx, spy, resample='dense', mm_dtype=None, precision=N
     return pfa_corrected
 
 
-def arrays(geo, P, resample='dense'):
+def arrays(geo, P, resample='dense', device=None):
     """The device arrays of the pulse resampling for the geometry geo and P pulses: the dense [P, P] matrix
-    (resample='dense'), or the (indices, weights) of its taps (float32)."""
-    import jax.numpy as jnp
+    (resample='dense'), or the (indices, weights) of its taps (float32), on `device` (default: _device())."""
+    import jax
     f = np.float32
+    dev = _device(device)
+    put = lambda a: jax.device_put(a, dev)
     W = pulse_matrix(geo, P).astype(f) if resample == 'dense' else tuple(np.asarray(v) for v in pulse_taps(geo, P))
-    return (jnp.asarray(W) if resample == 'dense' else (jnp.asarray(W[0].astype(np.int32)), jnp.asarray(W[1].astype(f))),
-            jnp.asarray(geo['alpha'].astype(f)), jnp.asarray((geo['beta'] - 1.0).astype(f)),
-            jnp.asarray(geo['shift'].astype(f)), jnp.asarray((geo['gam'] - 1.0).astype(f)))
+    return (put(W) if resample == 'dense' else (put(W[0].astype(np.int32)), put(W[1].astype(f))),
+            put(geo['alpha'].astype(f)), put((geo['beta'] - 1.0).astype(f)),
+            put(geo['shift'].astype(f)), put((geo['gam'] - 1.0).astype(f)))

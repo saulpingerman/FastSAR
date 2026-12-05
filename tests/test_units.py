@@ -5,7 +5,9 @@ path that computes the same thing:
   ffbp2.plan_signature         equal plans share one compiled JAX program (api._JAX_PROGRAMS), and a program reused
                                for another antenna path gives the image of a fresh compile
   ffbp_cpu                     the complex64 input read in place (rot_fir_k_cplx) against split float32 planes
-                               (rot_fir_k), and level-0 group sizes (ng, FASTSAR_CPU_GROUP_GB) against each other
+                               (rot_fir_k), and level-0 group sizes (ng, FASTSAR_CPU_GROUP_GB) against each other;
+                               the pulse filter (fir_p) against its direct sum, and the first level in pulse blocks
+                               against the unblocked one, bit for bit
   api.final_weights            against the mean weight over each final subaperture's pulses, and its gradient
   ImageFormer(aperture_weight) unit weights against none; pulse-only weights against a pre-weighted history; cpu
                                against jax with pixel-dependent weights
@@ -520,21 +522,72 @@ def test_memory_fallback(fine, monkeypatch):
     done(bad)
 
 
-def test_cpu_blocked_first_level(fine, monkeypatch):
-    """The CPU's pulse-blocked first level (used when memory allows fewer than 4 children per group) equals the
-    unblocked one."""
+def test_cpu_fir_p_first_rows():
+    """The CPU's pulse filter (ffbp_cpu.cpp fir_p) against the direct sum z[i] = sum_r taps[r] y[D i + r - pl], every
+    output row, for halos pl below, at and above the filter length L. With pl < L the first input rows reach output 0
+    through its last taps; a division that rounded toward zero dropped them (-93 dB between the blocked and the
+    unblocked first level at T=16, where a block starts at pl = 0)."""
+    print('\nCPU pulse filter, first rows')
+    bad = []
+    rng = np.random.default_rng(11)
+    L_ = ffbp_cpu.lib()
+    for D, L, pl in ((2, 18, 0), (2, 16, 15), (4, 30, 29), (5, 39, 37), (3, 23, 30), (4, 9, 2)):
+        B, P, Ko = 3, 97, 21
+        Po = -(-(P + pl) // D)
+        taps = rng.standard_normal(L).astype(np.float32)
+        yre, yim = (rng.standard_normal((B, P, Ko)).astype(np.float32) for _ in range(2))
+        zre, zim = np.empty((B, Po, Ko), np.float32), np.empty((B, Po, Ko), np.float32)
+        L_.fir_p(yre, yim, B, P, Ko, taps, L, pl, D, Po, zre, zim)
+        ypad = np.pad((yre + 1j * yim).astype(np.complex128), ((0, 0), (pl, D * Po + L), (0, 0)))
+        ref = sum(taps[r] * ypad[:, D * np.arange(Po) + r] for r in range(L))
+        e = float(np.abs(zre + 1j * zim - ref).max() / np.abs(ref).max())
+        check(bad, f'fir_p D={D} L={L} pl={pl}: largest error over the peak', e, 1e-6, '{:.1e}')
+    done(bad)
+
+
+@pytest.fixture(scope='module')
+def oversampled():
+    """A scene whose pulses are spaced for 200 m while the grid is 48 m wide, so that the first level decimates the
+    pulses (by 4 at T=16, by 2 at T=32) with filters whose halo is shorter than their length."""
+    rng_ = np.random.default_rng(3)
+    col = sim.make_collect(res=0.5, scene=200.0, r0=5e3)
+    pos = np.stack([rng_.uniform(-20, 20, 30), rng_.uniform(-20, 20, 30), np.zeros(30)], 1)
+    S = sim.simulate_brute(col, pos, rng_.standard_normal(30) + 1j * rng_.standard_normal(30)).astype(np.complex64)
+    return SimpleNamespace(col=col, S=S)
+
+
+def test_cpu_blocked_first_level(oversampled, monkeypatch):
+    """The CPU's pulse-blocked first level (used when memory allows fewer than 4 children per group) gives the
+    unblocked image bit for bit, with blocks of 128 pulses and with the smallest blocks (BLOCK_PULSES=1: four filter
+    lengths), at T=16 and T=32. The scene decimates the pulses at the first level at both tile sizes, so the blocked
+    path runs (counted), and its filters' halos are shorter than the filters. With output rows beyond the filter's
+    (blocks wholly past the last pulse, which read zeros only), the first level's planes equal the unblocked ones."""
     print('\nCPU first level in pulse blocks')
     bad = []
-    colr, Sr = fine.colr, fine.Sr
+    col, S = oversampled.col, oversampled.S
+    form = lambda T: fastsar.ImageFormer(col.ant, col.fmin, col.df, col.K, 96, 96, 0.5, 0.5, backend='cpu', window=False, T=T)(S)
+    calls = []
+    real = ffbp_cpu._level0_blocked
     with monkeypatch.context() as mp:
-        mp.setattr(ffbp_cpu, 'BLOCK_PULSES', 128)                  # several blocks, with halos at both ends of the aperture
-        for T, limit in ((32, -100), (16, -85)):
-            # T=32: bit identical; T=16: a deterministic difference of -93 dB on every machine (the same on x86 and
-            # ARM), far below any tolerance of the images, not yet traced
-            mp.setenv('FASTSAR_CPU_BLOCKED', '1')
-            im_blk = fastsar.ImageFormer(colr.ant, colr.fmin, colr.df, colr.K, 128, 128, 0.3, 0.3, backend='cpu', window=False, T=T)(Sr)
+        mp.setattr(ffbp_cpu, '_level0_blocked', lambda *a: calls.append(a) or real(*a))
+        for T in (16, 32):
             mp.setenv('FASTSAR_CPU_BLOCKED', '0')
-            im_unb = fastsar.ImageFormer(colr.ant, colr.fmin, colr.df, colr.K, 128, 128, 0.3, 0.3, backend='cpu', window=False, T=T)(Sr)
-            check(bad, f'cpu: blocked first level against unblocked (T={T})',
-                  10 * np.log10(np.sum(abs(im_blk - im_unb) ** 2) / np.sum(abs(im_unb) ** 2)), limit)
+            im_unb = form(T)
+            for bp in (128, 1):
+                mp.setattr(ffbp_cpu, 'BLOCK_PULSES', bp)
+                mp.setenv('FASTSAR_CPU_BLOCKED', '1')
+                del calls[:]
+                im_blk = form(T)
+                check(bad, f'T={T}, BLOCK_PULSES={bp}: the blocked path did not run', 0.0 if calls else 1.0, 0.0, '{:.0f}')
+                check(bad, f'T={T}, BLOCK_PULSES={bp}: blocked against unblocked, largest |diff|',
+                      float(np.abs(im_blk - im_unb).max()), 0.0, '{:.1e}')
+        pre, pim, c0, sl, lv, _ = calls[0]                       # the last run's first level (T=32, BLOCK_PULSES=1)
+        L, Dp = lv['fir_p']['L'], lv['Dp']
+        nb = max(1, (4 * L - L) // Dp + 1)
+        far = dict(lv, Po=lv['Po'] + 3 * nb)                     # three blocks of rows past the last pulse
+        assert Dp * (far['Po'] - nb) - lv['fir_p']['pl'] >= S.shape[0]
+        a, b = (x.copy() for x in real(pre, pim, c0, sl, far, ffbp_cpu.Pool()))
+        a0, b0 = ffbp_cpu._children(pre, pim, c0, sl, far, ffbp_cpu.Pool(), tag='0')
+        check(bad, 'blocks wholly past the last pulse: planes against unblocked, largest |diff|',
+              float(max(np.abs(a - a0).max(), np.abs(b - b0).max())), 0.0, '{:.1e}')
     done(bad)

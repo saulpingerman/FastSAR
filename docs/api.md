@@ -92,9 +92,12 @@
   when it is not `|ant|` (a bistatic half path, a vendor's reference point). `precision`, `T`, `levels`, `pmax` and
   `target_db` apply to `'ffbp'`, `pfa_guard` and `pfa_support` to `'pfa'`; `interp` (`'cubic'` or `'linear'`), `upsample` and
   `center` (the point the grid is centered on) apply to `'bp'` only and raise `ValueError` with the others.
-  `'pfa'` forms on the `cpu` and `cuda` backends by the stages of the quick look and on the `jax` and `tpu`
-  backends by the JAX program of `fastsar.pfa2`; `FASTSAR_PFA_PROGRAM=jax` takes that program on every backend
-  and `FASTSAR_PFA_PROGRAM=stages` the stages on every backend ([algorithms.md](algorithms.md#polar-format)).
+  `'pfa'` forms by the stages of the quick look on every backend; `FASTSAR_PFA_PROGRAM=jax` takes the JAX program
+  of 0.3.0 (`fastsar.pfa2`) on JAX's default device ([algorithms.md](algorithms.md#polar-format)). Its
+  `backend='auto'` goes by the history's size, with the quick look's thresholds: a GPU from
+  `quick.AUTO_CUDA_SAMPLES` samples on (`quick.AUTO_CUDA_FIRST_SAMPLES` for a process's first call), and on a TPU
+  host the host's cores below `quick.AUTO_TPU_SAMPLES`, since they formed every measured polar-format image
+  faster than the TPU ([performance.md](performance.md#on-a-tpu)).
 - `ImageFormer(ant, fmin, df, K, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), *, backend='auto',
   precision='float32', ..., aperture_weight=None, ref=None, range_gate='auto', padded=None)`: plans and compiles
   once; `former(S)` forms each image.

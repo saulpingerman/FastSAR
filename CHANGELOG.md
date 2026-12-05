@@ -3,6 +3,50 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The date of a version is the day it
 was published on PyPI.
 
+## [Unreleased]
+
+### Changed
+
+- `form_image(..., algorithm='pfa')` with `backend='auto'` (the default) chooses the backend by the history's size,
+  with the quick look's measured thresholds, where it took the first device `available_backends()` reported. On a
+  TPU host it forms on the host's cores below `quick.AUTO_TPU_SAMPLES` (4e9 samples): they formed every measured
+  polar-format image faster than the TPU (Panama 1.28 s on the v6e's 44 vCPUs against 1.39 to 1.49 s on the
+  device, a Capella spotlight of 252 megapixels 4.3 s against 6.1 s; 1.8 and 6.7 s on the v5e's 24 vCPUs against
+  2.18 and 9.3 s), and a process's first call on the device compiles for 18 to 29 s. On a GPU host a history below
+  `quick.AUTO_CUDA_SAMPLES` (5e5 samples; `quick.AUTO_CUDA_FIRST_SAMPLES`, 1e8, before the process's first CUDA
+  polar format) forms on the host's cores. `backend='tpu'` and `backend='cuda'` form on the device as before.
+
+### Fixed
+
+- The cpu backend's pulse filter in factorized backprojection left the last taps of the first input rows out of
+  its first output row wherever the filter's halo is shorter than the filter (an index divided with rounding
+  toward zero, not down), which holds at every level of the Panama plan, and out of the first output row of every
+  block of the first level in pulse blocks (the path taken when memory is short). The cpu backend's images change
+  by -119 dB on the Panama record and by -88 to -95 dB on small simulated scenes; the first level in pulse blocks
+  now gives the unblocked image bit for bit, at any block size, where it differed by -72 to -93 dB. The cuda, jax
+  and tpu backends filter by direct sums and were not concerned.
+- 0.3.0's polar-format program (`FASTSAR_PFA_PROGRAM=jax`) chooses its kernels and its upload by the device its
+  arrays land on, JAX's default device as it stands, and not by JAX's default backend: a process that started JAX
+  on a GPU and then made the CPU JAX's default device handed arrays on the CPU to the CUDA gather, and CuPy raised
+  a `TypeError` (a known issue of 0.3.1; `tests/test_pfa_paths.py::test_program_choice` failed so on GPU
+  instances).
+- `tests/test_quicklook.py::test_cuda_gives_the_device_back` failed in the full suite on an L4, an A100 and an
+  H100 (a known issue of 0.3.1). It put its limit on CuPy's default pool, and CuPy counts against a limit every
+  byte a pool holds: after the tests before it, that pool holds free parts of blocks which long-lived arrays have
+  split and which it cannot give back (6.5 MB in 29 parts at that point of the suite on an RTX PRO 6000, where the
+  plan needs 7.3 MB), so the formation ran out of the pool; and the competing transform the test set up needed no
+  work area on the A100. The test now runs in a memory pool of its own, finds on the GPU at hand the least room,
+  from 1.08 times the need in steps of 4%, in which a formation keeps every array on the device and runs, and
+  makes the competing plan from a length that asks for a work area there, at a batch whose work area exceeds what
+  that room leaves beside the need.
+- `sim.simulate` asks of the NUFFT a tolerance no smaller than the number of frequency samples times machine
+  epsilon, which is what the rounding of a transform's phases allows. finufft 2.6.0 refuses a tolerance it cannot
+  reach (below 0.35 times that) where finufft 2.5 returned less than was asked: the default 1e-12 on a collection
+  of 24,000 samples raised `RuntimeError: FINUFFT eps tolerance too small to achieve` (2.5.1 returned 2e-12 there),
+  which stopped `tests/test_api.py::test_range_gate` on a fresh install of the test packages. Against the direct
+  sum the history of such a collection is as before (2.6e-11 with either release, the sum's own rounding), and
+  collections of up to 4,500 samples keep 1e-12.
+
 ## [0.3.1] - 2026-11-15
 
 The README and the docs carry the 0.3.1 release records: the three Umbra collections on the six devices,
