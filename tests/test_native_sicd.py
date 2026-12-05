@@ -84,10 +84,12 @@ def sarpy_sicd(out):
     p0, p1 = (int(v) for v in (out.get('pulses') or (0, len(t))))     # the pulses used
     m = (p0 + p1) // 2
     away = (scp_l - ant[m]) @ e2 > 0               # e2 points away from the radar: rows follow it
-    # rows along range away from the radar, columns so that row x column is upward (e1 x e2 is)
-    a = img.T[:, ::-1] if away else img.T[::-1]
+    # rows along range away from the radar, columns so that row x column is upward: along -e1 where e1 x e2 is
+    # upward (or e2 runs toward the radar), along e1 otherwise
     srow = 1 if away else -1
-    urow, ucol = srow * e2 @ R, -srow * e1 @ R
+    scol = -srow * (1 if np.cross(e1, e2)[2] >= 0 else -1)
+    a = img.T[::srow, ::scol]
+    urow, ucol = srow * e2 @ R, scol * e1 @ R
     scp = local_to_ecf(scp_l, meta)
     # aperture position against time
     deg = int(min(5, len(t) - 1))
@@ -106,7 +108,7 @@ def sarpy_sicd(out):
     base = bool(out.get('baseband'))
     sup = out.get('support') if base else None      # the spectrum's limits along e1 and e2, on the SICD's axes
     sup_r, sup_c = (None, None) if sup is None else (
-        tuple(srow * v for v in sup[1])[::srow], tuple(-srow * v for v in sup[0])[::-srow])
+        tuple(srow * v for v in sup[1])[::srow], tuple(scol * v for v in sup[0])[::scol])
 
     def axis(u, ss, bw, kctr, w, lim):
         bw = min(bw, 1.0 / ss)
@@ -140,7 +142,7 @@ def sarpy_sicd(out):
                                         DateTime=np.datetime64(datetime.now(timezone.utc).replace(tzinfo=None), 'us')),
         ImageData=ImageDataType(PixelType='RE32F_IM32F', NumRows=ny, NumCols=nx, FirstRow=0, FirstCol=0,
                                 FullImage=(ny, nx),
-                                SCPPixel=(j0, nx - 1 - i0) if away else (ny - 1 - j0, i0)),
+                                SCPPixel=(j0 if srow > 0 else ny - 1 - j0, i0 if scol > 0 else nx - 1 - i0)),
         GeoData=GeoDataType(EarthModel='WGS_84', SCP=SCPType(ECF=scp)),
         Grid=GridType(ImagePlane='SLANT' if out.get('plane') == 'slant' else 'GROUND', Type='PLANE',
                       TimeCOAPoly=[[float(t[m])]], Row=axis(urow, out['spy'], bw_r, kr, win[1], sup_r),
@@ -188,9 +190,13 @@ def test_metadata_against_sarpy(side, plane, variant):
     kw = {'formed': {}, 'baseband': dict(base=True), 'hann-uniform': dict(window=('hann', 'uniform')),
           'sva': dict(window=('sva', 'sva'))}[variant]
     out = product(side, plane, **kw)
+    out['image'] = np.arange(out['image'].size, dtype=np.float32).reshape(out['image'].shape).astype(np.complex64)
     sm, a = products.sicd_meta(out)
     ref, b = sarpy_sicd(out)
     assert np.array_equal(a, b) and sm.SCPCOA.SideOfTrack == side
+    # the view from above: row x column points away from the earth
+    scp = sm.GeoData.SCP.ECF.get_array()
+    assert np.cross(sm.Grid.Row.UVectECF.get_array(), sm.Grid.Col.UVectECF.get_array()) @ scp > 0
     mine, theirs = leaves(sm.to_xml_bytes()), leaves(ref.to_xml_bytes(tag='SICD'))
     assert [k for k, _ in mine] == [k for k, _ in theirs]             # the same elements in the same order
     worst = dict(angle=0.0, number=0.0)
