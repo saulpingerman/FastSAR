@@ -31,11 +31,14 @@ was published on PyPI.
   a `TypeError` (a known issue of 0.3.1; `tests/test_pfa_paths.py::test_program_choice` failed so on GPU
   instances).
 - `tests/test_quicklook.py::test_cuda_gives_the_device_back` failed in the full suite on an L4, an A100 and an
-  H100 (a known issue of 0.3.1): it limited CuPy's pool to 1.08 times the plan's need, which the formation's
-  allocations passed on the L4 and the H100, and the competing transform it set up needed no work area on the
-  A100. It now finds on the GPU at hand the least room, from 1.08 times the need in steps of 4%, in which a
-  formation keeps every array on the device and runs, and makes the competing plan from a length that asks for a
-  work area there, at a batch whose work area exceeds what that room leaves beside the need.
+  H100 (a known issue of 0.3.1). It put its limit on CuPy's default pool, and CuPy counts against a limit every
+  byte a pool holds: after the tests before it, that pool holds free parts of blocks which long-lived arrays have
+  split and which it cannot give back (6.5 MB in 29 parts at that point of the suite on an RTX PRO 6000, where the
+  plan needs 7.3 MB), so the formation ran out of the pool; and the competing transform the test set up needed no
+  work area on the A100. The test now runs in a memory pool of its own, finds on the GPU at hand the least room,
+  from 1.08 times the need in steps of 4%, in which a formation keeps every array on the device and runs, and
+  makes the competing plan from a length that asks for a work area there, at a batch whose work area exceeds what
+  that room leaves beside the need.
 - `sim.simulate` asks of the NUFFT a tolerance no smaller than the number of frequency samples times machine
   epsilon, which is what the rounding of a transform's phases allows. finufft 2.6.0 refuses a tolerance it cannot
   reach (below 0.35 times that) where finufft 2.5 returned less than was asked: the default 1e-12 on a collection

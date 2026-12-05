@@ -1176,14 +1176,19 @@ def _competing_plan(cp, pool, cache, more_than):
 
 
 @pytest.mark.cuda
-def test_cuda_gives_the_device_back():
+def test_cuda_gives_the_device_back(monkeypatch):
     """A second formation in a process plans with the memory the first one had. On a device that just holds the
-    arrays (CuPy's pool limited to the least room, in steps of 4% from 1.08 times what the plan needs, in which a
-    formation keeps every array on the device and runs: the pool's rounding and cuFFT's work areas differ by GPU,
-    so the room is measured on the GPU at hand, with transforms long enough for cuFFT to ask for work areas), both
-    calls keep everything on the device and the pool holds no more after the second than after the first; work
-    areas another caller left in CuPy's plan cache, more than the room leaves beside the plan's need, are released
-    before an array would be kept on the host."""
+    arrays, both calls keep everything on the device and the pool holds no more after the second than after the
+    first; work areas another caller left in CuPy's plan cache, more than the room leaves beside the plan's need,
+    are released before an array would be kept on the host.
+
+    The device that just holds the arrays is a memory pool of the test's own, with a limit. (CuPy counts against a
+    pool's limit every byte the pool holds: in the default pool that includes the free parts of blocks that
+    long-lived arrays of earlier tests have split, which the pool cannot give back and a formation may not be
+    able to use. The test prints what the default pool holds so.) The limit is the least room, in steps of 4%
+    from 1.08 times what the plan needs, in which a formation that starts from an empty pool keeps every array on
+    the device and runs: the pool's rounding, cuFFT's work areas and the transform lengths differ by GPU, so the
+    room is measured on the GPU at hand. Each call then starts from an empty pool, as the measured one did."""
     import gc
     import cupy as cp
     rng = np.random.default_rng(11)
@@ -1192,12 +1197,20 @@ def test_cuda_gives_the_device_back():
     P, K = len(ant), col.K
     S = (rng.standard_normal((P, K), np.float32) + 1j * rng.standard_normal((P, K), np.float32)).astype(np.complex64)
     grid = (128, 1024, 0.3, 0.3, np.array([0.0, 1.0, 0.0]), np.array([1.0, 0.0, 0.0]))
-    pool, cache = cp.get_default_memory_pool(), cp.fft.config.get_plan_cache()
     quick._cuda()                                                              # the kernels and tables, loaded
+    cache = cp.fft.config.get_plan_cache()
     cache.clear()
-    limit = pool.get_limit()
+    default, allocator = cp.get_default_memory_pool(), cp.cuda.get_allocator()
+    cp.cuda.get_current_stream().synchronize()
+    default.free_all_blocks()
+    print(f'\nthe default pool, its unused blocks given back: {default.used_bytes() / 1e6:.2f} MB in use, '
+          f'{(default.total_bytes() - default.used_bytes()) / 1e6:.2f} MB free in {default.n_free_blocks()} parts it cannot give back')
+    pool = cp.cuda.MemoryPool()
+    monkeypatch.setattr(cp, 'get_default_memory_pool', lambda: pool)           # what the library plans and frees by
+    cp.cuda.set_allocator(pool.malloc)
 
     def form(correct):
+        pool.free_all_blocks()
         info = {}
         img = quick._pfa(S, ant, col.fmin, col.df, *grid, correct=correct, complex_image=False, backend='cuda', info=info)
         cp.cuda.get_current_stream().synchronize()
@@ -1206,12 +1219,14 @@ def test_cuda_gives_the_device_back():
         return info
 
     try:
+        form(True), form(False)                                                # anything kept for the process, made
         for correct in (True, False):
             g = quick._geometry(ant, col.fmin, col.df, K, *grid, correct, **quick._cuda_lengths(correct))
             assert g['Kf'] > 20000                                             # a length with a work area
             need = next(b for b in range(1 << 20, 1 << 30, 1 << 16)
                         if not quick._cuda_plan(g, correct, False, b, b // 4)['kept'])
             pool.set_limit(size=0)
+            gc.collect()
             pool.free_all_blocks()
             base = pool.used_bytes()
             tried = []
@@ -1224,15 +1239,14 @@ def test_cuda_gives_the_device_back():
                     tried.append((round(float(f), 3), str(e)[:120]))
                     del e
                     gc.collect()                                               # the failed call's arrays (its threads'
-                    pool.free_all_blocks()                                     # futures hold the traceback)
-                    continue
+                    continue                                                   # futures hold the traceback)
                 if info.get('stream') is None:
                     break
                 tried.append((round(float(f), 3), info['stream']))
             else:
                 pytest.fail(f'no room up to 4.3 times the need ({need} bytes) formed with every array on the device: {tried}')
-            print(f"\ncorrect={correct}: need {need / 1e6:.2f} MB; room {room / 1e6:.2f} MB ({f:.2f} times the need over 0.9); "
-                  f"{len(tried)} smaller rooms ran out of the pool")
+            print(f"correct={correct}: need {need / 1e6:.2f} MB; room {room / 1e6:.2f} MB ({f:.2f} times the need over 0.9), "
+                  f"{len(tried)} smaller rooms ran out of the pool; the pool held {base} bytes before")
             seen = []
             for call in range(3):
                 if call == 2:                                                  # another caller's plan, with its work area
@@ -1245,7 +1259,9 @@ def test_cuda_gives_the_device_back():
             assert seen[2][2] <= seen[1][2] <= seen[0][2], seen                # the pool holds no more
             assert [s[3] for s in seen] == [0] * 3                             # and CuPy's plan cache nothing
     finally:
-        pool.set_limit(size=limit)
+        cp.cuda.get_current_stream().synchronize()
+        cache.clear()
+        cp.cuda.set_allocator(allocator)
 
 
 def _against_host(S, ant, f0, df, grid, monkeypatch, **kw):
