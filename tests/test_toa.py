@@ -136,7 +136,9 @@ def test_round_trip(K, n):
     direct = (x[:, None, :] * np.exp(-2j * np.pi * (fk[None, :, None] - (fmin + 0.5 * (K - 1) * df)) * tau[None, None, :])).sum(-1) / N
     assert np.abs(S3 - direct).max() < 1e-11
     part, f0p, _ = toa.to_fx(x, sc0, scss, fmin, fmin + (K - 1) * df, samples=(5, 40), block=1)
-    assert np.array_equal(part, S2[:, 5:40]) and np.allclose(f0p, f0 + 5 * df2)
+    # the same values to rounding: bit for bit on x86-64; on 64-bit ARM the FFT of one vector and of a batch round
+    # differently (fused multiply-adds)
+    assert np.abs(part - S2[:, 5:40]).max() <= 1e-12 * np.abs(S2).max() and np.allclose(f0p, f0 + 5 * df2)
     single = toa.to_fx(x.astype(np.complex64), sc0, scss, fmin, fmin + (K - 1) * df)[0]
     assert single.dtype == np.complex64 and np.abs(single - S2).max() < 2e-6 * np.abs(S2).max()
 
@@ -291,14 +293,15 @@ def test_reader_without_the_compiled_pass(pair, monkeypatch):
 
 def test_selection_equals_slicing_the_whole_read(pair):
     """pulses= and samples= on a TOA file count in its vectors and in the frequency samples of the whole read: the
-    part is the whole read's rows and columns, value for value."""
+    part is the whole read's rows and columns, to rounding."""
     P, K = pair['S'].shape
     full, mf = io.read_cphd(pair['toa'], meta=True)
     for pulses, samples in (((10, P - 7), (37, K - 21)), (None, (16, 80)), ((5, 60), None), ((0, P), (0, K)),
                             ((3, 5), (K - 2, K))):
         part, mp = io.read_cphd(pair['toa'], meta=True, pulses=pulses, samples=samples)
         (pa, pb), (k0, k1) = pulses or (0, P), samples or (0, K)
-        assert np.array_equal(part['S'], full['S'][pa:pb, k0:k1]), (pulses, samples)
+        # bit for bit on x86-64; on 64-bit ARM the FFT of one vector and of a batch round differently
+        assert peak_db(full['S'][pa:pb, k0:k1], part['S']) < ROUNDING_DB, (pulses, samples)
         assert np.isclose(part['fmin'], full['fmin'] + k0 * full['df'], rtol=1e-14) and mp['pulses'] == (pa, pb)
         assert mp['samples'] == (k0, k1) and any('frequency samples' in n for n in mp['notes'])
     N = int(_cphdxml.open_cphd(pair['toa']).cphd_meta.Data.Channels[0].NumSamples)
