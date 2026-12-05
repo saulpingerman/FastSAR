@@ -237,8 +237,10 @@ vectors, which are a restituted or predicted orbit; `orbit=` takes better ones.
 Checks. An ERS-2 frame over the Mojave (orbit 23027, frame 2907, 1999; ESA's flavor) was formed over a 30 km
 square, geocoded on the Copernicus 30 m DEM, and correlated in 45 tiles against an image simulated from the DEM:
 the FastSAR image lies 12 m ahead along the track and 13 m toward the radar (5 m of slant range), with a spread of
-6 to 7 m between tiles. A 2011 ERS-2 frame in ASF's flavor reads and focuses; it is a coastal scene with little
-relief in the square tried, and gave no usable terrain measurement. Since October 2026 ASF serves ERS and
+6 to 7 m between tiles. A 2011 ERS-2 frame in ASF's flavor reads and gives an image with a sharp
+coastline, but the terrain check found at most three usable tiles in a 30 km square, at the estimated Doppler
+centroid and one PRF to either side of it (ERS-2 flew without gyroscopes by then), so the geolocation of that
+flavor is not measured. Since October 2026 ASF serves ERS and
 RADARSAT-1 data on request only; the two scenes are the openly posted ones (GMTSAR's example, MathWorks' example).
 ERS data: ESA 1999 and 2011.
 
