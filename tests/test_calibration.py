@@ -181,16 +181,16 @@ def test_factors_are_the_model_at_each_pixel(scene):
     d, col, ecf, pn, _ = scene
     _, meta = io.read_cphd(str(d / 'targets.cphd'), meta=True)
     spans = {}
-    for plane in ('ground', 'slant'):
+    for plane, fill in (('ground', False), ('slant', False), ('slant', True)):
         f = d / 'm.nitf'
-        o = fastsar.process_cphd(str(d / 'targets.cphd'), str(f), plane=plane, backend='cpu')
+        o = fastsar.process_cphd(str(d / 'targets.cphd'), str(f), plane=plane, fill=fill, backend='cpu')
         sm, pix = sarpy_sicd(f)
         model = rgiqe.Radiometry(str(d / 'targets.cphd'), meta, pulses=o['pulses'])
         assert model.level_source == 'cphd' and model.has_antenna
         r, c = np.meshgrid(np.linspace(0, pix.shape[0] - 1, 15), np.linspace(0, pix.shape[1] - 1, 15), indexing='ij')
         r, c = np.rint(r).astype(int).ravel(), np.rint(c).astype(int).ravel()
         data = pix[r, c] != 0                                        # a slant-plane image is zero beyond the ground formed
-        assert data.all() if plane == 'ground' else 0.5 < data.mean() < 1.0
+        assert data.all() if plane == 'ground' or fill else 0.5 < data.mean() < 1.0
         r, c = r[data], c[data]
         g = point_projection.image_to_ground(np.stack([r, c], -1).astype(np.float64), sm)
         gain = model.gain_db(io.ecf_to_local(g, meta))
@@ -202,8 +202,10 @@ def test_factors_are_the_model_at_each_pixel(scene):
         # the beam peaks off the scene center, on one side in each coordinate: mirrored, the factors would not fit
         for flip in ((-x, y), (x, -y)):
             assert np.abs(db(sm.Radiometric.RCSSFPoly(*flip)) - got).max() > 0.5
-        spans[plane] = o['radiometric']['gain_span_db']
-    assert abs(spans['slant'] - spans['ground']) < 0.5               # fitted over the same ground, the pixels with data
+        spans[plane, fill] = o['radiometric']['gain_span_db']
+    # fitted over the same ground, the pixels with data; the filled slant image holds more of it
+    assert abs(spans['slant', False] - spans['ground', False]) < 0.5
+    assert spans['slant', True] >= spans['slant', False] - 0.1
 
 
 def test_levels_of_support(scene, tmp_path):

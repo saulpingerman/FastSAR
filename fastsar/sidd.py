@@ -209,19 +209,25 @@ def write_sidd(path, out, *, remap='nrl', remap_args=None, valid=None, shadows_d
     The pixels are to_display's (remap, remap_args (a dict of the remap's parameters), valid and shadows_down as
     there). A uint8 image is written as it is, and remap then only names, in the metadata, the remap that made
     it. An image on a device (a CuPy or JAX array) is remapped there, and its display values alone are copied to the
-    host. The product must lie on the ground plane: SIDD's plane projection could describe a slant-plane image, but
-    a display product is a ground product, and a slant-plane one (out['plane'] == 'slant') is refused.
+    host. The product lies on the ground plane, or on the slant plane (out['plane'] == 'slant': planes.to_slant's
+    product, or process_cphd(product='sidd', plane='slant')'s): SIDD's plane projection describes either, its
+    product plane being the image's own.
 
-    Metadata. Measurement: a plane projection (reference point at the center pixel, the sample spacings, the row
-    and column unit vectors in ECF), the aperture position polynomial and one center of aperture time, so that the
+    Metadata. Measurement: a plane projection (reference point at the center pixel, on the slant plane at the
+    scene center point's pixel; the sample spacings, the row and column unit vectors in ECF), the aperture
+    position polynomial and one center of aperture time, so that the
     SIDD's own projection of a pixel is the range-Doppler model of products.geolocate and products.locate (as for
-    the SICD of products.sicd_meta); the pixel footprint, and ValidData, the convex hull of the valid pixels.
-    GeoData: the corners of the image and that hull, in latitude and longitude. Display: MONO8I, the remap's name,
-    and the shadow direction (DOWN when shadows point down the rows to within a degree, likewise UP, LEFT or RIGHT,
-    else ARBITRARY). ExploitationFeatures: the collection geometry (azimuth, graze, slope, tilt, squint, Doppler
+    the SICD of products.sicd_meta; on the slant plane, the map of fastsar.planes); the pixel footprint, and
+    ValidData, the convex hull of the valid pixels. GeoData: the corners of the image and that hull, in latitude
+    and longitude, at the scene center point's height (the points of a ground plane themselves; on the slant plane
+    the ground points the pixels show, by that projection). Display: MONO8I, the remap's name, and the shadow
+    direction (DOWN when shadows point down the rows to within a degree, likewise UP, LEFT or RIGHT, else
+    ARBITRARY; on the slant plane the shadow vector of SIDD Volume 1, which leans from slant range where the slant
+    plane is tilted). ExploitationFeatures: the collection geometry (azimuth, graze, slope, tilt, squint, Doppler
     cone angle), the shadow, layover, multipath and ground track directions and north in the pixel frame, and the
-    resolution, all from the SICD metadata of the same product by the standard's definitions. ProductCreation:
-    FastSAR and its version as the processor.
+    resolution, all from the SICD metadata of the same product by the standard's definitions (on the slant plane
+    the layover of Volume 1, along the product plane's normal, is 0). ProductCreation: FastSAR and its version as
+    the processor.
 
     version: SIDD 3 or 2. product_name: default the collection's core name, else the file's name. classification:
     'UNCLASSIFIED', or a dict of the ISM markings of anything else (classification, ownerProducer, ...). sicd: the
@@ -237,9 +243,7 @@ def write_sidd(path, out, *, remap='nrl', remap_args=None, valid=None, shadows_d
     from datetime import datetime, timezone
     from . import __version__, products, _nitf, _sicdxml, _siddxml
     from .io import local_to_ecf, ecf_to_geodetic
-    if out.get('plane') == 'slant':
-        raise ValueError('write_sidd writes ground-plane products; this one is on the slant plane '
-                         "(out['plane'] == 'slant'): project it to the ground first")
+    slant = out.get('plane') == 'slant'
     if version not in (2, 3):
         raise ValueError(f'SIDD version {version}: 2 or 3')
     now = datetime.now(timezone.utc)
@@ -256,7 +260,10 @@ def write_sidd(path, out, *, remap='nrl', remap_args=None, valid=None, shadows_d
                             + rc[..., 1:] * lay['col_ss'] * lay['col'], meta)
 
     def latlon(rc):
-        return np.stack(ecf_to_geodetic(ecf(rc))[:2], -1)
+        p = ecf(rc)
+        if slant:                                                  # what the pixels show, at the scene center's height
+            p = _sicdxml.plane_to_hae(p, t_coa, arp, sm.GeoData.SCP.ECF.get_array())
+        return np.stack(ecf_to_geodetic(p)[:2], -1)
 
     def outline(r0, r1, c0, c1):                                   # the outer corners of pixels [r0, r1) x [c0, c1)
         return [[r0 - 0.5, c0 - 0.5], [r0 - 0.5, c1 - 0.5], [r1 - 0.5, c1 - 0.5], [r1 - 0.5, c0 - 0.5]]
@@ -268,12 +275,24 @@ def write_sidd(path, out, *, remap='nrl', remap_args=None, valid=None, shadows_d
     else:                                                          # the metadata need the image's shape alone
         sm = products.sicd_meta(dict(out, image=np.broadcast_to(np.complex64(0), np.shape(out['image']))))[0]
     ref = (rows // 2, cols // 2)
+    if slant and out.get('scp') is not None:
+        # the scene center point, a pixel of a slant grid and the one point of the plane on the ground, at which
+        # the collection's angles are stated (other points of the slant plane lie above or below the ground)
+        d = np.asarray(out['scp'], np.float64) - lay['origin']
+        at = (int(np.rint(d @ lay['row'] / lay['row_ss'])), int(np.rint(d @ lay['col'] / lay['col_ss'])))
+        if 0 <= at[0] < rows and 0 <= at[1] < cols:
+            ref = at
     t_coa = float(sm.SCPCOA.SCPTime) if sm.SCPCOA is not None and sm.SCPCOA.SCPTime is not None \
         else float(sm.Grid.TimeCOAPoly.get_array()[0, 0])
+    arp = [getattr(sm.Position.ARPPoly, k).get_array() for k in 'XYZ']
     poly = _hull(orient(v, lay['transform'])) if v is not None and v.any() else \
         np.array([[0, 0], [0, cols - 1], [rows - 1, cols - 1], [rows - 1, 0]])
     name = (remap if isinstance(remap, str) else getattr(remap, '__name__', 'custom')).upper()
-    g = _frame(out)[3]                                             # shadows fall along range, away from the radar
+    if slant:                                                      # the standard's shadow vector, in local axes
+        s = _siddxml.shadow(sm, urow, ucol)
+        g = _unit(np.asarray(meta['R'], np.float64) @ s)
+    else:                                                          # shadows fall along range, away from the radar
+        g = _frame(out)[3]
     along = {'DOWN': g @ lay['row'], 'UP': -(g @ lay['row']), 'RIGHT': g @ lay['col'], 'LEFT': -(g @ lay['col'])}
     shadow = max(along, key=along.get)
     if along[shadow] < np.cos(np.radians(1.0)):
@@ -286,7 +305,7 @@ def write_sidd(path, out, *, remap='nrl', remap_args=None, valid=None, shadows_d
         application=f'FastSAR {__version__}', created=now.strftime('%Y-%m-%dT%H:%M:%S.%fZ'), classification=marking,
         product_name=str(product_name), lut=name, shadow=shadow, corners=latlon(outline(0, rows, 0, cols)),
         valid_ll=latlon(poly), ref_ecf=ecf(ref), ref_pixel=ref, spacing=(lay['row_ss'], lay['col_ss']), t_coa=t_coa,
-        urow=urow, ucol=ucol, rows=rows, cols=cols, arp=[getattr(sm.Position.ARPPoly, k).get_array() for k in 'XYZ'],
+        urow=urow, ucol=ucol, rows=rows, cols=cols, arp=arp,
         valid_rc=poly, sicd=sm, collections=None if collections is None else [_sicdxml.read(c) for c in collections],
         product_class=product_class, product_type=product_type, extensions=extensions), version)
     # NITF: the XML segments (the SIDD, then the SICD it was made from when one is given), each image segment's

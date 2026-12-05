@@ -190,6 +190,141 @@ def test_sidd_spacing_and_remap(cphd):
     assert tiny['autofocus'] is None and any('autofocus skipped' in n for n in tiny['notes'])
 
 
+@pytest.mark.parametrize('weighting', [None, 'taylor'])
+def test_slant_sidd(cphd, weighting):
+    """A SIDD on the slant plane of the squinted collection: square pixels of the slant plane at 0.7 of its finer
+    resolution, each target the brightest thing where sarpy's projection of the SIDD puts it, the pixels the same
+    ground points as the slant SICD's (both projections through sarpy), and the shadow direction of the tilted
+    plane stated as it is."""
+    from sarpy.io.product.converter import open_product
+    from sarpy.io.complex.converter import open_complex
+    from sarpy.geometry import point_projection
+    d, ecf = cphd
+    f = d / f'slant_sidd_{weighting}.nitf'
+    o = fastsar.process_cphd(str(d / 'c.cphd'), str(f), product='sidd', plane='slant', weighting=weighting,
+                             backend='cpu')
+    assert o['plane'] == 'slant' and o['weighting'] == (weighting or 'sva') and o['image'].dtype == np.float32
+    assert o['spx'] == o['spy'] and 'regrid' in o['timing'] and 'to_ground' not in o['timing']
+    sl = fastsar.process_cphd(str(d / 'c.cphd'), str(d / 'slant_sicd.nitf'), plane='slant', weighting='uniform',
+                              backend='cpu')
+    res = 0.886 / max(sl['bandwidth'])                               # the finer resolution of the slant plane
+    assert abs(o['spx'] / (0.7 * res) - 1) < 0.03, (o['spx'], res)
+    assert np.allclose(o['scp'], sl['scp']) and np.allclose(o['e1'], sl['e1']) and np.allclose(o['e2'], sl['e2'])
+    rd = open_product(str(f))
+    sd = rd.sidd_meta[0] if isinstance(rd.sidd_meta, (list, tuple)) else rd.sidd_meta
+    pix = rd[:, :]
+    assert pix.dtype == np.uint8 and pix.shape == o['image'].T.shape  # rows along range: the transposed grid
+    rc, _, _ = point_projection.ground_to_image(ecf, sd)
+    for r, c in rc:
+        r0, c0 = int(round(r)), int(round(c))
+        w = pix[r0 - 6:r0 + 7, c0 - 6:c0 + 7]
+        a, b = np.unravel_index(np.argmax(w), w.shape)
+        assert abs(a - 6) <= 1 and abs(b - 6) <= 1 and w.max() > 200
+    # SIDD pixels to the ground, the ground into the slant SICD: the two grids share the plane, the axes and the
+    # scene center point, so each SIDD pixel lands on the SICD pixel at the same slant coordinates
+    sm = open_complex(str(d / 'slant_sicd.nitf')).sicd_meta
+    rr, cc = np.meshgrid(np.linspace(5, pix.shape[0] - 6, 7), np.linspace(5, pix.shape[1] - 6, 7), indexing='ij')
+    p = np.stack([rr.ravel(), cc.ravel()], -1)
+    hae = float(fastsar.io.ecf_to_geodetic(ecf[0])[2])
+    g = point_projection.image_to_ground(p, sd, projection_type='HAE', hae0=hae, tolerance=1e-6, max_iterations=50)
+    q, _, _ = point_projection.ground_to_image(g, sm, tolerance=1e-6, max_iterations=50)
+    ref = sd.Measurement.PlaneProjection.ReferencePoint.Point
+    arow, acol = sd.Measurement.PlaneProjection.SampleSpacing.Row, sd.Measurement.PlaneProjection.SampleSpacing.Col
+    want = np.stack([(p[:, 0] - ref.Row) * arow / sm.Grid.Row.SS, (p[:, 1] - ref.Col) * acol / sm.Grid.Col.SS], -1)
+    # the offset is the SICD pixel of the SIDD's reference point (its center pixel, a point of the same plane)
+    pref = sd.Measurement.PlaneProjection.ReferencePoint.ECEF.get_array() - sm.GeoData.SCP.ECF.get_array()
+    at = np.array([sm.ImageData.SCPPixel.Row + pref @ sm.Grid.Row.UVectECF.get_array() / sm.Grid.Row.SS,
+                   sm.ImageData.SCPPixel.Col + pref @ sm.Grid.Col.UVectECF.get_array() / sm.Grid.Col.SS])
+    assert np.abs(q - want - at).max() < 1e-3, np.abs(q - want - at).max()
+    # the shadows of a tilted slant plane lean from slant range: the direction is the standard's shadow vector
+    ph = sd.ExploitationFeatures.Collections[0].Phenomenology
+    lean = (ph.Shadow.Angle - 90.0 + 180.0) % 360.0 - 180.0
+    assert 2.0 < abs(lean) < 20.0
+    assert sd.Display.InteractiveProcessing[0].GeometricTransform.Orientation.ShadowDirection == 'ARBITRARY'
+
+
+def test_fill(cphd):
+    """fill=True: the slant rectangle of the squinted collection holds image to its corners, the image on the
+    pixels the default product has is that product's to the formers' accuracy, and the same grid is kept."""
+    d, ecf = cphd
+    p = str(d / 'c.cphd')
+    for kw in (dict(weighting='uniform', spacing=(0.33, 0.31)), dict(weighting='taylor', spacing=(0.33, 0.31)),
+               dict(weighting='sva')):
+        a = fastsar.process_cphd(p, plane='slant', autofocus=False, backend='cpu', **kw)
+        b = fastsar.process_cphd(p, plane='slant', autofocus=False, fill=True, backend='cpu', **kw)
+        assert (a['image'] == 0).mean() > 0.05                       # the corners the ground rectangle leaves
+        assert sum(n.startswith('fill:') for n in b['notes']) == 1
+        assert not any(n.startswith('fill:') for n in a['notes'])
+        assert np.allclose(a['scp'], b['scp'], atol=1e-9) and a['scp_pixel'] == b['scp_pixel']
+        assert np.allclose(a['e1'], b['e1']) and np.allclose(a['e2'], b['e2'])
+        assert np.allclose(a['origin'], b['origin'], atol=1e-3) and abs(a['spx'] - b['spx']) < 1e-6 * a['spx']
+        zeros = (b['image'] == 0).mean()
+        assert zeros < (2e-3 if kw['weighting'] == 'sva' else 1e-9), (kw, zeros)   # apodization nulls a few pixels
+        n0, n1 = (min(u, v) for u, v in zip(a['image'].shape, b['image'].shape))
+        assert max(abs(u - v) for u, v in zip(a['image'].shape, b['image'].shape)) <= 1
+        A, B = a['image'][:n0, :n1], b['image'][:n0, :n1]
+        m = A != 0
+        d = np.abs(A - B)[m] / np.abs(A).max()
+        # largest and rms difference; apodization is not linear: a difference at a pixel near one of its nulls
+        # changes the weight it chooses
+        e, rms = 20 * np.log10(d.max()), 10 * np.log10((d ** 2).mean())
+        assert e < (-35 if kw['weighting'] == 'sva' else -40) and rms < -55, (kw, e, rms)
+    # the spacing it chooses: the band over the larger ground, a few per cent finer at most
+    a, b = (fastsar.process_cphd(p, plane='slant', autofocus=False, fill=f, backend='cpu') for f in (False, True))
+    assert 0.97 < b['spx'] / a['spx'] <= 1.0 and 0.97 < b['spy'] / a['spy'] <= 1.0 and not (b['image'] == 0).any()
+    # a SIDD: its corners filled too, the targets where they were
+    s, t = (fastsar.process_cphd(p, product='sidd', plane='slant', weighting='taylor', spacing=0.2, autofocus=False,
+                                 fill=f, backend='cpu') for f in (False, True))
+    # (the cubic kernel's undershoot beside dark pixels is cut to 0 on a few pixels of either)
+    assert (s['image'] == 0).mean() > 0.05 and (t['image'] == 0).mean() < 5e-3
+    assert s['spx'] == t['spx'] == 0.2 and np.allclose(s['scp'], t['scp'], atol=1e-9)
+    # the pixels both have, about the scene center point's pixel of each
+    (i, j), (k, l) = s['scp_pixel'], t['scp_pixel']
+    lo = (min(i, k), min(j, l))
+    hi = (min(s['image'].shape[0] - i, t['image'].shape[0] - k), min(s['image'].shape[1] - j, t['image'].shape[1] - l))
+    S = s['image'][i - lo[0]:i + hi[0], j - lo[1]:j + hi[1]]
+    T = t['image'][k - lo[0]:k + hi[0], l - lo[1]:l + hi[1]]
+    assert S.size > 0.95 * s['image'].size
+    # the two slant images under the projection are sampled for their own bands, a little apart, so the cubic
+    # kernel's values differ by a few per cent at the peaks: the same image, and the targets at the same pixels
+    m = (S > 0) & (T > 0)
+    assert np.corrcoef(S[m], T[m])[0, 1] > 0.995
+    peaks = [np.unravel_index(np.argmax(v), v.shape) for v in (S, T)]
+    assert np.abs(np.subtract(*peaks)).max() <= 1
+
+
+def test_fill_stops_where_the_image_would_repeat(cphd, monkeypatch):
+    """fill=True forms no ground past the extent the collection's sampling leaves unambiguous about the scene center
+    (planes.unambiguous; test_planes shows the repeated targets there): a collection whose pulses were that sparse
+    keeps those corners at 0, and says so."""
+    from fastsar import planes
+    d, ecf = cphd
+    p = str(d / 'c.cphd')
+    a = fastsar.process_cphd(p, plane='slant', autofocus=False, backend='cpu')
+    b = fastsar.process_cphd(p, plane='slant', autofocus=False, fill=True, backend='cpu')
+    real = planes.unambiguous
+    seen = {}
+
+    def narrow(ant, center, e1, e2, f_hi, df):                      # 100 m on either side: past the area, short of
+        across, along = real(ant, center, e1, e2, f_hi, df)        # the slant rectangle's corners
+        seen.update(across=across, center=center, e1=e1)
+        return 2 * 100.0, along
+    monkeypatch.setattr(planes, 'unambiguous', narrow)
+    n = fastsar.process_cphd(p, plane='slant', autofocus=False, fill=True, backend='cpu')
+    assert seen['across'] > 250                                      # this collection's own extent: no limit
+    za, zb, zn = ((o['image'] == 0).mean() for o in (a, b, n))
+    assert zb == 0 and za > 0.05 and 0.1 * za < zn < 0.9 * za, (za, zb, zn)
+    assert any(t.startswith('fill:') and 'stays 0' in t and 'unambiguous' in t for t in n['notes'])
+    assert not any('stays 0' in t for t in b['notes'])
+    # the pixels left at 0 are those whose ground lies past the 100 m (and the margin's pixels before it)
+    fr = planes._frame(n)
+    i0, j0 = n['scp_pixel']
+    ii, jj = np.meshgrid(np.arange(n['image'].shape[0]), np.arange(n['image'].shape[1]), indexing='ij')
+    g = planes.slant_to_ground(fr, (ii - i0) * n['spx'], (jj - j0) * n['spy'], seen['center'][2]) - seen['center']
+    x = np.abs(g @ seen['e1'])
+    assert not n['image'][x > 100.5].any() and (n['image'][x < 99.0] != 0).mean() > 0.99
+
+
 def test_quality_areas_need_an_antenna_pattern(cphd):
     d, ecf = cphd
     for area in ('tasked_quality', 4.0, 'black'):                    # the simulator's CPHD describes no antenna
@@ -283,7 +418,8 @@ def test_backends_agree(cphd, backend):
     if backend not in fastsar.available_backends() + ['jax']:
         pytest.skip(f'no {backend} backend on this machine')
     d, ecf = cphd
-    for kw in (dict(), dict(plane='slant', weighting='taylor'), dict(product='sidd')):
+    for kw in (dict(), dict(plane='slant', weighting='taylor'), dict(product='sidd'),
+               dict(product='sidd', plane='slant', fill=True), dict(plane='slant', fill=True)):
         ref = fastsar.process_cphd(str(d / 'c.cphd'), backend='cpu', **kw)
         o = fastsar.process_cphd(str(d / 'c.cphd'), backend=backend, **kw)
         assert isinstance(o['image'], np.ndarray) and o['image'].shape == ref['image'].shape
@@ -293,11 +429,13 @@ def test_backends_agree(cphd, backend):
 
 # products of one image (the default SICD) and of several, for the tests of devices too small to hold them
 PLACED = [dict(), dict(plane='slant', weighting='taylor'), dict(product='sidd'), dict(plane='slant', weighting='sva'),
-          dict(plane='ground', weighting='taylor'), dict(product='sidd', autofocus=False, remap='log')]
+          dict(plane='ground', weighting='taylor'), dict(product='sidd', autofocus=False, remap='log'),
+          dict(product='sidd', plane='slant', fill=True)]
+PLACED_IDS = ['default', 'sicd', 'sidd', 'sva', 'ground', 'sidd-log', 'sidd-slant-fill']
 
 
 @pytest.mark.cuda
-@pytest.mark.parametrize('kw', PLACED, ids=['default', 'sicd', 'sidd', 'sva', 'ground', 'sidd-log'])
+@pytest.mark.parametrize('kw', PLACED, ids=PLACED_IDS)
 def test_small_gpu_gives_the_same_product(cphd, kw, monkeypatch, tmp_path):
     """A GPU with too little memory for the images of a product (FASTSAR_CUDA_BLOCK_MB: a megabyte to count on, or
     half the product's need) gives the product of a GPU with room: the images stay on the host and cross the
@@ -343,13 +481,14 @@ def test_errors(cphd):
                       (dict(weighting='hamming'), 'weighting'), (dict(autofocus='sharpen'), 'autofocus'),
                       (dict(area='everything'), 'area'), (dict(area=True), 'area'), (dict(spacing=-1.0), 'spacing'),
                       (dict(area='black', black_sigma0_db='dark'), 'black_sigma0_db'),
-                      (dict(product='sidd', plane='slant'), 'ground plane'),
-                      (dict(plane='ground', weighting='sva'), 'slant plane')):
+                      (dict(plane='ground', weighting='sva'), 'slant plane'),
+                      (dict(fill=True), 'slant'), (dict(plane='ground', fill=True), 'slant'),
+                      (dict(product='sidd', fill=True), 'slant'), (dict(plane='slant', fill=1), 'fill')):
         with pytest.raises(ValueError, match=match):
             fastsar.process_cphd(p, backend='cpu', **kw)
 
 
-@pytest.mark.parametrize('kw', PLACED, ids=['default', 'sicd', 'sidd', 'sva', 'ground', 'sidd-log'])
+@pytest.mark.parametrize('kw', PLACED, ids=PLACED_IDS)
 def test_small_jax_device_gives_the_same_product(cphd, kw, monkeypatch, tmp_path):
     """A JAX device with too little memory for the images of a product (FASTSAR_JAX_BLOCK_MB: a megabyte to count
     on, or part of the product's need) gives the product of a device with room: the images stay on the host and
@@ -378,10 +517,10 @@ def test_small_jax_device_gives_the_same_product(cphd, kw, monkeypatch, tmp_path
         assert o['image'].dtype == ref['image'].dtype and o['image'].shape == ref['image'].shape
         e = np.abs(o['image'] - ref['image']) / np.abs(ref['image']).max()
         assert e.max() < 1e-5, (mb, e.max())
-        # the zeros of the area are the same; apodization also nulls single pixels to rounding (1e-11 of the peak),
-        # which fall on zero or beside it
+        # the zeros of the area are the same; apodization also nulls single pixels to rounding (1e-11 of the peak,
+        # its square root in a detected image), which fall on zero or beside it
         differ = (o['image'] == 0) != (ref['image'] == 0)
-        assert differ.sum() < 1e-4 * differ.size and (not differ.any() or e[differ].max() < 1e-8), (mb, differ.sum())
+        assert differ.sum() < 1e-4 * differ.size and (not differ.any() or e[differ].max() < 1e-7), (mb, differ.sum())
         a, b = (np.fromfile(str(tmp_path / f'{k}.{ext}'), np.uint8) for k in ('small', 'ref'))
         # the complex samples differ in their last bits (the transforms of other blocks of lines); display values
         # on a rounding boundary by one count

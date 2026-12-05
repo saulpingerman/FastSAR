@@ -9,12 +9,17 @@
   remap='nrl', remap_args=None, spacing=None, extent=None, sicd=None, mode='auto', backend='auto',
   precision='float32',
   shadows_down=True, nesz_db=None, scene_sigma0_db=-10.0, black_sigma0_db=-10.0, height=None, channel=0,
-  troposphere=None, reader_options=None, target_db=-40.0, dem=None, geoid=None, grid=None)`: from a CPHD file to
-  a SICD or SIDD ([product-options.md](product-options.md)). `plane=None` is `'ground'` for every product: the default SICD
+  troposphere=None, reader_options=None, target_db=-40.0, dem=None, geoid=None, grid=None, fill=False)`: from a CPHD
+  file to a SICD or SIDD ([product-options.md](product-options.md)). `plane=None` is `'ground'` for every product:
+  the default SICD
   is a ground-plane SICD (`Grid.Type` PLANE, `Grid.ImagePlane` GROUND, rows along ground range away from the
   radar, columns so that the array is the view from above), the image as FastSAR forms it. Most producers deliver
   slant-plane SICDs; `plane='slant'` gives one for a spotlight, and a tool that assumes a slant plane without
   reading `Grid.ImagePlane` needs it ([what to check](product-options.md#the-ground-plane-sicd-the-default)).
+  `product='sidd', plane='slant'` is a SIDD on square pixels of the slant plane
+  ([product-options.md](product-options.md#the-slant-plane-sidd)). `fill=True` (a slant-plane product) forms the
+  ground under the whole slant rectangle, so that its corners hold image within the extents the collection's
+  sampling leaves unambiguous ([product-options.md](product-options.md#filling-the-slant-rectangle)).
   `weighting=None` is `'uniform'` for a SICD and `'sva'` for a SIDD, spotlight or moving beam; a spotlight SICD
   with `weighting='sva'` and no `plane` is on the slant plane, where apodization runs, and its notes say so.
   `autofocus=None` is `'quadratic'`. `black_sigma0_db` is the sigma zero at which `area='black'` ends. `dem` (a
@@ -255,6 +260,12 @@ JAX) and return arrays of the same kind.
   *, kernel=None, taps=8, pad=None, knots=32)` the reverse. `planes.deramp(out, sign=-1)` brings an image to
   baseband in place. `planes.slant_frame`, `ground_to_slant`, `slant_to_ground`: the slant plane and the closed-form
   maps. `planes.sampling`, `planes.support`: the spectrum of the image from the collection's geometry.
+  `planes.regrid(out, spacing, bounds=None, *, kernel=None, taps=8, pad=None)`: a slant-plane image on another
+  grid of its plane (the same axes and scene center point; one spacing for square pixels; cubic for a detected
+  image). `planes.footprint(fr, center, e1, e2, bounds, pad=0.0)`: the slant rectangle of a ground rectangle and
+  the ground rectangle that holds all of the first. `planes.unambiguous(ant, center, e1, e2, f_hi, df)`: the
+  extents across and along the line of sight on the ground that a spotlight's pulse and frequency sampling leave
+  unambiguous.
 - `resample.lines(src, pos, m=None, *, kernel='sinc', taps=8, pad=None, out=None)` and `resample.warp(src, pos0,
   pos1, shape, ...)`: band-limited interpolation along one axis and two-pass warps, with positions given exactly or
   as a `resample.KnotMap`.
@@ -323,7 +334,8 @@ plane; a DEM is a function `dem(lat, lon)` of heights above the WGS-84 ellipsoid
 - `sidd.write_sidd(path, out, *, remap='nrl', remap_args=None, valid=None, shadows_down=True, version=3,
   product_name=None, classification='UNCLASSIFIED', sicd=None, collections=None, product_class=None,
   product_type=None, extensions=None)` (`collections`: the SICD metadata of each input of a product made from
-  several collections, one `ExploitationFeatures` `Collection` each), `sidd.to_display(out, remap='nrl', valid=None,
+  several collections, one `ExploitationFeatures` `Collection` each; a product on the ground plane or on the slant
+  plane), `sidd.to_display(out, remap='nrl', valid=None,
   shadows_down=True, **remap_args)`, `sidd.shadows_down(out)`, `sidd.orient(array, transform)`.
 - `remap.remap(x, name='nrl', **kw)` and the named remaps `density`, `brighter`, `darker`, `highcontrast`, `pedf`,
   `nrl`, `log`, `linear`.
