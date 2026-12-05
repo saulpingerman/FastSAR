@@ -193,13 +193,17 @@ def test_form_cphd_spacing_extent(spot, b):
 
 
 def test_errors(spot, monkeypatch):
-    """The errors a user meets first, each a ValueError or MemoryError naming what to change: a time-of-arrival CPHD,
+    """The errors a user meets first, each a ValueError or MemoryError naming what to change: a CPHD in a domain
+    that is neither FX nor TOA, a time-of-arrival CPHD without the parameters that place its band,
     a channel that is not in the file, a CPHD without a planar image area and no extent, a one-element extent,
     autofocus on a moving collection, and a grid too large for the host's memory."""
     col, S, P, ant, prf = spot.col, spot.S, spot.P, spot.ant, spot.prf
     srp = np.repeat(srp0[None], P, 0)
+    cphd('spot_tx.cphd', S, ant, srp, col.fmin, col.df, prf, domain='TX')
+    with pytest.raises(ValueError, match="DomainType is 'TX'"):
+        io.read_cphd('spot_tx.cphd')
     cphd('spot_toa.cphd', S, ant, srp, col.fmin, col.df, prf, domain='TOA')
-    with pytest.raises(ValueError, match='TOA'):
+    with pytest.raises(ValueError, match='time-of-arrival CPHD without the per-vector parameters FX1, FX2'):
         io.read_cphd('spot_toa.cphd')
     with pytest.raises(ValueError, match='HH'):
         io.read_cphd('spot.cphd', channel='HH')

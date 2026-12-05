@@ -107,7 +107,7 @@ def test_cphd_xml_and_layout(base):
     refused(put(d, 'format.cphd', swap(C, b'X=F8;Y=F8;Z=F8;', b'S9999999999999;')), read, 'string of that length')
     refused(put(d, 'offset.cphd', swap(C, b'<Offset>0</Offset>', b'<Offset>9</Offset>')), read, 'overlap')
     refused(put(d, 'sformat.cphd', swap(C, b'<SignalArrayFormat>CF8', b'<SignalArrayFormat>CF9')), read, 'SignalArrayFormat')
-    refused(put(d, 'toa.cphd', swap(C, b'<DomainType>FX', b'<DomainType>TX')), read, 'frequency-domain')
+    refused(put(d, 'domain.cphd', swap(C, b'<DomainType>FX', b'<DomainType>TX')), read, 'DomainType')
     refused(put(d, 'sigoff.cphd', swap(C, b'<SignalArrayByteOffset>0', b'<SignalArrayByteOffset>8')), read, 'run past')
     for bad in (2, 'nope'):
         refused(str(d / 'base.cphd'), lambda p: read(p, channel=bad), 'channel')

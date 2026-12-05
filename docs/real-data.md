@@ -39,7 +39,42 @@ the ellipsoid normal, with its origin at the (mid-aperture) scene reference poin
   samples, the grid is taken with the stated band's middle on the middle sample, with a warning
   (`io.band_on_grid`; ICEYE's files, [below](#iceye-dwell-spotlight))
 
-Time-of-arrival (TOA) CPHD raises a `ValueError`.
+Time-of-arrival (TOA) CPHD, versions 1.0.1 and 1.1.0. A file whose `Global.DomainType` is `TOA` holds each pulse
+as a range profile: sample s lies at the delay `SC0 + SCSS s` (seconds) from the echo of the scene reference point.
+`read_cphd` transforms each vector to the frequency domain as it reads it and returns what it returns for an FX
+file, so `form_cphd`, `process_cphd` and `quicklook` take the file unchanged; `meta['domain']` is `'TOA'` and a
+note says what was done. The standard relates the two domains by "the DFT" without a formula; the transform
+follows from its phase model (CPHD 1.0.1, sections 1.3, 4.2 and 4.5): a scatterer at the delay T has the phase
+`SGN fx T` across the band of an FX vector, and in a TOA vector a compressed response that peaks at T with the
+phase `SGN fx_C T`, `fx_C = (FX1 + FX2) / 2` of the vector. The frequency at the transform's zero bin is therefore
+`fx_C`, the exponent has SGN's sign, and the delay origin is the sample at zero delay, wherever `SC0` puts it:
+
+    X(fx_C + m / (N SCSS)) = (1 / N) sum over s of x(s) exp(2 pi j SGN m (SC0 + SCSS s) / (N SCSS))
+
+Of the N frequencies of a vector those of the band `FX1 .. FX2` are kept; the rest is the transform's guard band,
+which the standard says to discard (4.2). `samples=` and `meta['samples']` count in the frequencies kept. A file
+sampled more coarsely than its band (`1 / SCSS` under `FX2 - FX1`), a CPHD 0.3 file in the TOA domain and a
+compressed signal block are refused. Two things the standard leaves open are settled as follows
+([`fastsar/toa.py`](../fastsar/toa.py) has the reasoning):
+
+- the normalization, which the standard does not give: a TOA sample is taken as the plain sum of the frequency
+  samples, so the image is the sum over the pulses of the file's own range profiles, and a scatterer whose
+  compressed peak has the amplitude a in the file has the amplitude a / K in each of its K frequency samples.
+  `PTRef` and `PNRef`, which the standard defines per domain (the peak power of the compressed point, the noise
+  power of a delay sample; 7.2.9, 7.2.10), are divided among the frequency samples the same way, so the
+  `Radiometric` block of a product is that of the FX file of the collection;
+- the micro parameters `aFDOP`, `aFRR1`, `aFRR2`, which FastSAR does not apply to an FX file either: with them
+  the delay axis is conjugate to the received frequency `(1 + aFDOP) fx`, a factor within 1e-5 of one.
+
+The transform costs one FFT of the vector's length per pulse, on the host's threads, in the same pass that reads
+the file: a read takes about twice an FX file's (0.60 s against 0.29 s for 10,000 pulses of 36,450 delay samples
+on 12 threads). The CUDA quick look sends the file's own samples up and transforms them on the GPU (0.15 s
+against 0.08 s for a 2,048-pixel look of those pulses). A quick look of a TOA file reads the pulses of its cut
+whole, since a band is cut from whole vectors: the saving of the frequency cut in bytes read is an FX file's
+alone. No vendor publishes TOA files that we could find (Capella, Umbra and ICEYE
+open data are FX); the reader was checked on simulated collections written in both domains
+(`sim.write_cphd(domain='TOA')`), whose images agree to float32 rounding, and on a Capella spotlight rewritten
+in the TOA domain.
 
 ## form_cphd against vendor images
 

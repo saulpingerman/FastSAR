@@ -5,6 +5,31 @@ was published on PyPI.
 
 ## [Unreleased]
 
+### Added
+
+- Time-of-arrival (TOA) CPHD, versions 1.0.1 and 1.1.0: `io.read_cphd`, `form_cphd`, `process_cphd` and
+  `quicklook` take a file whose `Global.DomainType` is `TOA` (signal formats CF8, CI4 and CI2, either `SGN`).
+  Each vector is transformed to the frequency domain as it is read, by the transform that the standard's phase
+  model fixes (NGA.STND.0068-1, sections 1.3, 4.2 and 4.5): the zero bin at `fx_C = (FX1 + FX2) / 2` of the
+  vector, the exponent of SGN's sign, the delay origin at the sample `SC0` puts at zero delay, the frequencies
+  outside `FX1 .. FX2` (the guard band) dropped. The standard gives no normalization; a TOA sample is taken as
+  the plain sum of the frequency samples, and `PTRef` and `PNRef`, which it defines per domain, are converted
+  accordingly ([docs/real-data.md](docs/real-data.md#reading-cphd)). A simulated collection written as an FX
+  file and as a TOA file gives the same history and the same images to float32 rounding (-124 to -143 dB) by
+  `form_cphd`, `process_cphd` and `quicklook` on the cpu, cuda and jax backends, and so does a Capella spotlight
+  rewritten in the TOA domain (-129 to -139 dB, cpu). The formers take the history the reader returns, so the
+  tpu backend needs nothing of its own; no TPU ran a TOA file. The transform is one FFT per pulse on the host's
+  threads in the pass that reads the file: a read takes about twice an FX file's (0.60 s against 0.29 s for
+  10,000 pulses of 36,450 samples on 12 threads). The CUDA quick look sends the file's own samples up and
+  transforms them on the GPU (a 2,048-pixel look of those pulses in 0.15 s, against 0.08 s from the FX file).
+  A quick look reads the pulses of its cut whole, since a band is cut from whole vectors. `samples=` counts in the frequencies kept, and `meta['domain']` says which domain the file is in. A
+  TOA file of CPHD 0.3, one sampled more coarsely than its band, and one with a compressed signal block are
+  refused. No public TOA file was found to check against (the open Capella, Umbra and ICEYE files are FX).
+- `fastsar.toa`: `to_fx` (TOA vectors as a NumPy, CuPy or JAX array to frequency samples on the array's device),
+  `from_fx` and `grid`. `sim.write_cphd(..., domain='TOA', sample_format='CF8' | 'CI4' | 'CI2', sgn=-1 | 1)`
+  writes a simulated collection in either domain, integer formats with `AmpSF`; the TOA files pass sarkit's
+  consistency checks.
+
 ### Changed
 
 - `form_image(..., algorithm='pfa')` with `backend='auto'` (the default) chooses the backend by the history's size,

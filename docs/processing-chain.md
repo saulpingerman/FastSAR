@@ -1,8 +1,7 @@
 # Processing chain
 
 The calls from a CPHD file to products, as [`examples/chain.py`](../examples/chain.py) runs them; signatures are in
-the [API reference](api.md). Not covered: TOA-domain CPHD, speckle filters, coregistration across grids, phase
-unwrapping,
+the [API reference](api.md). Not covered: speckle filters, coregistration across grids, phase unwrapping,
 radiometric calibration beyond the SICD `Radiometric` block of a spotlight collection whose file states `PTRef`
 ([product-options.md](product-options.md#radiometric-calibration)).
 

@@ -291,8 +291,17 @@ def _plan(r, cphd, channel, size, resolution, extent, ref_freq, looks, notes):
     channel, arrays, ids, pols = io._cphd_channel(r, m, v03, channel)
     ch = arrays[channel]
     P, K = int(ch.NumVectors), int(ch.NumSamples)
-    if m.Global.DomainType != 'FX':
-        raise ValueError('needs a frequency-domain (FX) CPHD; time-of-arrival (TOA) CPHD is not supported')
+    # a time-of-arrival file: the plan is made on the frequency samples the reader makes of its vectors (io._toa_grid)
+    domain = str(getattr(m.Global, 'DomainType', None))
+    if domain not in ('FX', 'TOA'):
+        raise ValueError(f'Global.DomainType is {domain!r}: neither FX (frequency) nor TOA (time of arrival)')
+    tg = None
+    if domain == 'TOA':
+        if v03:
+            raise ValueError('a time-of-arrival (TOA) CPHD 0.3 file is not read; of time-of-arrival files, those of '
+                             'CPHD 1.0.1 and 1.1.0 are')
+        tg = io._toa_grid(r, channel, K)
+        K = tg['K']
     # the per-pulse parameters of some 512 pulses across the collection, and the last one
     if hasattr(r, 'read_pvp_rows'):
         step = max(1, P // 512)
@@ -309,6 +318,8 @@ def _plan(r, cphd, channel, size, resolution, extent, ref_freq, looks, notes):
             return None if a is None else np.array(a, np.float64)
     tx, rcv, srp = get('TxPos'), get('RcvPos'), get('SRPPos')
     sc0, scss = (get('Fx0'), get('Fx_SS')) if v03 else (get('SC0'), get('SCSS'))
+    if tg is not None:
+        sc0, scss = tg['f0'][idx].copy(), tg['df'][idx].copy()
     fx1, fx2 = (get('Fx1'), get('Fx2')) if v03 else (get('FX1'), get('FX2'))
     if v03 and int(getattr(m.Global, 'RefFreqIndex', 0) or 0):
         if ref_freq is None:
@@ -415,6 +426,7 @@ def _plan(r, cphd, channel, size, resolution, extent, ref_freq, looks, notes):
         notes.append(f'{la} by {lr} looks (sub-apertures by sub-bands), not the {looks[0]} by {looks[1]} asked for: '
                      'the collection holds no more at this resolution')
     return dict(channel=channel, pulses=(pa, pb), samples=(k0, k0 + lr * Kc), looks=(la, lr), P=P, K=K,
+                stored=int(ch.NumSamples),
                 valid=(k_lo, k_hi), center=c, e1=e1, e2=e2, up=up, Hx=Hx, Hy=Hy, spx=spx, spy=spy, nx=nx, ny=ny, pixel=p,
                 resolution=p / 0.96, finest=p_min / 0.96, extents=(Xa, Xr), graze=graze, f0=f0, df=df)
 
@@ -1746,7 +1758,10 @@ def _pfa_cuda(S, g, window, correct, complex_image, timing, phase=None, info=Non
     staged = raw or isinstance(S, np.ndarray)
     if isinstance(S, np.ndarray):
         S = np.ascontiguousarray(S, c64)
-    kind, rowb = (S.kind, K * S.itemsize) if raw else (0, 8 * K)
+    # a time-of-arrival file's vectors go up whole (Nt delay samples a pulse) and are transformed here
+    toa = getattr(S, 'toa', None) if raw else None
+    Nt = toa['N'] if toa else 0
+    kind, rowb = (S.kind, S.stored * S.itemsize) if raw else (0, 8 * K)
     # the staging buffers: a power of two that holds a block of the history (at most 1,024 pulses), 64 MB for a
     # large one
     size = 1 << 20
@@ -1891,7 +1906,7 @@ def _pfa_cuda(S, g, window, correct, complex_image, timing, phase=None, info=Non
     t0 = lap('kernels', t0)
     # 1. range, a block of pulses at a time: each pulse on its rows of the raster (all of them, or its own)
     nwin, jlo = g['nwin'], g['jlo']
-    per = 16 * Kf + 16 * Nr + (8 if plan['A'] else 24) * nwin + (2 * rowb if staged else 0)
+    per = 16 * Kf + 16 * Nr + (8 if plan['A'] else 24) * nwin + (2 * rowb if staged else 0) + (16 * Nt + 8 * K if toa else 0)
     nb = rows_of(P, per)
     if staged:
         nb = int(max(1, min(nb, 1024, size // rowb)))
@@ -1906,13 +1921,34 @@ def _pfa_cuda(S, g, window, correct, complex_image, timing, phase=None, info=Non
             return link.send(n * rowb, lambda buf: S.read(r, n, buf.ctypes.data), X[i % 2].data, after)
         return link.sendv([S[r:r + n]], X[i % 2], after)
 
+    if toa:
+        m0 = S.bins()[0]
+        nneg = int(min(max(-m0, 0), K))               # the part's bins below the zero bin: the transform's last ones
+        one_t, one_p, none64f = cp.full(Nt, 1.0 / Nt, cp.float32), cp.ones(nb, cp.float32), cp.zeros(1, cp.float64)
+
     def work(i):
         r, n = blocks[i]
         t1 = time.perf_counter()
         buf = cp.empty((n, Kf), c64)
-        run('weight', Kf, n, 0, (X[i % 2] if staged else S[r:r + n], amp[r:r + n] if scale_p is not None else amp, wk,
-                                 wp[r:r + n], ph0[r:r + n] if ref else ph0, ph1[r:r + n] if ref else ph1, i32(kind),
-                                 i32(scale_p is not None), conj, i32(K), i32(k0), i32(Kf), i32(ref)), buf)
+        if toa:
+            # the delay samples as complex64 (byte order, the pulses' scales with the transform's 1 / Nt, the
+            # conjugation), each vector's transform, and its band's bins as the frequency samples
+            T = cp.empty((n, Nt), c64)
+            run('weight', Nt, n, 0, (X[i % 2], amp[r:r + n] if scale_p is not None else amp, one_t, one_p, none64f,
+                                     none64f, i32(kind), i32(scale_p is not None), conj, i32(Nt), i32(0), i32(Nt),
+                                     i32(0)), T)
+            fft(T)
+            src = cp.concatenate([T[:, Nt + m0:Nt + m0 + nneg], T[:, max(m0, 0):max(m0 + K, 0)]], axis=1) if nneg else \
+                cp.ascontiguousarray(T[:, m0:m0 + K])
+            del T
+            t1 = step('time-of-arrival transforms', t1)
+            run('weight', Kf, n, 0, (src, amp, wk, wp[r:r + n], ph0[r:r + n] if ref else ph0, ph1[r:r + n] if ref else ph1,
+                                     i32(0), i32(0), i32(0), i32(K), i32(k0), i32(Kf), i32(ref)), buf)
+            del src
+        else:
+            run('weight', Kf, n, 0, (X[i % 2] if staged else S[r:r + n], amp[r:r + n] if scale_p is not None else amp, wk,
+                                     wp[r:r + n], ph0[r:r + n] if ref else ph0, ph1[r:r + n] if ref else ph1, i32(kind),
+                                     i32(scale_p is not None), conj, i32(K), i32(k0), i32(Kf), i32(ref)), buf)
         t1 = step('weights and padding', t1)
         fft(buf, True)
         t1 = step('range transforms', t1)
@@ -1940,7 +1976,8 @@ def _pfa_cuda(S, g, window, correct, complex_image, timing, phase=None, info=Non
     t0 = lap('range', t0)
     went_up = dict(link.stats)
     if info is not None:
-        info['source'] = ({1: 'int8', 2: 'int16', 4: 'float32'}[S.kind] + ' pairs from the file' if raw else
+        info['source'] = ({1: 'int8', 2: 'int16', 4: 'float32'}[S.kind] + ' pairs from the file'
+                          + (', time-of-arrival vectors transformed on the device' if toa else '') if raw else
                           'complex64 from the host' if staged else 'complex64 on the device')
         if raw:
             info['empty'] = int(np.count_nonzero(S.empty[S.rows[0]:S.rows[1]]))
@@ -2324,7 +2361,7 @@ def quicklook(cphd, output=None, *, size=2048, resolution=None, correct=True, re
     """A reduced-resolution picture of a spotlight CPHD collection, by polar format on the part of the file that
     resolution needs (see the module docstring).
 
-    cphd: path (CPHD 1.0.1, 1.1.0 or 0.3, frequency domain). output: a file to write, by its extension: .png, the
+    cphd: path (CPHD 1.0.1 or 1.1.0, frequency or time-of-arrival domain; CPHD 0.3, frequency domain). output: a file to write, by its extension: .png, the
         8-bit picture (standard library only); .nitf or .ntf, the complex image as a ground-plane SICD
         (products.write_sicd). None: nothing is written.
     size: pixels along the longer side of the picture, which is the tasked area's bounding rectangle along and
@@ -2408,8 +2445,10 @@ def quicklook(cphd, output=None, *, size=2048, resolution=None, correct=True, re
     P, K = S.shape
     (pa, pb), (k0, k1) = meta['pulses'], meta['samples']
     isz = meta['signal_bytes'] // (P * K) if P * K else 0
+    if meta.get('domain') == 'TOA':                   # the pulses of the cut were read whole
+        isz = meta['signal_bytes'] // (P * plan['stored'])
     cut = dict(pulses=(pa, pb), of_pulses=plan['P'], samples=(k0, k1), of_samples=plan['K'],
-               signal_bytes=int(meta['signal_bytes']), of_bytes=int(plan['P'] * plan['K'] * isz))
+               signal_bytes=int(meta['signal_bytes']), of_bytes=int(plan['P'] * plan['stored'] * isz))
     notes.append(f"quick look: a ground resolution of {plan['resolution']:.3f} m in pixels of {plan['pixel']:.3f} m, from "
                  f"{pb - pa} of {plan['P']} pulses and {k1 - k0} of {plan['K']} samples "
                  f"({cut['signal_bytes'] / 1e6:.1f} MB of the {cut['of_bytes'] / 1e9:.2f} GB signal array)")

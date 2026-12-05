@@ -473,8 +473,9 @@ def write_cphd(path, xml, pvp, signal, support=None):
     one before), and SignalArrayFormat CF8, CI4 or CI2; the version is the one of its namespace. pvp: one
     structured array [vectors] per channel with the fields of the XML's PVP block (any byte order; fields are
     matched by name). signal: one complex array [vectors, samples] per channel, written as stored (no AmpSF
-    scaling; integer formats are rounded). support: the support block's bytes, if any. The header's sizes, offsets,
-    classification and release information are derived here."""
+    scaling; integer formats are rounded), or an object with that shape whose slices of vectors give such arrays
+    (an array too large to hold is then made 1,024 vectors at a time). support: the support block's bytes, if any.
+    The header's sizes, offsets, classification and release information are derived here."""
     xml = xml.encode() if isinstance(xml, str) else bytes(xml)
     root = ET.fromstring(xml)
     ns = root.tag[1:].split('}')[0] if root.tag.startswith('{') else ''
@@ -495,7 +496,8 @@ def write_cphd(path, xml, pvp, signal, support=None):
         blocks.append(b)
     support = b'' if support is None else bytes(support)
     pvp_size = sum(b.nbytes for b in blocks)
-    sig_size = sum(int(np.prod(np.shape(s))) * 2 * np.dtype(raw).itemsize for s in signal)
+    signal = [s if hasattr(s, 'shape') else np.asarray(s) for s in signal]
+    sig_size = sum(int(np.prod(s.shape)) * 2 * np.dtype(raw).itemsize for s in signal)
     text = lambda p, default: (find(p).text.strip() if find(p) is not None and find(p).text else default)
 
     def header(xo, so, po, go):
@@ -521,9 +523,8 @@ def write_cphd(path, xml, pvp, signal, support=None):
         for b in blocks:
             f.write(b.tobytes())
         for s in signal:
-            s = np.asarray(s)
             for p0 in range(0, s.shape[0], 1024):
-                blk = s[p0:p0 + 1024]
+                blk = np.asarray(s[p0:p0 + 1024])
                 out = np.empty(blk.shape + (2,), raw)
                 if raw == '>f4':
                     out[..., 0], out[..., 1] = blk.real, blk.imag
