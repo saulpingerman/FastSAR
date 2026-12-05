@@ -290,8 +290,15 @@ def _vendor_center(sm, g):
     of aperture, and the pixel y meters along the columns from the scene center point, seen from the antenna at
     that time (Position.ARPPoly, matched to the pulses by its place along the track), has that sine there. A
     Capella sliding spotlight's centers of aperture move with the antenna's footprint, not with its SRPs. ->
-    [P], a quadratic in the pulse number fitted over the scene's columns, or None where the SICD gives no centers of
-    aperture that move along the track (one time for every pixel, as FastSAR's own SICDs state)."""
+    ([P], a quadratic in the pulse number fitted over the scene's columns, what it was taken from), or (None, None)
+    where the SICD gives no centers of aperture that move along the track (one time for every pixel, as FastSAR's
+    own SICDs state).
+    A range and zero-Doppler grid (Grid.Type RGZERO) whose centers of aperture do not move, while its image
+    formation block states a Doppler centroid of zero at the center of aperture (RMA.INCA.DopCentroidCOA with
+    DopCentroidPoly zero), is taken at its word on the second: each pixel's band about its zero-Doppler time, the
+    sine zero at every pulse. A 2022 Capella dynamic stripmap's SICD is such a file (one center of aperture, within
+    14 ms, for 10 km of track), and its image was measured so: blocks of pulses half a second long correlate with it
+    where the pixel is at zero Doppler, 1.5 and 2.8 s from where the beam's center crosses the two ends of the scene."""
     from . import io
     try:
         tc = np.atleast_2d(np.asarray(sm.Grid.TimeCOAPoly.get_array(), np.float64))
@@ -301,7 +308,7 @@ def _vendor_center(sm, g):
         col0 = float(sm.ImageData.SCPPixel.Col) - float(getattr(sm.ImageData, 'FirstCol', 0) or 0)
         nc, cs = int(sm.ImageData.NumCols), float(sm.Grid.Col.SS)
     except (AttributeError, TypeError, ValueError):
-        return None
+        return None, None
     meta, ant = g['meta'], np.asarray(g['ant'], np.float64)
     P = len(ant)
     d = np.gradient(ant, axis=0)
@@ -312,8 +319,18 @@ def _vendor_center(sm, g):
     along = ant @ flight
     a_c = io.ecf_to_local(np.stack([np.polynomial.polynomial.polyval(t, c) for c in arp], -1), meta)
     k = np.interp(a_c @ flight, along, np.arange(P, dtype=np.float64))
-    if np.ptp(k) < 0.01 * P or not np.all(np.diff(along) > 0):
-        return None
+    if not np.all(np.diff(along) > 0):
+        return None, None
+    if np.ptp(k) < 0.01 * P:
+        try:
+            inca = sm.RMA.INCA
+            zero = (str(sm.Grid.Type) == 'RGZERO' and bool(inca.DopCentroidCOA)
+                    and not np.any(np.asarray(inca.DopCentroidPoly.get_array(), np.float64)))
+        except (AttributeError, TypeError, ValueError):
+            zero = False
+        # the pulses must reach each column's zero-Doppler time for the band to be there at all
+        zero = zero and (cs * (nc - 1) < np.ptp(along))
+        return (np.zeros(P), "zero Doppler, which the vendor SICD states for its centers of aperture") if zero else (None, None)
     x = io.ecf_to_local(scp[None] + y[:, None] * cu[None], meta)
     i0 = np.clip(np.floor(k).astype(int), 0, P - 2)
     f = (k - i0)[:, None]
@@ -321,7 +338,8 @@ def _vendor_center(sm, g):
     u = x - a
     sc = np.einsum('ij,ij->i', u, dd) / (np.linalg.norm(u, axis=1) * np.linalg.norm(dd, axis=1))
     q = np.arange(P, dtype=np.float64) / P
-    return np.polynomial.polynomial.polyval(q, np.polynomial.polynomial.polyfit(k / P, sc, 2))
+    return (np.polynomial.polynomial.polyval(q, np.polynomial.polynomial.polyfit(k / P, sc, 2)),
+            "the vendor SICD's centers of aperture")
 
 
 def _vendor_band(g, sm, b, opt, lam):
@@ -347,7 +365,7 @@ def _vendor_band(g, sm, b, opt, lam):
                ).reshape(-1, 3)
     K, f0, df = g['S'].shape[1], float(g['fmin']), float(g['df'])
     band = (f0, f0 + (K - 1) * df)
-    sine, why, how = _vendor_center(sm, g), None, "the vendor SICD's centers of aperture"
+    (sine, how), why = _vendor_center(sm, g), None
     if sine is None:
         bm, sine, why = _steer(g, beam_model(ant, g['srp'], t, 1.6 * half), b, opt, lam, dsin=1.6 * half)
         sine = bm['s'] if sine is None else sine                     # the SRPs' where the beam is on them
