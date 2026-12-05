@@ -521,7 +521,7 @@ def _aux_pp1(tmp_path, gains=(3.0e6, 3.1e6, 3.3e6, 3.4e6), flag='true'):
     return str(path)
 
 
-def test_aux_pp1(tops, tmp_path):
+def test_aux_pp1(tops, tmp_path, monkeypatch):
     """ESA's processor parameters: the SLC product's gain of each swath and polarisation and the flag for the nadir;
     with them the radiometric factor takes the beam's gain relative to its mode; the constants per mission and mode;
     the elevation angle counted from the ellipsoid's normal or from the Earth's center."""
@@ -542,7 +542,10 @@ def test_aux_pp1(tops, tmp_path):
     k, src = s1.beta_constant('s1c', 'ew')
     assert 20 * np.log10(k) == pytest.approx(s1.BETA_CALIBRATION[('S1C', 'EW')]) and src == 'S1C EW'
     k, src = s1.beta_constant('S1A', 'EW')
-    assert 20 * np.log10(k) == pytest.approx(s1.BETA_CALIBRATION[('S1A', 'IW')] + s1.EW_OVER_IW) and 'not checked' in src
+    assert 20 * np.log10(k) == pytest.approx(184.41) and src == 'S1A EW'
+    monkeypatch.setitem(s1.BETA_CALIBRATION, ('S1X', 'IW'), 200.0)             # a mission with one mode's constant
+    k, src = s1.beta_constant('S1X', 'EW')
+    assert 20 * np.log10(k) == pytest.approx(200.0 + s1.EW_OVER_IW) and 'not checked on S1X' in src
     assert s1.beta_constant('S1B', 'IW') == (1.0, None) and s1.beta_constant('S1A', 'S3') == (1.0, None)
     with pytest.raises(ValueError, match='IW and EW'):
         s1.beam_gain(pp, 'S3', 'VV')

@@ -548,17 +548,19 @@ RANGE_CALIBRATION = {'default': 3.27e-9}
 # element pattern, ESA's elevation angles and ESA's gain of each beam relative to its mode applied, beam_gain): the
 # bursts of a datatake then give the same constant to 0.04 to 0.16 dB.
 #   S1A IW 185.25 (IW1 to IW3 VV; AUX_CAL V20190228 G20240327, AUX_PP1 V20190228 G20250515)
+#   S1A EW 184.41 (EW1 to EW5 VV over the Amazon rain forest, the same files)
 #   S1D IW 203.72 (IW1 to IW3 VV of two datatakes, 203.66 and 203.74; AUX_CAL V20260715 G20260805)
 #   S1C IW 203.64 (IW1 to IW3 VV; AUX_CAL V20250427 G20260604), S1C EW 202.55 (EW1 to EW5 HH, the same files)
 #   S1D EW 202.63 (EW1 to EW5 HH)
 # It carries the absolute level of the mission's AUX_CAL patterns and what ESA's processor takes from the internal
-# calibration's power-gain product, and it does not follow the instrument's drift. A mission's two modes differ, by
-# the same amount where both were measured: EW is 1.09 dB below IW on Sentinel-1C and on Sentinel-1D (the second
-# was predicted from the first before it was measured, and came out within 0.01 dB). A mode without its own entry
-# takes the other mode's with EW_OVER_IW, and the notes say so. Other missions: 1 (relative radiometry only).
-BETA_CALIBRATION = {('S1A', 'IW'): 185.25, ('S1C', 'IW'): 203.64, ('S1C', 'EW'): 202.55, ('S1D', 'IW'): 203.72,
-                    ('S1D', 'EW'): 202.63}
-EW_OVER_IW = -1.09              # dB: the constant of EW less that of IW (Sentinel-1C and 1D)
+# calibration's power-gain product, and it does not follow the instrument's drift. A mission's two modes differ:
+# EW is 1.09 dB below IW on Sentinel-1C and on Sentinel-1D (the second was predicted from the first before it was
+# measured, and came out within 0.01 dB) and 0.84 dB below on Sentinel-1A (predicted the same way, 0.25 dB off). A
+# mode without its own entry takes the other mode's with EW_OVER_IW, and the notes say so. Other missions: 1
+# (relative radiometry only).
+BETA_CALIBRATION = {('S1A', 'IW'): 185.25, ('S1A', 'EW'): 184.41, ('S1C', 'IW'): 203.64, ('S1C', 'EW'): 202.55,
+                    ('S1D', 'IW'): 203.72, ('S1D', 'EW'): 202.63}
+EW_OVER_IW = -1.09              # dB: the constant of EW less that of IW on Sentinel-1C and 1D (-0.84 on Sentinel-1A)
 # Hz, the PRF of each swath (the packets' PRI; the same on Sentinel-1A, 1C and 1D)
 SWATH_PRF = {'IW1': 1717.129, 'IW2': 1451.627, 'IW3': 1685.817, 'EW1': 1647.922, 'EW2': 1939.278, 'EW3': 1647.777, 'EW4': 1897.898,
              'EW5': 1630.668}
@@ -566,8 +568,8 @@ SWATH_PRF = {'IW1': 1717.129, 'IW2': 1451.627, 'IW3': 1685.817, 'EW1': 1647.922,
 
 def beta_constant(mission, mode):
     """The beta nought constant (an amplitude factor) of a mission ('S1A', ...) and mode ('IW' or 'EW'), and where it
-    comes from: 'S1C EW', 'S1A IW with the difference between modes of Sentinel-1C and 1D (not checked on S1A)', or
-    None with the factor 1 for a mission without one."""
+    comes from: 'S1C EW'; for a mission with one mode's constant only, that one with EW_OVER_IW and a source that
+    says so; or None with the factor 1 for a mission without one."""
     mission, mode = str(mission).upper(), str(mode).upper()
     if (mission, mode) in BETA_CALIBRATION:
         return 10.0 ** (BETA_CALIBRATION[(mission, mode)] / 20.0), f'{mission} {mode}'

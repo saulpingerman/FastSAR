@@ -289,15 +289,15 @@ subswaths of a datatake agree with ESA's to the spread in the last column:
 | S1C IW1 to IW3 VV | -0.03 to +0.03 dB | -0.02 to +0.03 dB | 0.07 dB (0.16 dB) |
 | S1C EW1 to EW5 HH | -0.11 to +0.09 dB | -0.06 to +0.03 dB | 0.16 dB (0.39 dB) |
 | S1D EW1 to EW5 HH | -0.02 to +0.02 dB | -0.03 to +0.03 dB | 0.14 dB |
+| S1A EW1 to EW5 VV | -0.01 to +0.02 dB | -0.05 to +0.03 dB | 0.06 dB |
 
 The constant K is one number per mission and mode (`sentinel1.BETA_CALIBRATION`, `beta_constant`), found on these
-bursts: 185.25 dB for Sentinel-1A in IW, 203.64 and 202.55 dB for Sentinel-1C in IW and EW, 203.72 and 202.63 dB
-for Sentinel-1D. It carries the absolute level of the mission's AUX_CAL patterns and what ESA's processor takes
+bursts: 185.25 and 184.41 dB for Sentinel-1A in IW and EW, 203.64 and 202.55 dB for Sentinel-1C, 203.72 and 202.63
+dB for Sentinel-1D. It carries the absolute level of the mission's AUX_CAL patterns and what ESA's processor takes
 from the internal calibration's power-gain product, and it does not follow the instrument's drift. EW is 1.09 dB
-below IW on both missions that have both: Sentinel-1D's EW constant was predicted from its IW one and
-Sentinel-1C's difference before its EW datatake was formed, and the five EW bursts came out at +0.08 to -0.06 dB
-of ESA's. A mode with no datatake of its own (Sentinel-1A's EW) takes the other mode's constant with that
-difference, and the notes say so.
+below IW on Sentinel-1C. Sentinel-1D's EW constant was predicted from its IW one and that difference before its
+EW datatake was formed, and the five EW bursts came out at +0.08 to -0.06 dB of ESA's. The same prediction for
+Sentinel-1A came out 0.25 dB low on all five subswaths (0.06 dB apart), so its measured constant is used.
 
 **Seams.** Median step of the intensity across each subswath seam of the development mosaics (10 m by 4 m in IW,
 20 m by 10 m in EW; a DEM in the pattern's angle, AUX_PP1's gains; six looks of 100 m by 100 m either side of the
