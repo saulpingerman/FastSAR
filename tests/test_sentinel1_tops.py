@@ -657,11 +657,11 @@ def test_band_gain(tops, tmp_path):
     assert r(None, c) / r(None, plain) == pytest.approx(np.sqrt(g(ae) / g(1.0)), rel=1e-5)
 
 
-def test_noise_floor(tops, monkeypatch):
+def test_noise_floor(tops, monkeypatch, tmp_path):
     """The receiver's noise in a burst's image: a burst whose samples are white noise of known power, formed
     unweighted and with windows, has the mean power noise_floor gives from that power, the range compression's
-    spectrum and the kernel's weights; the reader takes the power from the burst's first RANK packets; and
-    form_sentinel1(noise=True) puts it on the quicklook's looks."""
+    spectrum and the kernel's weights; the reader takes the power from the burst's first RANK packets, or the median
+    of its swath's bursts where those hold much more; and form_sentinel1(noise=True) puts it on the quicklook's looks."""
     col, meta = io.read_sentinel1(tops['path'], swath='IW2', burst=0, meta=True, height=h0)
     assert meta['burst']['noise_power'] == 0.0 and meta['burst']['noise_spectrum'].shape == (col['S'].shape[1],)   # empty windows
     rng = np.random.default_rng(11)
@@ -675,6 +675,23 @@ def test_noise_floor(tops, monkeypatch):
     coln, metan = io.read_sentinel1(tops['path'], swath='IW2', burst=0, meta=True, height=h0)
     monkeypatch.undo()
     assert metan['burst']['noise_power'] == pytest.approx(sig2, rel=0.03)
+    # a burst whose noise-only windows hold much more than its swath's others (interference) takes their median
+    p3 = os.path.join(tmp_path, 's1z-iw-raw-s-vv-three.dat')
+    sim.write_sentinel1_tops(p3, np.zeros((1, 3)), np.ones(1, complex), lat0, lon0, h0, heading, bursts=((11, 160),) * 3, gap=60, range_decimation=0)
+    b1 = [b for b in io._sentinel1_open(p3, None)['bursts'] if b['name'] == 'IW2'][1]
+    lead1 = set(np.asarray(b1['packets'][:b1['rank']]).tolist())
+
+    def loud(data, hdr, sel):
+        z, bad = noise(data, hdr, sel)
+        return (z * 4 if set(np.asarray(sel).tolist()) <= lead1 else z), bad
+    monkeypatch.setattr(s1, 'decode_user_data', loud)
+    io.sentinel1_release()
+    _, ma = io.read_sentinel1(p3, swath='IW2', burst=1, meta=True, height=h0)
+    _, mb = io.read_sentinel1(p3, swath='IW2', burst=0, meta=True, height=h0)
+    monkeypatch.undo()
+    io.sentinel1_release()
+    assert ma['burst']['noise_power'] == pytest.approx(sig2, rel=0.1) and any('noise-only windows hold 12' in n for n in ma['notes'])
+    assert mb['burst']['noise_power'] == pytest.approx(sig2, rel=0.1) and not any('noise-only windows hold' in n for n in mb['notes'])
     m2 = dict(meta, burst=dict(meta['burst'], noise_power=sig2))
     origin, nx, ny, spx, spy, e1, e2 = _ground_grid(meta, 48, 256, 30.0, 4.0)
     pts = (origin + (np.arange(nx)[:, None, None] * spx) * e1 + (np.arange(ny)[None, :, None] * spy) * e2).reshape(-1, 3)
