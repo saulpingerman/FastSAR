@@ -228,6 +228,28 @@ def test_read_sentinel1(sentinel1):
     assert c2['S'].shape[0] == 50
 
 
+def test_read_sentinel1_receiver_gain(sentinel1, tmp_path):
+    """The receiver's gain variation of a stripmap swath (S1, receiving H) divided out: a gain 2 dB down over the
+    whole window makes every sample 2 dB larger; another swath's coefficients are not taken."""
+    def ins(swath):
+        f = tmp_path / f'aux-ins-{swath}.xml'
+        f.write_text('<auxiliaryInstrument><radarFrequency>5405000454.33435</radarFrequency><deltaTSuppr>1.0656799e-06</deltaTSuppr>'
+                     '<deltaTXLatch>1.438696e-06</deltaTXLatch><referenceAntennaAngle>29.45</referenceAntennaAngle><referenceHeight>711700'
+                     '</referenceHeight><rollSteeringSensitivity>5.66e-005</rollSteeringSensitivity><swstBias>0</swstBias>'
+                     f'<azimuthTimeBias>0</azimuthTimeBias><swathParamsList><swathParams><swath>{swath}</swath>'
+                     '<rxVariationCorrectionParamsList count="1"><rxVariationCorrectionParams><rxPolarisation>H</rxPolarisation>'
+                     '<gainTrendCoefficients count="8">-2 0 0 0 0 1 0 0</gainTrendCoefficients><gainOvershootCoefficients count="5">'
+                     '0 0 0 0 0</gainOvershootCoefficients></rxVariationCorrectionParams></rxVariationCorrectionParamsList>'
+                     '</swathParams></swathParamsList></auxiliaryInstrument>')
+        return str(f)
+    c0, _ = io.read_sentinel1(sentinel1['path'], meta=True, height=h0, pulses=(0, 40))
+    c1, m1 = io.read_sentinel1(sentinel1['path'], meta=True, height=h0, pulses=(0, 40), aux_ins=ins('S1'))
+    assert np.allclose(c1['S'], c0['S'] * 10 ** (2 / 20), rtol=1e-5, atol=1e-6 * np.abs(c0['S']).max())
+    assert any('gain variation divided out' in n for n in m1['notes'])
+    c2, m2 = io.read_sentinel1(sentinel1['path'], meta=True, height=h0, pulses=(0, 40), aux_ins=ins('S2'))
+    assert np.array_equal(c2['S'], c0['S']) and any('no receiver gain variation for swath S1' in n for n in m2['notes'])
+
+
 def test_form_sentinel1(sentinel1):
     out = fastsar.form_cphd(sentinel1['path'], backend='cpu', spacing=1.0, height=h0, extent=(120.0, 120.0))
     img = np.abs(out['image'])

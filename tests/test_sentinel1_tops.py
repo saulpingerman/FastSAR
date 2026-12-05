@@ -543,7 +543,9 @@ def test_aux_pp1(tops, tmp_path):
     assert 20 * np.log10(k) == pytest.approx(s1.BETA_CALIBRATION[('S1C', 'EW')]) and src == 'S1C EW'
     k, src = s1.beta_constant('S1A', 'EW')
     assert 20 * np.log10(k) == pytest.approx(s1.BETA_CALIBRATION[('S1A', 'IW')] + s1.EW_OVER_IW) and 'not checked' in src
-    assert s1.beta_constant('S1B', 'IW') == (1.0, None)
+    assert s1.beta_constant('S1B', 'IW') == (1.0, None) and s1.beta_constant('S1A', 'S3') == (1.0, None)
+    with pytest.raises(ValueError, match='IW and EW'):
+        s1.beam_gain(pp, 'S3', 'VV')
     c = s1.read_aux_cal(cal)
     c[('IW2', 'XX')] = c[('IW2', 'VV')]
     with pytest.raises(ValueError, match='no gain'):

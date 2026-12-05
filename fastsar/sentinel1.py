@@ -571,7 +571,7 @@ def beta_constant(mission, mode):
     mission, mode = str(mission).upper(), str(mode).upper()
     if (mission, mode) in BETA_CALIBRATION:
         return 10.0 ** (BETA_CALIBRATION[(mission, mode)] / 20.0), f'{mission} {mode}'
-    other = 'EW' if mode == 'IW' else 'IW'
+    other = {'IW': 'EW', 'EW': 'IW'}.get(mode)
     if (mission, other) in BETA_CALIBRATION:
         db = BETA_CALIBRATION[(mission, other)] + (EW_OVER_IW if mode == 'EW' else -EW_OVER_IW)
         return (10.0 ** (db / 20.0),
@@ -587,6 +587,8 @@ def beam_gain(aux_pp1, swath, polarisation):
     sit 2 to 3 dB above those of IW after the PRF on every mission); what is left is the beam's and the
     polarisation's own calibration, up to 0.5 dB."""
     g = aux_pp1['gain']
+    if swath not in SWATH_PRF:
+        raise ValueError(f'beam_gain is for the IW and EW swaths, not {swath!r}')
     if (swath, polarisation) not in g:
         raise ValueError(f'the AUX_PP1 product has no gain for {(swath, polarisation)}')
     rel = lambda s_, p_: g[(s_, p_)] / np.sqrt(SWATH_PRF[s_])

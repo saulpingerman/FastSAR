@@ -1535,7 +1535,7 @@ def read_sentinel1(path, polarization=None, meta=False, height=None, band_margin
     rxg = None
     if aux_ins is not None:
         ins = s1.read_aux_ins(aux_ins) if not isinstance(aux_ins, dict) else aux_ins
-        name = s1.SWATH_NAMES.get(swath, f'S{swath + 1}' if 0 <= swath <= 5 else None)
+        name = s1.SWATH_NAMES.get(swath, f'S{swath}' if 1 <= swath <= 6 else None)
         co = ins.get('rx_variation', {}).get((name, pol[-1]))
         if co is None:
             notes.append(f'AUX_INS holds no receiver gain variation for swath {name} receiving {pol[-1]}: not corrected')
