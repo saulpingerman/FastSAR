@@ -285,8 +285,11 @@ was published on PyPI.
 - ERS raw data is experimental: in the release checks, a frame that played no part in the reader's development
   (ERS-2 orbit 23528, the second pass of the GMTSAR Hector Mine example) failed to read, because its leader's
   state-vector record has a layout the reader did not expect. The reader is fixed for that layout, but the fix has
-  not yet been confirmed on another frame. The one frame checked against the terrain lies 12 m ahead along the
-  track and 13 m toward the radar; the geolocation of ASF's flavor of the format is not measured.
+  not yet been confirmed on another frame. Frames from the Canadian station (CCRS) carry one state vector, taken
+  long before the frame: they need a precise orbit (for example DEOS's, passed as `orbit=`) to geolocate within
+  tens of metres; with the leader's vector alone expect several hundred metres. The one frame checked against the
+  terrain lies 12 m ahead along the track and 13 m toward the radar; the geolocation of ASF's flavor of the format
+  is not measured.
 - The thresholds of `backend='auto'` were measured on FX files. A TOA file's read transforms the whole vectors of
   the pulses it cuts, which the thresholds do not count.
 - The `cuda` backend of factorized backprojection refuses a history whose plan leaves more than about 200
