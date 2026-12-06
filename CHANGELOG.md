@@ -213,6 +213,11 @@ runs found five faults, fixed below, and the limits stated under Known issues an
   to +0.70 dB. A file without the flag now takes the mission's convention (`sentinel1.elevation_nadir`: geodetic for
   Sentinel-1C and 1D, geocentric for 1A and 1B, as ESA's later files set it; `form_sentinel1(nadir=)` overrides it).
   Found by the release checks; on another Sentinel-1C EW datatake of the same day the seams are +0.05 to +0.33 dB.
+- Sentinel-1 on the `cpu` backend (new in this release): the burst former's single-precision block kernel
+  (`bp._cpu_blocks`) was not among the kernels the wheels carry prebuilt, so `form_sentinel1(backend='cpu')` needed
+  a C++ compiler where every other CPU path ran from the wheel without one. The wheels now carry it at every level,
+  as they carry the others, and the wheel check forms a burst of a Sentinel-1 look-alike in a container without a
+  compiler. Found while preparing the release.
 - ICEYE's CPHD files were read on a frequency grid 572 MHz too high, and their images were in focus at the scene
   reference point alone. ICEYE's dwell files of 2026 state an SC0 (the frequency of each pulse's first sample)
   with which the band they state (FX1 to FX2, 9.2 to 10.4 GHz) does not lie on the sample grid: FX1 falls 4,400
@@ -375,11 +380,6 @@ has and has not been checked for each is stated here.
     regeneration agreed with ESA's SLCs as the others did (coherence 0.946 to 0.980, seams within 0.5 dB); that was
     outside the registered checks.
   - IW and EW form on the `cpu` and `cuda` backends only; `jax` and `tpu` have no burst former.
-  - On the `cpu` backend `form_sentinel1` needs a C++ compiler (g++ with OpenMP on Linux, Apple's clang on macOS):
-    the burst former's single-precision block kernel is not among the kernels the wheels carry prebuilt, so on a
-    machine without a compiler the call stops with a message that says what to install (`python -m fastsar.doctor`
-    reports the `cpu` backend ready all the same). The `cuda` backend and every other CPU path run from the wheel
-    without a compiler.
 - **ERS raw data is experimental.** In the release checks a frame that played no part in the reader's development
   (ERS-2 orbit 23528, the second pass of the GMTSAR Hector Mine example) failed to read, because its leader has the
   Canadian station's (CCRS) layout. The reader is fixed for that layout (above), but the fix has not yet been

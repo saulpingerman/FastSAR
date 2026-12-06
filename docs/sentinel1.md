@@ -15,9 +15,7 @@ reflectors outside the development, and products whose auxiliary files ESA has n
 - Missions: Sentinel-1A, 1C and 1D, checked on their datatakes; Sentinel-1B's packets follow Sentinel-1A's format
   but no datatake of it has been formed and it has no beta-nought constant (its images are then uncalibrated).
   Modes: IW (IW1 to IW3) and EW (EW1 to EW5), one polarization per call.
-- Backends: `cpu` and `cuda` (`tops.BurstFormer`). The `jax` and `tpu` backends have no burst former. On the
-  `cpu` backend the burst kernel is compiled on first use, so it needs a C++ compiler even where FastSAR was
-  installed from a wheel ([below](#status-and-known-limits)).
+- Backends: `cpu` and `cuda` (`tops.BurstFormer`). The `jax` and `tpu` backends have no burst former.
 - Outputs:
   - one ground plane under the whole datatake (`grid='ground'`), each pixel from the burst and subswath that sees
     it nearest the middle of its band, as ESA's deburst and merge do (`overlap='sum'` adds overlapping bursts
@@ -154,9 +152,5 @@ An IW datatake of 34 bursts is 1.3 gigapixels at 10 by 4 m; on the workstation G
   ([above](#calibration-inputs)); this was checked on three datatakes, outside the registered checks.
 - No `jax` or `tpu` path: IW and EW form on `cpu` and `cuda` only (a TPU can run `fastsar.backproject(...,
   beam=)` on one burst's points, 321 to 353 s per IW burst on a v6e).
-- The `cpu` backend needs a C++ compiler (g++ with OpenMP on Linux, Apple's clang on macOS): the burst former's
-  single-precision block kernel is not among the kernels the wheels carry prebuilt. Without one the call stops and
-  says what to install; `python -m fastsar.doctor` reports the `cpu` backend ready all the same. The `cuda` backend
-  needs no compiler.
 - Ionosphere and solid-earth tides are not corrected; the troposphere model is on for the ground image and off on
   ESA's SLC grid, as ESA's SLCs keep it.

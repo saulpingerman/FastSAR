@@ -5,9 +5,9 @@ a container without a compiler, and with one):
     python wheel_check.py --expect native
 
 Forms an image of simulated point targets with the factorized, the polar format and the exact algorithm, resamples
-one, writes a CPHD file, reads it and processes it to a SICD and a SIDD, decodes a Sentinel-1 packet, and checks
-which shared objects the kernels came from. --no-compiler: fail if a C++ compiler is on the path. --expect: the
-kernels must all be the native build or all prebuilt."""
+one, writes a CPHD file, reads it and processes it to a SICD and a SIDD, decodes a Sentinel-1 packet, forms a
+burst of a Sentinel-1 IW look-alike, and checks which shared objects the kernels came from. --no-compiler: fail if a
+C++ compiler is on the path. --expect: the kernels must all be the native build or all prebuilt."""
 import argparse
 import os
 import shutil
@@ -82,6 +82,16 @@ def main(argv=None):
     dec, bad = sentinel1.decode_user_data(user, hdr, [0])
     assert bad == 0 and np.allclose(dec[0], [5 - 1j, 2 + 100j, -17 + 0j, 4 - 100j, 300 + 511j, -6 + 7j])
     print('sentinel1.decode_user_data: one packet')
+    # one IW burst of a Sentinel-1 Level-0 look-alike with one scatterer, formed on the ground (the burst former's
+    # block kernel)
+    with tempfile.TemporaryDirectory() as tmp:
+        p = os.path.join(tmp, 's1z-iw-raw-s-vv-check.dat')
+        sim.write_sentinel1_tops(p, np.zeros((1, 3)), np.ones(1, complex), 34.8, -118.07, 660.0, 193.0,
+                                 bursts=((11, 400),), range_decimation=0)
+        s1 = fastsar.form_sentinel1(p, grid='ground', spacing=(30.0, 8.0), height=660.0, backend='cpu')['image']
+        peak = np.abs(s1).max() / np.median(np.abs(s1))
+        print(f'form_sentinel1: {s1.shape} ground pixels, peak {peak:.0f} times the median')
+        assert np.isfinite(s1).all() and peak > 100
 
     used = {name: (u['path'], u['level']) for name, u in _build.USED.items()}
     for name, (path, level) in sorted(used.items()):

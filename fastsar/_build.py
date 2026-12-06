@@ -213,6 +213,8 @@ def _native(name, src, flags, build=True):
 KERNELS = (('ffbp_cpu', 'ffbp_cpu.cpp', ('-funroll-loops', '-std=c++17'), True, 'factorized backprojection'),
            ('exact_cpu', 'exact.py:_CPU_SRC', ('-ffast-math',), True, 'exact backprojection'),
            ('bp_cpu', 'bp.py:_CPU_SRC', (), False, 'backprojection to points'),
+           ('bp_cpu_blocks', 'bp.py:_CPU_BLOCK_SRC', ('-fno-math-errno', '-fno-trapping-math'), False,
+            'Sentinel-1 burst backprojection'),
            ('pfa_cpu', 'pfa_cpu.cpp', ('-std=c++17',), True, 'polar format'),
            ('quicklook_cpu', 'quicklook_cpu.cpp', ('-std=c++17', '-fopenmp-simd'), True, 'quick look'),
            ('resample_cpu', 'resample_cpu.cpp', ('-std=c++17',), True, 'resampling'),
