@@ -64,7 +64,10 @@ directory, its zip or the XML file; an SLC of the same date names the right ones
   variation over the sampling window, and one constant per mission and mode (`sentinel1.BETA_CALIBRATION`). These
   two give beta nought.
 - `aux_pp1` (AUX_PP1): ESA's calibration of each beam and polarization, and the nadir ESA counts the elevation
-  angle from. Without it the subswaths of a mission can sit up to 0.5 dB apart.
+  angle from. Without it the subswaths of a mission can sit up to 0.5 dB apart. A file without the nadir flag
+  (Sentinel-1C's of early 2025, made before ESA's IPF 003.92) takes the mission's convention
+  (`sentinel1.elevation_nadir`), not the geocentric angle ESA's products of that time were made with: at 65
+  degrees of latitude that angle is 0.046 degrees short, and their EW subswaths step up by 0.3 to 0.5 dB.
 - `dem`: a function `dem(lat, lon)` of heights above the ellipsoid (`products.read_dem`). The elevation pattern
   is then read at the surface under each pixel; without it, at the plane's height (0.08 dB at a subswath's edge per
   100 m of relief).

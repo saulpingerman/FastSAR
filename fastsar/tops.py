@@ -748,15 +748,15 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
     in beta nought (radiometry), seamless across bursts and subswaths, and the receiver's gain variation is taken
     out of the raw samples (io.read_sentinel1's aux_ins); with aux_pp1 too (ESA's AUX_PP1) each beam takes ESA's
     calibration of it (without it the subswaths of a mission can sit up to 0.5 dB apart). nadir: where the elevation
-    angle into the pattern is counted from ('geodetic' or 'geocentric', sentinel1.range_gain; default ESA's choice
-    for the mission: AUX_PP1's flag, or sentinel1.ELEVATION_NADIR). dem: a function dem(lat, lon) -> height above the
-    ellipsoid (products.read_dem's) for the surface under each pixel, at which the elevation pattern is read
-    (default the plane's height everywhere: 0.08 dB at a subswath's edge per 100 m of relief). Without the AUX
-    products the image keeps each subswath's elevation pattern and gain, and the notes say so; the scalloping along
-    the track is taken out either way. noise=True (with quicklook=): also the receiver's noise in the image on the
-    quicklook's looks, `noise_quicklook` (noise_floor: from each burst's own noise-only packets and the gains of
-    its processing; in beta nought the noise-equivalent beta nought), so that quicklook - noise_quicklook is the
-    scene's; unweighted, the noise differs across a subswath seam by 2 dB in IW and up to 8 dB in EW.
+    angle into the pattern is counted from ('geodetic' or 'geocentric', sentinel1.range_gain; default AUX_PP1's flag,
+    or for a file without one the mission's convention, sentinel1.elevation_nadir). dem: a function dem(lat, lon) ->
+    height above the ellipsoid (products.read_dem's) for the surface under each pixel, at which the elevation
+    pattern is read (default the plane's height everywhere: 0.08 dB at a subswath's edge per 100 m of relief).
+    Without the AUX products the image keeps each subswath's elevation pattern and gain, and the notes say so; the
+    scalloping along the track is taken out either way. noise=True (with quicklook=): also the receiver's noise in the
+    image on the quicklook's looks, `noise_quicklook` (noise_floor: from each burst's own noise-only packets and the
+    gains of its processing; in beta nought the noise-equivalent beta nought), so that quicklook - noise_quicklook is
+    the scene's; unweighted, the noise differs across a subswath seam by 2 dB in IW and up to 8 dB in EW.
     -> dict(image [nx, ny] complex64 (None with keep_image=False; with image=<path> a memory map of that .npy file,
     Fortran order, so a datatake's image never has to fit in memory), quicklook (power in quicklook = (la, lr)
     looks, if asked (with overlap='sum' and no image kept, the sum of the bursts' looks); quicklook_burst the burst,
@@ -790,10 +790,16 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
                and (swaths is None or b['name'] in swaths) and (bursts is None or (b['name'], b['index']) in set(map(tuple, bursts)))]
     if not listing:
         raise ValueError('no complete IW or EW burst selected')
-    if nadir is None and aux_pp1 is not None:      # ESA's convention for the mode, where its parameters say
-        nadir = 'geodetic' if aux_pp1['geodetic'].get(listing[0]['name'][:2], True) else 'geocentric' 
     timing = dict(read=0.0, grid=0.0, maps=0.0, formation=0.0, select=0.0, profiles=0.0, kernel=0.0, gain=0.0, assemble=0.0)
     notes = []
+    if nadir is None and aux_pp1 is not None:      # ESA's convention for the mode where its AUX_PP1 says; a file made
+        mode_ = listing[0]['name'][:2]             # before the flag leaves the mission's (range_gain's default)
+        if aux_pp1['geodetic'].get(mode_) is not None:
+            nadir = s1.elevation_nadir(None, aux_pp1, mode_)
+        else:
+            notes.append("the AUX_PP1 has no geodeticElevationAnglesFlag (made before ESA's IPF 003.92): the "
+                         "elevation angle counted by the mission's convention (sentinel1.elevation_nadir; ESA's "
+                         "products of that time counted it from the Earth's center)")
     if noise and (grid != 'ground' or not quicklook):
         raise ValueError("noise=True gives the noise on the quicklook's looks of the ground image: pass quicklook=(la, lr)")
     if grid == 'slc':

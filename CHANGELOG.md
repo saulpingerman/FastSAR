@@ -54,7 +54,9 @@ was published on PyPI.
     from the ellipsoid's normal or the Earth's center (`range_gain(nadir=)`), and for a ground plane at the
     surface of a DEM (`form_sentinel1(dem=)`, `range_gain(height=dem)`);
   - with ESA's AUX_PP1 (`form_sentinel1(aux_pp1=)`, `sentinel1.read_aux_pp1`) ESA's calibration of each beam
-    and polarisation relative to its mode (`sentinel1.beam_gain`) and ESA's choice of nadir;
+    and polarisation relative to its mode (`sentinel1.beam_gain`) and the nadir its flag gives
+    (`sentinel1.elevation_nadir`; a file from before the flag, as Sentinel-1C's of early 2025, takes the mission's
+    convention);
   - for an azimuth band or window other than ESA's, what the antenna's azimuth pattern (AUX_CAL's) lets through
     beyond the uniform aperture's that the kernel divides by.
 - `form_sentinel1(window='esa', range_hamming='esa')`: ESA's Hamming window of each subswath on the ground image
