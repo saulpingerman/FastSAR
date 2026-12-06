@@ -67,10 +67,18 @@ steering from the burst's echoes and takes the residual centroid from the correl
 The beam of an echo is taken at the time midway between its transmit PRI and its receive PRI (the address belongs to
 the PRI; the two are RANK PRIs apart).
 
-**Internal delay.** As in the stripmap reader, from the correlation peaks of the calibration pulses, combined as the
-replica is: tx + rx + ta - epdn - apdn on Sentinel-1A and 1B. On Sentinel-1C and 1D, which lack ta and apdn,
-tx + rx - epdn (by analogy; the public algorithm definition predates Sentinel-1C). In IW every calibration pulse has
-IW1's chirp, so the delay of every subswath comes from those. Only the calibration pulses at the highest sampling
+**Internal delay.** From the replica reconstructed from the calibration pulses (`sentinel1.replica_delay`): each
+type's pulses averaged coherently, their spectra combined as the replica is, TX RX TA / (EPDN APDN) on Sentinel-1A
+and 1B, TX RX / EPDN on Sentinel-1C and 1D, which lack ta and apdn (by analogy; the public algorithm definition
+predates Sentinel-1C), then one correlation with the nominal chirp, its peak found on a grid 8 times finer. This
+gives ESA's annotated delay to 0.06 ns on 16 products of the three missions, IW and EW. The first estimator summed
+each type's own peak, placed by a parabola through three samples 8.9 ns apart; on these tilted, dispersed pulses
+that parabola is biased by up to 1.5 ns by where the peak falls between samples, and the biases add with the
+replica's signs, so the sum strayed -3.5 to +3.9 ns from ESA's from product to product. A constant absorbed it on
+the development data (-2.5 to -3.3 ns in IW); on the held-out Kanto and Rosamond S1D products it was +3.9 and
++1.6 ns, 7.2 and 4.2 ns from where the constant expected it, which put the images 1.1 and 0.6 m of range off ESA's
+SLCs, and coherence against them fell to 0.73 and 0.91 in IW1. In IW every calibration pulse has IW1's chirp, so
+the delay of every subswath comes from those. Only the calibration pulses at the highest sampling
 rate count (undecimated in every product seen): early Sentinel-1C products also carry calibration pulses through
 each subswath's decimation filter (swath numbers 70 to 74 and 20 to 24), whose peaks sit up to 9 ns elsewhere, and
 mixing them in put an EW1 burst 2 m off in range, which showed as a loss of coherence against ESA's SLC.
@@ -358,11 +366,16 @@ the antenna's azimuth pattern (AUX_CAL's, a little wider than the uniform 12.3 m
 lets through beyond the pattern the constants were found under: 0.38 dB in an unweighted EW1 band, 0.03 to 0.11 dB
 in IW (`tops._band_gain`).
 
-**Range calibration.** The internal delay estimated from the calibration packets leaves FastSAR's IW images short
-in slant range against surveyed corner reflectors by a constant common to S1A and S1D and to IW1, IW2 and IW3 (so
-not a decimation filter's delay). `sentinel1.RANGE_CALIBRATION` adds it back to the echoes' delays in IW and EW
-bursts (`read_sentinel1(range_calibration=True)`, the default; stripmap is unchanged until checked). The
-simulator's burst modes model the instrument the same way. The held-out passes test the value.
+**Range calibration.** ESA's SLCs place an echo at the packets' delay less the replica's internal delay less the
+mission's SWST bias, AUX_INS's swstBias (S1A -8.23 ns, S1C -5.93, S1D -6.46; S1C's first AUX_INS carried S1A's
+value): with both, FastSAR without the chirp's Doppler range shift lies where ESA's SLCs do on the three
+development reflector passes to 0.013 m, and the coherence with ESA's SLC on held-out IW1 bursts peaks where the
+delay is ESA's plus that bias to 0.1 ns (S1A, S1D) and 0.4 ns (S1C). `sentinel1.echo_delay_correction` takes the
+bias out and adds `sentinel1.RANGE_CALIBRATION`, the residual against the surveyed reflectors (-0.97 ns, the mean
+of the three passes; ESA's SLCs sit +0.10 m from them, FastSAR +0.15 m before the residual, spread 0.18 m), to the
+echoes' delays in IW and EW bursts (`read_sentinel1(range_calibration=True)`, the default; stripmap is unchanged
+until checked). The bias comes from a table of the current AUX_INS values, not from the `aux_ins` argument. The
+simulator's burst modes model the instrument the same way.
 
 **ScanSAR.** The ALOS PALSAR ScanSAR path on branch `feat040-readers` (`fastsar/scansar.py`: `palsar_bursts`,
 `read_palsar(burst=)`, `form_scansar`) is the same problem without steering: bursts of several beams, each pixel seen
@@ -451,9 +464,9 @@ Taken for milestone 2; each may change.
    nothing fetched; without the files uncalibrated but descalloped, stated in the notes.
 3. Corrections: receiver per pixel on; the chirp's Doppler range shift on; the troposphere model on for the ground
    image and off on ESA's SLC grid (as ESA's SLCs keep it); tides and ionosphere left to the user.
-4. Internal delay: our estimator, plus `sentinel1.RANGE_CALIBRATION` (one value for all missions, from the reflector
-   passes of milestone 2); ESA's annotated value when an SLC annotation is given (`internal_delay=<annotation>`),
-   without the calibration.
+4. Internal delay: the replica's, as ESA's processor finds it, then ESA's SWST bias of the mission and
+   `sentinel1.RANGE_CALIBRATION` (one residual for all missions, from the reflector passes of milestone 2); ESA's
+   annotated value when an SLC annotation is given (`internal_delay=<annotation>`), with the same correction.
 5. SLC grid: both, native from Level-0 by ESA's definitions (burst IDs) and matching a given annotation.
 6. Overlaps: per-pixel selection like ESA's deburst; coherent sum with `overlap='sum'`.
 7. Formats: SICD and GeoTIFF for the ground image with a JSON sidecar; per SLC burst a SICD (RGZERO) with a JSON

@@ -254,13 +254,111 @@ def test_ew_burst_read(tmp_path):
 
 
 def test_range_calibration(tops):
-    """In IW and EW bursts the reader adds sentinel1.RANGE_CALIBRATION to the echoes' delays after the estimated
+    """In IW and EW bursts the reader adds sentinel1.echo_delay_correction to the echoes' delays after the estimated
     internal delay (the look-alike's echoes arrive that much early), and not with an internal delay given."""
     _, m0 = io.read_sentinel1(tops['path'], swath='IW2', burst=0, meta=True, height=h0, range_calibration=False)
     _, m1 = io.read_sentinel1(tops['path'], swath='IW2', burst=0, meta=True, height=h0)
     _, m2 = io.read_sentinel1(tops['path'], swath='IW2', burst=0, meta=True, height=h0, internal_delay=433e-9)
-    assert m1['burst']['window'][0] - m0['burst']['window'][0] == pytest.approx(s1.RANGE_CALIBRATION['default'], abs=1e-13)
+    assert m1['burst']['window'][0] - m0['burst']['window'][0] == pytest.approx(s1.echo_delay_correction('S1Z'), abs=1e-13)
     assert any('range calibration' in n for n in m1['notes']) and not any('range calibration' in n for n in m2['notes'])
+
+
+def test_annotation_delay_corrected_alike(tops, tmp_path):
+    """An SLC annotation's delay gets the same correction as the estimate in burst modes (the estimate is ESA's
+    annotated delay), so the two give the same window when they agree."""
+    ann = tmp_path / 's1z-iw2-slc-vv-ann.xml'
+    ann.write_text('<product><generalAnnotation><replicaInformationList><replicaInformation><referenceReplica>'
+                   '<timeDelay>4.33e-07</timeDelay></referenceReplica></replicaInformation></replicaInformationList>'
+                   '</generalAnnotation></product>')
+    _, m1 = io.read_sentinel1(tops['path'], swath='IW2', burst=0, meta=True, height=h0)
+    _, m3 = io.read_sentinel1(tops['path'], swath='IW2', burst=0, meta=True, height=h0, internal_delay=str(ann))
+    assert m3['burst']['window'][0] == pytest.approx(m1['burst']['window'][0], abs=0.05e-9)
+    assert any('range calibration' in n for n in m3['notes'])
+
+
+def test_echo_delay_correction():
+    """Less ESA's SWST bias of the mission (AUX_INS swstBias), plus the reflectors' constant; a mission without a
+    bias gets the constant alone."""
+    for m, b in (('S1A', -8.2256909e-9), ('S1C', -5.9341056e-9), ('s1d', -6.4576909e-9)):
+        assert s1.echo_delay_correction(m) == pytest.approx(-b + s1.RANGE_CALIBRATION['default'], abs=1e-15)
+    assert s1.echo_delay_correction('S1Z') == s1.RANGE_CALIBRATION['default']
+
+
+def _peak_time(p, rep, fs):
+    """The correlation peak (s) of one pulse with the nominal chirp, a parabola through it (a sum of such peaks was
+    the estimator before the replica's reconstruction)."""
+    n = len(p)
+    nfft = 1 << int(np.ceil(np.log2(n + len(rep))))
+    x = np.abs(np.fft.ifft(np.fft.fft(p, nfft) * np.conj(np.fft.fft(rep, nfft)))[:n])
+    m = int(np.argmax(x))
+    a, b, c = x[m - 1], x[m], x[m + 1]
+    return (m + 0.5 * (a - c) / (a - 2 * b + c)) / fs
+
+
+@pytest.mark.parametrize('combo', ['CD', 'AB'])
+def test_replica_delay_dispersive_paths(combo):
+    """The internal delay is that of the replica the calibration pulses reconstruct, not the sum of their own peak
+    times: with a path that tilts the band's amplitude and one that disperses it (group delay +-20 ns over the band)
+    in the tx pulse, and the tilt alone in the epdn pulse, the replica holds the dispersive path once and its delay
+    is the pure delays' combination; the sum of peaks is 2.5 ns off here, 2.1 ns of it with the peaks upsampled."""
+    fs = s1.sampling_frequency(0)
+    rep = s1.chirp(-25e6, 50e6 / 40e-6, 40e-6, fs).astype(np.complex128)
+    n = len(rep) + 512
+    nfft = 1 << int(np.ceil(np.log2(2 * n)))
+    f = np.fft.fftfreq(nfft, 1 / fs)
+    tilt = 10.0 ** (6.0 * f / 25e6 / 20.0)                 # +-6 dB across the band, amplitude only
+    disp = np.exp(-1j * np.pi * (20e-9 / 25e6) * f ** 2)   # group delay 20 ns per 25 MHz from the band's center
+    C_ = np.fft.fft(rep, nfft)
+    pulse = lambda H, d: np.fft.ifft(C_ * H * np.exp(-2j * np.pi * f * d))[:n]
+    a, c, b = 430e-9, 428e-9, 425e-9
+    pulses = {8: pulse(tilt * disp, a), 9: pulse(1.0, c), 10: pulse(tilt, b)}
+    want = a + c - b
+    if combo == 'AB':
+        e, g = 395e-9, 391e-9
+        pulses.update({11: pulse(disp * disp, e), 12: pulse(disp, g)})   # one dispersion more in ta than in apdn
+        want = want + e - g
+        replica = s1.REPLICA_AB
+    else:
+        replica = s1.REPLICA_CD
+    # the replica holds the dispersion once (and once more in AB), whose magnitude is centered on the band: its peak is
+    # the pure delays' combination
+    got = s1.replica_delay(pulses, replica, rep, fs)
+    assert got == pytest.approx(want, abs=0.05e-9)
+    old = sum(sign * _peak_time(pulses[st], rep, fs) for st, sign in replica.items())
+    assert abs(old - want) > 1e-9
+
+
+def test_replica_delay_subsample():
+    """A pulse's correlation peak placed by a parabola through three samples 8.9 ns apart is biased by where the peak
+    falls between them, and more so on a tilted and dispersed pulse such as Sentinel-1's; the replica's delay is
+    found on a grid 8 times finer. With that shape in the tx and epdn paths (where it cancels) and their delays 0.3
+    and 0.7 of a sample past a sample, the reconstruction returns the delays' combination; the sum of native-rate
+    peaks is 0.5 ns off (on Sentinel-1 products the same sum, upsampled, gives ESA's annotated delay to 0.06 ns)."""
+    fs = s1.sampling_frequency(0)
+    rep = s1.chirp(-25e6, 50e6 / 40e-6, 40e-6, fs).astype(np.complex128)
+    n = len(rep) + 512
+    nfft = 1 << int(np.ceil(np.log2(2 * n)))
+    f = np.fft.fftfreq(nfft, 1 / fs)
+    shape = 10.0 ** (3.0 * f / 25e6 / 20.0) * np.exp(-1j * np.pi * (10e-9 / 25e6) * f ** 2)
+    C_ = np.fft.fft(rep, nfft)
+    pulse = lambda H, d: np.fft.ifft(C_ * H * np.exp(-2j * np.pi * f * d))[:n]
+    a, b, c = 48.3 / fs, 47.7 / fs, 428e-9
+    pulses = {8: pulse(shape, a), 9: pulse(1.0, c), 10: pulse(shape, b)}
+    want = a + c - b
+    assert s1.replica_delay(pulses, s1.REPLICA_CD, rep, fs) == pytest.approx(want, abs=0.01e-9)
+    old = sum(sign * _peak_time(pulses[st], rep, fs) for st, sign in s1.REPLICA_CD.items())
+    assert abs(old - want) > 0.4e-9
+
+
+def test_internal_delay_of_packets(tops):
+    """On the look-alike's calibration packets (every type the chirp at the internal delay, 10-bit samples) the
+    reconstruction returns the delay with either combination of pulses."""
+    data, _ = io._sentinel1_data(tops['path'], None)
+    hdr = s1.parse_packets(data)
+    k = int(np.nonzero(hdr['signal_type'] == 0)[0][0])
+    for mission in ('S1A', 'S1C'):
+        d, used = s1.internal_delay(data, hdr, k, mission=mission)
+        assert d == pytest.approx(433e-9, abs=0.05e-9) and used > 0
 
 
 def test_native_grid(tops):
