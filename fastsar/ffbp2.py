@@ -13,7 +13,9 @@ a separable matrix product). This version differs in four ways.
   * The rotation phases of the first two levels are computed in float64 on the
     host. The offsets between a first-level tile and its children are hundreds
     of meters, and their range differences cannot be held to a small fraction
-    of a wavelength in float32 at orbital range.
+    of a wavelength in float32 at orbital range. Later levels' offsets are tens
+    of meters, still over a thousand cycles: the device takes their linear part
+    modulo one cycle from per-pulse host values (device_phases).
   * The device program takes one first-level tile at a time, so that only the
     intermediate data of that tile exist on the device.
 """
@@ -237,11 +239,14 @@ def make_plan(col, nx, ny, spx, spy, T=32, nlev=3, pmax=0.4, atten=70.0, splits=
             Dp, pass_p = 1, 2.0 * (2.0 * (f0 + K * df) / C) * dop
             Fp, mp = LazyDecimator(P, 1, 0.95, atten), 0
         pidx = Dp * (np.arange(Fp.shape[1]) - mp) + (Dp - 1) / 2.0
+        # each child's offset from its parent's center in half steps of the child grid (integers):
+        # d = nd[:, 0] step[0] / 2 e1 + nd[:, 1] step[1] / 2 e2
+        nd = np.stack([2 * (gi.ravel() // cx) - (sx - 1), 2 * (gj.ravel() // cy) - (sy - 1)], 1).astype(np.int32)
         out['levels'].append(dict(sx=sx, sy=sy, C=sx * sy, Dk=Dk, Dp=Dp, Fk=Fk, Fp=Fp, K=K, P=P, Ko=Fk.shape[1], Po=Fp.shape[1],
                                   fir_k=decimator_fir(K, Dk, Fk.args[2], atten)[0] if Dk > 1 else None,
                                   fir_p=decimator_fir(P, Dp, Fp.args[2], atten)[0] if Dp > 1 else None,
-                                  f0=f0, df=df, ref=ref, d=cen[0] - ref[0], cen=cen, pidx=pidx,
-                                  pass_k=float(pass_k), pass_p=float(pass_p)))
+                                  f0=f0, df=df, ref=ref, d=cen[0] - ref[0], cen=cen, pidx=pidx, nd=nd,
+                                  step=(cx * spx, cy * spy), pass_k=float(pass_k), pass_p=float(pass_p)))
         ant = _positions(ant, pidx)
         f0, df, K, P = f0 + ((Dk - 1) / 2.0 - mk * Dk) * df, df * Dk, Fk.shape[1], Fp.shape[1]
         ref, i0 = cen.reshape(-1, 3), ci0.reshape(-1, 2)
@@ -315,12 +320,21 @@ def collection_arrays(plan, ant, ref=None):
     HOST_LEVELS levels the rotation phase of every child at band center (wrapped to a cycle) and its slope
     in cycles per frequency sample. ref [P]: the range each pulse's samples are referenced to (one way), when it
     is not the antenna's distance to the origin (a bistatic collection's half path, a vendor's reference point);
-    the first level's rotation then starts from it, at no extra cost."""
+    the first level's rotation then starts from it, at no extra cost.
+    The later levels, whose phases the device computes (device_phases in make_ffbp), get lin [2, P]: the phase at
+    band center, in cycles wrapped to one, of a range change of half a child step along e1 and along e2 seen in the
+    direction of each pulse, k0c (step / 2) (e . u), so that the device takes the large linear part of every
+    child's rotation as an integer combination of the two (nd), exact to float32's rounding of a cycle."""
     ant = np.asarray(ant, np.float64)
     out = dict(levels=[])
+    e1, e2 = np.asarray(plan['e1'], np.float64), np.asarray(plan['e2'], np.float64)
     for i, lv in enumerate(plan['levels']):
         r0 = np.linalg.norm(ant, axis=1)
         e = dict(u=ant / r0[:, None], r0=r0)
+        if i >= HOST_LEVELS:
+            k0c = 2.0 * (lv['f0'] + (lv['K'] - 1) / 2.0 * lv['df']) / C
+            lin = np.stack([0.5 * lv['step'][0] * k0c * (e['u'] @ e1), 0.5 * lv['step'][1] * k0c * (e['u'] @ e2)])
+            e['lin'] = lin - np.round(lin)
         if i < HOST_LEVELS:
             kc = (lv['K'] - 1) / 2.0
             B, Cn = lv['ref'].shape[0], lv['C']
@@ -370,7 +384,7 @@ def static_arrays(policy, plan, filt='dense'):
             if l['Dp'] > 1:
                 e['kp'] = dev(l['fir_p']['kern']).astype(mm)
         if i >= HOST_LEVELS:
-            e.update(ref=dev(l['ref']), d=dev(l['d']))
+            e.update(ref=dev(l['ref']), d=dev(l['d']), nd=dev(l['nd']))
         lv.append(e)
     return dict(levels=lv, final=dict(cen=dev(plan['final']['cen'])))
 
@@ -383,7 +397,8 @@ def device_arrays(policy, plan, coll, static):
         return np.asarray(x).astype(h)
 
     # the per-collection arrays in one transfer (one device_put of the tree, not one per array)
-    up = dict(levels=[dict(c0=host(c['c0']), slope=host(c['slope'])) if i < HOST_LEVELS else dict(u=host(c['u']), r0=host(c['r0']))
+    up = dict(levels=[dict(c0=host(c['c0']), slope=host(c['slope'])) if i < HOST_LEVELS else
+                      dict(u=host(c['u']), r0=host(c['r0']), lin=host(c['lin']))
                       for i, c in enumerate(coll['levels'])],
               final=dict(u=host(coll['final']['u']), r0=host(coll['final']['r0'])))
     up = jax.device_put(up)
@@ -576,18 +591,28 @@ def make_ffbp(policy, plan, filt='dense', budget=1 << 26, trig='split', pallas_p
         return jnp.concatenate([pre[None] * cs - pim[None] * sn, pre[None] * sn + pim[None] * cs], axis=0)
 
     def device_phases(la, refb, lv):
-        """Band-center phase and slope of every child of the parent at refb, in the working type."""
+        """Band-center phase (cycles, wrapped) and slope of every child of the parent at refb, in the working type.
+
+        A child at offset d from the parent, seen from the antenna at r0 u, changes the range by
+        ddr = |w + d| - |w| (w = refb - r0 u), which is R - s with s = d . u (tens of meters) and R of the order
+        of |d| |refb| / r0. Its phase k0c ddr runs to over a thousand cycles, of which float32 keeps about 1e-4
+        cycle: 6e-4 rad rms, enough to leave a 2023 Umbra spotlight's image 60 dB from the float64 formers'.
+        The device therefore takes k0c s modulo one from lin (host float64, collection_arrays) and the children's
+        integer offsets nd, and computes only R, from R (2 |w| - 2 s + R) = |d|^2 - s^2 + 2 d . refb + 2 s (|w| - r0),
+        whose terms carry no cancellation that float32 cannot hold."""
         k0c = float(2.0 * (lv['f0'] + (lv['K'] - 1) / 2.0 * lv['df']) / C)
         k1 = float(2.0 * lv['df'] / C)
-        u, r0, d = la['u'], la['r0'], la['d']
+        u, r0, d, lin, nd = la['u'], la['r0'], la['d'], la['lin'], la['nd']
         uc = u[:, 0] * refb[0] + u[:, 1] * refb[1] + u[:, 2] * refb[2]
-        wn = r0 * jnp.sqrt(1 + ((refb * refb).sum() - 2 * r0 * uc) / (r0 * r0))
-        ud = d[:, 0:1] * u[None, :, 0] + d[:, 1:2] * u[None, :, 1] + d[:, 2:3] * u[None, :, 2]
-        wd = r0[None, :] * ud - (d * refb[None, :]).sum(1)[:, None]
-        num = (d * d).sum(1)[:, None] - 2 * wd
-        ddr = num / (jnp.sqrt(wn[None, :] * wn[None, :] + num) + wn[None, :])
-        c0 = ddr * k0c
-        return c0 - jnp.round(c0), ddr * k1
+        q = (refb * refb).sum() - 2 * r0 * uc                                       # |w|^2 - r0^2
+        wn = r0 * jnp.sqrt(1 + q / (r0 * r0))                                       # |w|
+        wm = q / (wn + r0)                                                          # |w| - r0
+        s = d[:, 0:1] * u[None, :, 0] + d[:, 1:2] * u[None, :, 1] + d[:, 2:3] * u[None, :, 2]
+        m = ((d * d).sum(1)[:, None] - s * s) + 2 * (d * refb[None, :]).sum(1)[:, None] + 2 * s * wm[None, :]
+        h = wn[None, :] - s
+        R = m / (h + jnp.sqrt(h * h + m))                                           # R^2 + 2 h R - m = 0
+        c0 = R * k0c - (nd[:, 0:1] * lin[None, 0] + nd[:, 1:2] * lin[None, 1])      # k0c s less whole cycles
+        return c0 - jnp.round(c0), (R - s) * k1
 
     def children(pre, pim, c0, sl, la, lv):
         """One parent [P, K] -> all its children [C, Po, Ko] (real and imaginary)."""

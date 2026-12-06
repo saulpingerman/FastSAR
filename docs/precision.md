@@ -8,8 +8,11 @@ throughout, that is float16 history, intermediates and tensor-core operands with
 `jax`, float16 products), or
 `'single-pass'` and `'three-pass'` (the TPU's bfloat16 products). Single-pass is what the TPU's matrix unit does
 without FastSAR's correction passes; FastSAR's TPU default is three-pass. Geometry is evaluated in float64
-on the host; only offsets within tiles use reduced precision (the JAX program and the TPU kernels compute the last
-level's geometry in float32).
+on the host; only offsets within tiles use reduced precision. The JAX program and the TPU kernels compute the
+rotation phases from the third level on and the final stage's geometry on the device in float32; since 0.4.0 the
+large linear part of those phases comes from the host in float64, modulo one cycle, and the device computes only
+the remainder (before, float32 left each 32 by 32 tile a phase error of up to about 1e-3 rad on collections whose
+third-level tiles lie tens of meters apart, -59.9 dB against the `cpu` backend on a 2023 Umbra spotlight).
 
 ## Measured on the Umbra Panama collection
 
@@ -29,8 +32,9 @@ of the difference over the whole image.
 | Polar format with the displacement correction (all devices) | -33.7 |
 
 - Float32-class images (float32 on CPU and L4, three-pass on TPU) leave the amplitude visually unchanged; their 5
-  by 5 coherence with the reference exceeds 0.999 even at its 0.1 percentile. The TPU kernels compute the last
-  level's geometry in float32, the probable cause of their error being up to 2.2 dB larger.
+  by 5 coherence with the reference exceeds 0.999 even at its 0.1 percentile. The TPU rows were measured before
+  0.4.0's change to the device phases (above), the probable cause of their error being up to 2.2 dB larger, and
+  have not been measured since.
 - The single-pass TPU setting adds 12 dB. The amplitude is unchanged, but the phase deviates by up to 106 degrees beside
   bright returns (99th percentile 1.1 degrees). Use three-pass for interferometry.
 - Polar format keeps its 5 by 5 coherence with the reference at 0.995 or more at the 0.1 percentile, with coherence

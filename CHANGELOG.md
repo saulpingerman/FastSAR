@@ -295,6 +295,19 @@ was published on PyPI.
   passes being in the two leaders' satellite clock pairs
   ([docs/real-data.md](docs/real-data.md#ers-1-and-ers-2-raw-ceos)). `sim.write_ers(flavor='ccrs', corrupt=)`
   writes a look-alike of CCRS's layout.
+- The factorized former of the `jax` and `tpu` backends lost phase from its third level on, whose rotation phases
+  the device computes. It formed each child's range change against its parent as one float32 phase at band
+  center, over a thousand cycles at X band for children tens of meters apart along the line of sight, before
+  taking it modulo one cycle, and float32 keeps about 1e-4 cycle of that: each 32 by 32 tile of the image took a
+  phase error (2e-4 to 8e-4 rad rms, up to 1.7e-3 rad, on four Umbra spotlights) and every pixel a further one
+  that varies from pulse to pulse. The slant SICD of a 2023 Umbra spotlight with 0.9 m pixels differed from the
+  `cpu` backend's by -59.9 dB of its peak on a TPU v6e (-61.9 dB in energy), and JAX on a CPU reproduces it
+  (-59.7 dB); the `cpu` and `cuda` formers compute these phases in float64. The host now gives, per pulse and
+  level, the phase of half a child step along each image axis in float64 modulo one cycle; the device takes the
+  large linear part of each child's phase as an integer combination of the two and computes only the small
+  remainder in float32, to about 3e-6 rad. JAX on a CPU against the `cpu` product on that collection: -80.6 dB of
+  the peak, -75.7 dB in energy; on four other Umbra spotlights -76.2 to -82.9 dB of the peak. The final stage's
+  float32 directions are now the larger term (-70 dB in energy on an 87 MHz collection with 1.9 m pixels).
 
 ### Known issues
 
