@@ -141,7 +141,8 @@ def _level0_blocked(pre, pim, c0, sl, lv, pool):
 
 def _device_phases(la, refs, lv):
     """Band-center phase and slope of every child of every parent (float64): refs [Np, 3] -> c0, slope [Np, C, P]
-    float32. Same formula as ffbp2.device_phases and ffbp_cuda._device_phases."""
+    float32. The range change of ffbp_cuda._device_phases, which ffbp2.device_phases computes in parts that float32
+    holds."""
     k0c = 2.0 * (lv['f0'] + (lv['K'] - 1) / 2.0 * lv['df']) / C
     k1 = 2.0 * lv['df'] / C
     u, r0, d = la['u'], la['r0'], la['d']                                   # [P, 3], [P], [C, 3]
