@@ -170,13 +170,13 @@ runs found five faults, fixed below, and the limits stated under Known issues an
 - `form_image(..., algorithm='pfa')` with `backend='auto'` (the default) chooses the backend by the history's size,
   with the quick look's measured thresholds, where it took the first device `available_backends()` reported. On a
   TPU host it forms on the host's cores below `quick.AUTO_TPU_SAMPLES` (4e9 samples): they formed every measured
-  polar-format image faster than the TPU (Panama 1.28 s on the v6e's 44 vCPUs against 1.39 to 1.49 s on the
-  device, a Capella spotlight of 252 megapixels 4.3 s against 6.1 s; 1.8 and 6.7 s on the v5e's 24 vCPUs against
-  2.18 and 9.3 s), and a process's first call on the device compiles for 18 to 29 s. In the release checks a
-  second v5e's TPU was the faster once compiled (Panama 2.22 s against 2.66 s on its host; Known issues and
-  limitations). On a GPU host a history below
-  `quick.AUTO_CUDA_SAMPLES` (5e5 samples; `quick.AUTO_CUDA_FIRST_SAMPLES`, 1e8, before the process's first CUDA
-  polar format) forms on the host's cores. `backend='tpu'` and `backend='cuda'` form on the device as before.
+  polar-format image faster than the TPU (Panama 1.28 s on the v6e's 44 vCPUs against 1.39 to 1.49 s on the device,
+  a Capella spotlight of 252 megapixels 4.3 s against 6.1 s; 1.8 and 6.7 s on the v5e's 24 vCPUs against 2.18 and
+  9.3 s), and a process's first call on the device compiles for 18 to 29 s. In the release checks a second v5e's TPU
+  was the faster once compiled (Panama 2.22 s against 2.66 s on its host; Known issues and limitations). On a GPU
+  host a history below `quick.AUTO_CUDA_SAMPLES` (5e5 samples; `quick.AUTO_CUDA_FIRST_SAMPLES`, 1e8, before the
+  process's first CUDA polar format) forms on the host's cores. `backend='tpu'` and `backend='cuda'` form on the
+  device as before.
 - The Sentinel-1 carrier is ESA's 5.405000454334350 GHz (was 5.405 GHz).
 - The Sentinel-1 internal delay uses only the calibration pulses at the highest sampling rate: early Sentinel-1C
   products also carry calibration pulses through each subswath's decimation filter, which moved an EW1 estimate by
@@ -205,15 +205,14 @@ runs found five faults, fixed below, and the limits stated under Known issues an
   burst modes. `sim.write_sentinel1` follows. Stripmap and wave reads take the new estimate too (without the
   burst modes' correction). Found by the release checks; on the sixteen datatakes of two later draws the estimate is
   ESA's annotated delay to 0.07 ns.
-- Sentinel-1 beta nought (new in this release): an AUX_PP1 file without ESA's `geodeticElevationAnglesFlag` was
-  read as if the flag were false, so the elevation patterns were read at an angle counted from the Earth's center.
+- Sentinel-1 beta nought (new in this release): an AUX_PP1 file without ESA's `geodeticElevationAnglesFlag` was read
+  as if the flag were false, so the elevation patterns were read at an angle counted from the Earth's center.
   Sentinel-1C's first AUX_PP1 files (early 2025, before ESA's processor IPF 003.92 added the flag) are such files,
-  and ESA's own SLCs of that time were made with that angle. At 65 degrees of latitude it falls about 0.045 degrees short
-  of the antenna's own, and every EW subswath seam of an April 2025 Sentinel-1C datatake stepped up by +0.53 to
-  +0.70 dB. A file without the flag now takes the mission's convention (`sentinel1.elevation_nadir`: geodetic for
-  Sentinel-1C and 1D, geocentric for 1A and 1B, as ESA's later files set it; `form_sentinel1(nadir=)` overrides
-  it). Found by the release checks; on another Sentinel-1C EW datatake of the same day the seams are +0.05 to
-  +0.33 dB.
+  and ESA's own SLCs of that time were made with that angle. At 65 degrees of latitude it falls about 0.045 degrees
+  short of the antenna's own, and every EW subswath seam of an April 2025 Sentinel-1C datatake stepped up by +0.53
+  to +0.70 dB. A file without the flag now takes the mission's convention (`sentinel1.elevation_nadir`: geodetic for
+  Sentinel-1C and 1D, geocentric for 1A and 1B, as ESA's later files set it; `form_sentinel1(nadir=)` overrides it).
+  Found by the release checks; on another Sentinel-1C EW datatake of the same day the seams are +0.05 to +0.33 dB.
 - ICEYE's CPHD files were read on a frequency grid 572 MHz too high, and their images were in focus at the scene
   reference point alone. ICEYE's dwell files of 2026 state an SC0 (the frequency of each pulse's first sample)
   with which the band they state (FX1 to FX2, 9.2 to 10.4 GHz) does not lie on the sample grid: FX1 falls 4,400
@@ -365,11 +364,10 @@ has and has not been checked for each is stated here.
     high latitude can step by about 0.6 dB, as ESA's products do: ESA reads Sentinel-1A's elevation patterns at the
     angle counted from the Earth's center, and FastSAR follows it. On one such datatake `nadir='geodetic'` brought
     the seams within 0.2 dB, against ESA's convention; which convention is right for Sentinel-1A EW is open.
-  - Corner reflectors. Geolocation against surveyed reflectors was measured on the development passes only: the
-    mean range offset of each pass within 0.11 m once the ionosphere's delay is allowed for, every reflector within
-    0.6 m along the track. JPL's reflector
-    server could not be reached during any of the three draws, so no reflector outside the development has been
-    measured.
+  - Corner reflectors. Geolocation against surveyed reflectors was measured on the development passes only: the mean
+    range offset of each pass within 0.11 m once the ionosphere's delay is allowed for, every reflector within 0.6 m
+    along the track. JPL's reflector server could not be reached during any of the three draws, so no reflector
+    outside the development has been measured.
   - Auxiliary files ESA has not published. Some Sentinel-1A products of 2025 name in their manifest an AUX_INS
     that ESA does not publish (S1A_AUX_INS_V20231201T000000_G20250116T092837; only its regeneration,
     G20251015T084505, is published). FastSAR fetches nothing and calibrates with the files it is given. The fields
@@ -382,8 +380,9 @@ has and has not been checked for each is stated here.
   Canadian station's (CCRS) layout. The reader is fixed for that layout (above), but the fix has not yet been
   confirmed on another frame. CCRS frames carry one state vector, taken about 40 minutes before the frame: they need
   a precise orbit to geolocate within tens of metres (DEOS's, for example, as `orbit=(time, position, velocity)`;
-  FastSAR has no reader of DEOS orbit files yet); with the leader's vector alone expect several hundred metres. The one ESA frame checked against the terrain lies 12 m ahead along
-  the track and 13 m toward the radar; the geolocation of ASF's flavor of the format is not measured.
+  FastSAR has no reader of DEOS orbit files yet); with the leader's vector alone expect several hundred metres. The
+  one ESA frame checked against the terrain lies 12 m ahead along the track and 13 m toward the radar; the
+  geolocation of ASF's flavor of the format is not measured.
 - **RADARSAT-1 raw data is experimental:** `io.read_radarsat1` has not been run on a real file. The attenuation code
   above 31, the electronic delay, the meaning of a line's time stamp and the pulse intervals an echo spans rest on
   the format documents and on two public readers that disagree on some of them.
