@@ -157,7 +157,7 @@ time of each stage.
 | Sentinel-1 Level-0 | IW, EW (TOPS) | [`form_sentinel1`](https://github.com/saulpingerman/FastSAR/blob/main/docs/sentinel1.md): bursts by exact backprojection on one ground plane or on ESA's SLC grid (CPU and GPU); bursts of Sentinel-1A, 1C and 1D datatakes checked against ESA's SLCs (coherence 0.95 to 0.98) and surveyed corner reflectors (within 0.6 m) |
 | ALOS PALSAR level 1.0 | stripmap (FBS, FBD) | `io.read_palsar` |
 | ALOS PALSAR level 1.0 | ScanSAR (WB1, WB2) | `form_scansar`: bursts by exact backprojection on a map grid; a WB1 scene checked against JAXA's level 1.5 image and the terrain |
-| ERS-1/2 raw (CEOS) | stripmap | `io.read_ers`: ESA's and ASF's files; an ERS-2 frame checked against the terrain |
+| ERS-1/2 raw (CEOS) | stripmap | `io.read_ers`; experimental: one held-out frame failed to read in the 0.4.0 release checks (fixed, not yet confirmed on a fresh scene); an ERS-2 frame checked against the terrain |
 | RADARSAT-1 raw (CEOS) | standard, fine, wide beams | `io.read_radarsat1`; experimental: not yet run on a real file (written from the format documents, tested on look-alikes); ScanSAR refused |
 | TOA-domain CPHD (1.0, 1.1) | those of the FX form | each vector transformed to the frequency domain on reading (`fastsar.toa`); checked against FastSAR's own writer only; no public TOA file exists |
 | Simulated echoes | stripmap, ScanSAR, TOPS, any track | `fastsar.stripmap`, `burst`, `patches` |
