@@ -2081,9 +2081,10 @@ def read_sentinel1(path, polarization=None, meta=False, height=None, band_margin
     internal time delay (s, two way) subtracted from the echoes' delays as ESA's processor subtracts it; default
     estimated from the product's calibration packets (fastsar.sentinel1.internal_delay, about 0.43 us), 0 none, or
     the path of an ESA SLC annotation file to take ESA's value (sentinel1_slc_delay). range_calibration: in IW and
-    EW bursts with the estimated internal delay, add fastsar.sentinel1.RANGE_CALIBRATION (the offset found against
-    surveyed corner reflectors) to the echoes' delays; False leaves the estimate alone. aux_ins: ESA's AUX_INS
-    product of the mission (a path, or sentinel1.read_aux_ins's dict): the receiver's gain variation over the
+    EW bursts with the estimated internal delay or an annotation's, add fastsar.sentinel1.echo_delay_correction (less
+    ESA's SWST bias of the mission, plus the offset found against surveyed corner reflectors) to the echoes' delays
+    (the estimate is ESA's annotated delay to 0.06 ns, so both give the same image); False leaves the delay alone.
+    aux_ins: ESA's AUX_INS product of the mission (a path, or sentinel1.read_aux_ins's dict): the receiver's gain variation over the
     sampling window is divided out of the raw samples as ESA's processor does (sentinel1.receiver_gain; half a dB
     across an IW subswath of Sentinel-1A). troposphere: 'model' (default) removes the standard atmosphere's delay
     (troposphere_delay), None keeps it (ESA's products do). reference_range: as read_nisar. orbit: state vectors in place of the packets' own records (which
@@ -2184,11 +2185,12 @@ def read_sentinel1(path, polarization=None, meta=False, height=None, band_margin
         internal_delay = float(internal_delay)
         notes.append(f'internal time delay {internal_delay * 1e9:.1f} ns removed' if internal_delay else 'no internal time delay removed')
         range_calibration = False
-    if range_calibration and tops and notes[-1].endswith('calibration packets removed'):
+    if range_calibration and tops and notes[-1].endswith(('calibration packets removed', 'from the SLC annotation removed')):
         mission = base.split('-')[0].upper()
-        cal = s1.RANGE_CALIBRATION.get(mission, s1.RANGE_CALIBRATION['default'])
+        cal = s1.echo_delay_correction(mission)
         internal_delay = internal_delay - cal
-        notes.append(f'range calibration {cal * 1e9:+.2f} ns ({cal * s1.C / 2:+.2f} m) added to the echo delays')
+        notes.append(f'range calibration {cal * 1e9:+.2f} ns ({cal * s1.C / 2:+.2f} m; the SWST bias of {mission} '
+                     f'{s1.SWST_BIAS.get(mission, 0.0) * 1e9:+.2f} ns taken out) added to the echo delays')
     # two-way delay of sample 0 after that pulse: the window opens SWST after the transmit event, the decimation
     # filter's transient is dropped, and the instrument's internal delay makes echoes arrive late
     tau0 = rank * pri + swst + s1.T_SUPPRESSED - internal_delay

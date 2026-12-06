@@ -69,9 +69,11 @@ was published on PyPI.
   an IPP set and RadarCollection.Area, `tops.slc_sicd`; a complex GeoTIFF with ground control points; a JSON
   sidecar with the grid and the deramp, `tops.slc_doppler`). `_sicdxml.build_rgzero`, `_sicdxml.hamming_width`.
 - `io.read_sentinel1(internal_delay=<SLC annotation>)` takes ESA's annotated internal delay
-  (`io.sentinel1_slc_delay`); `range_calibration=True` (the default) adds `sentinel1.RANGE_CALIBRATION` to the
-  echoes' delays in IW and EW bursts, a constant found against surveyed corner reflectors. The reader's blocks of
-  pulses run side by side on the threads the process may use, in whole rounds of them.
+  (`io.sentinel1_slc_delay`); `range_calibration=True` (the default) adds `sentinel1.echo_delay_correction` of the
+  mission to the echoes' delays in IW and EW bursts, with the estimated delay or an annotation's: ESA's SWST bias
+  taken out (`sentinel1.SWST_BIAS`, AUX_INS swstBias) and `sentinel1.RANGE_CALIBRATION` added, a constant found
+  against surveyed corner reflectors. The reader's blocks of pulses run side by side on the threads the process
+  may use, in whole rounds of them.
 - A faster Sentinel-1 reader: the packet decoder reads one sample per table lookup and all the packets of a block
   in one call (3.7 times the bit-by-bit decoder, the same samples; `sentinel1.decode_user_data`); the headers and
   bursts of the last file opened are kept (`io.sentinel1_release` drops them); `raw.fx_history` turns the phase by
@@ -158,13 +160,24 @@ was published on PyPI.
   pulses, and signal type 11 is their tx isolation pulse); calibration pulses of another pulse length are used when
   none has the echoes' (IW). `read_sentinel1` refuses an IW subswath without `burst=`.
 - `sim.write_sentinel1` in burst modes delays the echoes by the calibration packets' delay less
-  `sentinel1.RANGE_CALIBRATION`, as the reader models the instrument.
+  `sentinel1.echo_delay_correction` of the mission the file name starts with, as the reader models the instrument.
 - `bp.range_compress` uses scipy's FFT for NumPy input, threaded as OMP_NUM_THREADS and the CPU affinity allow.
 - A SIDD's notes on device memory name the intermediate image of the last resampling "the intermediate image of
   the projection to the product's grid" (it was "of the ground projection").
 
 ### Fixed
 
+- The Sentinel-1 internal delay is the delay of the replica reconstructed from the calibration pulses (each type's
+  pulses averaged, their spectra combined as the replica, one correlation with the nominal chirp on a grid 8 times
+  finer; `sentinel1.replica_delay`), which gives ESA's annotated delay to 0.06 ns on 16 Sentinel-1A, 1C and 1D
+  products. The earlier sum of each type's peak, each placed by a parabola through three samples 8.9 ns apart, was
+  -3.5 to +3.9 ns from ESA's from product to product; on two held-out products that put the images 1.1 and 0.6 m of
+  range off ESA's SLCs, which cost coherence against them (Kanto IW1 0.73, Rosamond S1D IW1 0.91). The reader then
+  takes out ESA's SWST bias of the mission (`sentinel1.SWST_BIAS`, AUX_INS swstBias;
+  `sentinel1.echo_delay_correction`), with which FastSAR lies where ESA's SLCs do on three reflector passes to 0.013
+  m, and `sentinel1.RANGE_CALIBRATION` becomes the residual against the surveyed reflectors (-0.97 ns, was 3.27 ns
+  against the old estimate). An SLC annotation's delay (`internal_delay=<annotation>`) gets the same correction in
+  burst modes. `sim.write_sentinel1` follows.
 - ICEYE's CPHD files were read on a frequency grid 572 MHz too high, and their images were in focus at the scene
   reference point alone. ICEYE's dwell files of 2026 state an SC0 (the frequency of each pulse's first sample)
   with which the band they state (FX1 to FX2, 9.2 to 10.4 GHz) does not lie on the sample grid: FX1 falls 4,400
