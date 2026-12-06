@@ -290,6 +290,10 @@ was published on PyPI.
   tens of metres; with the leader's vector alone expect several hundred metres. The one frame checked against the
   terrain lies 12 m ahead along the track and 13 m toward the radar; the geolocation of ASF's flavor of the format
   is not measured.
+- The range window (the pixels beyond the slant range a file's samples hold left empty) has been checked on one real
+  collection, the 2022 Capella dynamic stripmap it was developed on, and on simulated files. Of the 1,177 Capella
+  CPHD files of the open archive surveyed for this release, no other holds less slant range than the vendor's image
+  of it, so the release checks could not test the window on a collection outside its development.
 - The thresholds of `backend='auto'` were measured on FX files. A TOA file's read transforms the whole vectors of
   the pulses it cuts, which the thresholds do not count.
 - The `cuda` backend of factorized backprojection refuses a history whose plan leaves more than about 200

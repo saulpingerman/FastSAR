@@ -35,7 +35,10 @@ the ellipsoid normal, with its origin at the (mid-aperture) scene reference poin
   it, a Capella stripmap's drifts past it, and the images of all of them lie about the reference point. A stated
   window wider than the period is reported with a warning. A time-of-arrival file's vectors are the delays they
   hold, so its period lies where `SC0` puts their first sample, about the reference point or not. `backproject`
-  and `form_image` take the samples as periodic
+  and `form_image` take the samples as periodic. The window has been checked on one real collection, the 2022
+  Capella dynamic stripmap [below](#capella-dynamic-stripmap-of-2022), on which it was developed, and on
+  simulated files. Of the 1,177 Capella CPHD files of the open archive surveyed for the 0.4.0 release, no other
+  holds less slant range than the vendor's image of it, so no collection outside its development could test it
 - the band's place on the sample grid: where a file's SC0 does not put the band it states (FX1 to FX2) on its
   samples, the grid is taken with the stated band's middle on the middle sample, with a warning
   (`io.band_on_grid`; ICEYE's files, [below](#iceye-dwell-spotlight))
