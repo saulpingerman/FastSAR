@@ -43,6 +43,13 @@ the ellipsoid normal, with its origin at the (mid-aperture) scene reference poin
   samples, the grid is taken with the stated band's middle on the middle sample, with a warning
   (`io.band_on_grid`; ICEYE's files, [below](#iceye-dwell-spotlight))
 
+A part of a file read with `pulses=` forms like any other history, with one exception: the `cuda` factorized former
+refuses a history whose plan leaves more than about 200 frequency samples per final tile, because its final stage's
+tables must fit in the GPU's shared memory (99 KB per block on an L4). That happens on short cuts of wide-band
+collections, for example fewer than about 20,000 pulses of a Capella spotlight of 29,161 samples per pulse, where
+the plan decimates the samples little. The message names `backend='cpu'` and `'jax'`, which form such histories;
+whole collections are not affected.
+
 Time-of-arrival (TOA) CPHD, versions 1.0.1 and 1.1.0. A file whose `Global.DomainType` is `TOA` holds each pulse
 as a range profile: sample s lies at the delay `SC0 + SCSS s` (seconds) from the echo of the scene reference point.
 `read_cphd` transforms each vector to the frequency domain as it reads it and returns what it returns for an FX
@@ -324,7 +331,16 @@ and 29 m south in the median, the along-track part running from +75 m to -25 m a
 absent against the terrain, and JAXA gives 70 m rms for the geometric accuracy of its ScanSAR products. The
 azimuth pattern model fits the looks to 0.2 to 0.4 dB in every beam. No corner reflector was measured.
 
+Two WB1 scenes that played no part in the development (ALPSRS053052900 and ALPSRS211612900) were checked the same
+way before the 0.4.0 release: along the track +1.0 and 0.0 m from the terrain, across it +9.3 and +11.5 m farther
+from the radar (+17.3 and +23.2 m in the nearest beam), against JAXA's level 1.5 images 41 m west and 30 and 25 m
+south, and the `cuda` mosaic within -65.6 to -67.9 dB of the `cpu` one. On an Nvidia L4 (g2-standard-8) a WB1
+mosaic took 811 to 874 s, against 756 to 781 s on the 16 vCPUs of a c4d-highmem-16: the GPU path is not yet faster.
+
 ## ERS-1 and ERS-2 raw (CEOS)
+
+Experimental in 0.4.0. In the release checks a frame of the Canadian station that played no part in the reader's
+development failed to read; the reader now reads that layout (below), but no fresh frame has confirmed it yet.
 
 `io.read_ers` reads the raw signal product of the two ERS radars in CEOS format: the data file and its leader as
 ESA's processing facilities wrote them (`DAT_01.001`, `LEA_01.001`; ERS SAR.RAW CCT and EXABYTE format
@@ -423,21 +439,27 @@ read in 4 s and form a 6 by 20 km patch in 8 s on 8 cores. Stripmap (S1 to S6) a
 an IW or EW product is read one burst at a time (`burst=`, `io.sentinel1_bursts`) and formed by
 `fastsar.form_sentinel1` ([sentinel1.md](sentinel1.md)).
 
-The internal time delay (about 0.43 µs two way, 65 m in range) is what ESA's processor estimates from the calibration
-packets of each datatake and annotates in Level-1 products as `internalTimeDelay`. `sentinel1.internal_delay` makes
-the same estimate from the Level-0 file: the correlation peak of each calibration pulse type with the nominal chirp,
-the tx, rx and ta positions less epdn and apdn as the replica reconstruction combines them (Level 1 Detailed
-Algorithm Definition, 4.2.1.4). On a 2014 San Francisco datatake it gives 429.7 ns where ESA annotated 433.2 ns;
-`read_sentinel1(internal_delay=)` takes a value in seconds instead, 0 for none. The packets' position records agree
-with ESA's precise orbit to 1.4 m on that datatake; `read_sentinel1(orbit=)` takes an ESA orbit file (AUX_POEORB or
+The internal time delay (about 0.43 µs two way, 65 m in range) is what ESA's processor estimates from the
+calibration packets of each datatake and annotates in Level-1 products as `internalTimeDelay`.
+`sentinel1.internal_delay` makes the same estimate from the Level-0 file, as ESA's processor does (Level 1 Detailed
+Algorithm Definition, 4.2.1.4): it reconstructs the replica from the calibration pulses (each type's pulses averaged
+and their spectra combined with the replica's signs, tx, rx and ta less epdn and apdn; tx and rx less epdn on
+Sentinel-1C and 1D), correlates it once with the nominal chirp, and places the peak on a grid 8 times finer than the
+samples. On 16 IW and EW products of Sentinel-1A, 1C and 1D it gives ESA's annotated delay to 0.06 ns.
+`read_sentinel1(internal_delay=)` takes a value in seconds instead, 0 for none, or an ESA SLC annotation file for
+ESA's value. In IW and EW bursts the reader also takes out ESA's SWST bias of the mission and adds a range
+calibration found against surveyed corner reflectors (`sentinel1.echo_delay_correction`,
+[sentinel1.md](sentinel1.md)). The packets' position records agree with ESA's precise orbit to 1.4 m on a 2014 San
+Francisco stripmap datatake; `read_sentinel1(orbit=)` takes an ESA orbit file (AUX_POEORB or
 AUX_RESORB, `sentinel1.orbit_from_file`) or state vectors instead. The standard atmosphere's delay is removed by
 default (`troposphere=None` keeps it, as ESA's products do).
 
 Checked against ESA's SLC of the same datatake in the SLC's own coordinates (each SLC pixel's zero-Doppler time and
 slant range mapped to a ground point through ESA's annotation, our image formed on those points by exact
 backprojection, the two amplitude images cross-correlated): on two 1024 by 1024 patches at 23 and 25 degrees of
-incidence our image sits 0.5 m beyond ESA's in slant range (ESA removes an internal delay 3.5 ns longer than our
-estimate, 0.5 m) and 1.5 m behind it along track. ESA's GRD, compared the same way through its slant-to-ground
+incidence our image sat 0.5 m beyond ESA's in slant range and 1.5 m behind it along track. That was measured with the
+delay estimate of 0.3.1, 3.5 ns (0.5 m) shorter than ESA's on that datatake, and has not been repeated with the
+replica's estimate. ESA's GRD, compared the same way through its slant-to-ground
 polynomials, agrees to 1.6 m in slant range and 7 m along track at its 10 m posting. That SLC's annotated state
 vectors lie 450 m from the precise orbit (50 ms along track); the comparison maps through the annotation and removes
 the annotated orbit's departure from the precise one, and a check that geocodes against such a product must do the

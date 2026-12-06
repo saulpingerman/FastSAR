@@ -47,6 +47,27 @@ of the difference over the whole image.
 
 On Melbourne and Iowa the factorized configurations are within 1.2 dB of the Panama values.
 
+## The backends against each other
+
+The `cpu`, `cuda`, `jax` and `tpu` backends compute in float32 with kernels of their own, so their images agree to
+rounding, not bit for bit. Measured before the 0.4.0 release on collections that played no part in the
+development (energy of the difference over the first image's, or its largest value over the peak):
+
+- `cpu` against `cuda`, the images of `form_cphd` on an L4: -80.2 to -84.5 dB in energy on Capella spotlights
+  and -74.5 to -80.4 dB on 2023 Umbra spotlights. On the worst of them 0.3.1's pair agrees no better (-73.5 dB for
+  both versions on a workstation GPU): neither former changed.
+- `cpu` against `cuda`, SIDDs: the 8-bit values differ by one count on about 0.5% of the pixels. On scenes of very
+  high dynamic range (an airport, ships at sea) a few pixels differ by two or three counts. The display remap is
+  linear up to the 99th percentile, which on such scenes lies 54 to 59 dB below the peak, so one count is worth
+  -101 to -106 dB of the peak there; the amplitudes agree to -97 dB of the peak, and SVA puts most of those pixels
+  where it cancels a sidelobe.
+- `tpu` against `cpu` on a TPU v6e, the slant SICDs of `process_cphd` on three 2023 Umbra spotlights whose
+  third-level offsets are 1,390 to 2,058 cycles: -80.4 to -89.3 dB of the peak, -73.9 to -76.1 dB in energy. The
+  final stage's antenna directions, still float32 on the device, are the larger term now: about -70 dB in energy
+  on an 87 MHz collection with 1.9 m pixels (the same program by JAX on a CPU).
+- A time-of-arrival file against its FX form: -118 to -137 dB of the peak on `cpu` and `cuda`, -108 to -131 dB
+  on the TPU v6e (five Capella and Umbra spotlights rewritten in the TOA domain).
+
 ![Four Panama regions formed by each configuration, with coherence maps against the reference](images/zoom_panama.png)
 
 *Four 512 by 512 pixel regions (100 m bar): the Cocolí Locks, the Port of Balboa, a ship in the channel and

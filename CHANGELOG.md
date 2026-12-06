@@ -5,9 +5,28 @@ was published on PyPI.
 
 ## [0.4.0] - unreleased
 
+FastSAR 0.4.0 forms Sentinel-1 IW and EW and ALOS PALSAR ScanSAR scenes from raw data, reads ERS and RADARSAT-1
+raw data and time-of-arrival CPHD, and reads ICEYE's files on the right frequency grid. In short:
+
+- Sentinel-1 IW and EW (TOPS) from Level-0, burst by burst by exact backprojection, on one ground plane in beta
+  nought or on ESA's SLC grid, on the CPU or an Nvidia GPU (`form_sentinel1`, [docs/sentinel1.md](docs/sentinel1.md)).
+  Experimental.
+- ALOS PALSAR ScanSAR (`form_scansar`), ERS-1 and ERS-2 raw data (experimental) and RADARSAT-1 raw data
+  (experimental: not yet run on a real file).
+- Time-of-arrival CPHD files, read by every former.
+- ICEYE images in focus over the whole scene. Releases up to 0.3.1 read ICEYE's files on a frequency grid 572 MHz
+  too high, which left their images in focus only at the scene center.
+- A slant-plane SIDD, and `fill=True` for the empty corners of squinted slant-plane products.
+- Fixes to the CPU backend's pulse filter, the phases of the `jax` and `tpu` backends in factorized
+  backprojection, `read_cphd(pulses=)` at a gap in the aperture, and the two GPU-only test failures of 0.3.1.
+
+Before release the test suite passed on a 16-vCPU CPU instance, an Nvidia L4, A100 and H100, and Cloud TPU v6e and
+v5e, and the new code ran on collections drawn at random from data that played no part in its development. Those
+runs found five faults, fixed below, and the limits stated under Known issues and limitations.
+
 ### Added
 
-- Sentinel-1 IW and EW (TOPS) from Level-0 ([docs/sentinel1.md](docs/sentinel1.md)).
+- Sentinel-1 IW and EW (TOPS) from Level-0, experimental ([docs/sentinel1.md](docs/sentinel1.md)).
   `fastsar.form_sentinel1(path, grid='ground'|'slc')` forms every complete burst of every IW or EW subswath of a
   Level-0 product by exact backprojection onto one ground plane, burst by burst (each pixel from the burst and
   subswath it lies most centrally in, as ESA's deburst and merge; `overlap='sum'` adds overlapping bursts
@@ -19,7 +38,8 @@ was published on PyPI.
   pattern, per-pixel receiver and Doppler range shift in the kernel, its range profiles computed once and kept on
   the device, only the blocks of pixels asked for formed. A whole IW datatake (34 bursts, 1.3 gigapixels at 10 by 4
   m, beta nought with a DEM) forms in 23 s on a workstation GPU, half of it reading, and in 3.4 minutes on 12 CPU
-  threads.
+  threads; with the AUX files, the DEM and the noise floor, an IW datatake takes 70 to 76 s on an Nvidia L4 and
+  210 to 219 s on a c4d-highmem-16 instance (16 vCPUs), an EW datatake 20 to 58 s and 43 to 115 s.
 - The burst reader: `io.sentinel1_bursts(path)` lists the bursts of each subswath; `io.read_sentinel1(path,
   swath='IW2', burst=k)` reads one, its echoes after the first RANK packets, with the steering law fitted to the
   packets' azimuth beam addresses (`sentinel1.fit_steering`, 0.008 degrees per address) and the residual Doppler
@@ -91,10 +111,10 @@ was published on PyPI.
   the bursts (beam, lines, PRF, the lines at a burst's start that echo the previous beam's pulses) and
   `io.read_palsar(path, burst=k)` returns one as a collection
   ([docs/real-data.md](docs/real-data.md#alos-palsar-scansar)).
-- `io.read_ers`: ERS-1 and ERS-2 SAR raw data in CEOS format, as ESA's facilities and as ASF's level 0 frames
-  carry it: the image format counter (missing lines stay zero on the pulse train), sampling window start and PRI
-  codes (window changes), the on-board time counter against the leader's clock pair, the leader's state vectors, a
-  Doppler centroid from the echoes for the reference points
+- `io.read_ers` (experimental): ERS-1 and ERS-2 SAR raw data in CEOS format, as ESA's facilities, ASF's level 0
+  frames and the Canadian station (CCRS) carry it: the image format counter (missing lines stay zero on the pulse
+  train), sampling window start and PRI codes (window changes), the on-board time counter against the leader's clock
+  pair, the leader's state vectors, a Doppler centroid from the echoes for the reference points
   ([docs/real-data.md](docs/real-data.md#ers-1-and-ers-2-raw-ceos)).
 - `io.read_radarsat1` (experimental: not yet run on a real file): RADARSAT-1 raw signal data in CEOS format for the
   single-beam modes: the auxiliary data of every line (beam, ADC rate, PRF, window, time, attenuation), the replica
@@ -116,7 +136,8 @@ was published on PyPI.
   file gives the same history and the same images to float32 rounding (-124 to -143 dB) by `form_cphd`,
   `process_cphd` and `quicklook` on the cpu, cuda and jax backends, and so does a Capella spotlight rewritten in the
   TOA domain (-129 to -139 dB, cpu). The formers take the history the reader returns, so the tpu backend needs
-  nothing of its own; no TPU ran a TOA file. The transform is one FFT per pulse on the host's threads in the pass
+  nothing of its own; on a TPU v6e, five Capella and Umbra spotlights rewritten as TOA files formed the images of
+  their FX files to -108 to -131 dB of the peak. The transform is one FFT per pulse on the host's threads in the pass
   that reads the file: a read takes about twice an FX file's (0.60 s against 0.29 s for 10,000 pulses of 36,450
   samples on 12 threads). The CUDA quick look sends the file's own samples up and transforms them on the GPU (a
   2,048-pixel look of those pulses in 0.15 s, against 0.08 s from the FX file). A quick look reads the pulses of its
@@ -151,7 +172,9 @@ was published on PyPI.
   TPU host it forms on the host's cores below `quick.AUTO_TPU_SAMPLES` (4e9 samples): they formed every measured
   polar-format image faster than the TPU (Panama 1.28 s on the v6e's 44 vCPUs against 1.39 to 1.49 s on the
   device, a Capella spotlight of 252 megapixels 4.3 s against 6.1 s; 1.8 and 6.7 s on the v5e's 24 vCPUs against
-  2.18 and 9.3 s), and a process's first call on the device compiles for 18 to 29 s. On a GPU host a history below
+  2.18 and 9.3 s), and a process's first call on the device compiles for 18 to 29 s. In the release checks a
+  second v5e's TPU was the faster once compiled (Panama 2.22 s against 2.66 s on its host; Known issues and
+  limitations). On a GPU host a history below
   `quick.AUTO_CUDA_SAMPLES` (5e5 samples; `quick.AUTO_CUDA_FIRST_SAMPLES`, 1e8, before the process's first CUDA
   polar format) forms on the host's cores. `backend='tpu'` and `backend='cuda'` form on the device as before.
 - The Sentinel-1 carrier is ESA's 5.405000454334350 GHz (was 5.405 GHz).
@@ -179,7 +202,18 @@ was published on PyPI.
   `sentinel1.echo_delay_correction`), with which FastSAR lies where ESA's SLCs do on three reflector passes to 0.013
   m, and `sentinel1.RANGE_CALIBRATION` becomes the residual against the surveyed reflectors (-0.97 ns, was 3.27 ns
   against the old estimate). An SLC annotation's delay (`internal_delay=<annotation>`) gets the same correction in
-  burst modes. `sim.write_sentinel1` follows.
+  burst modes. `sim.write_sentinel1` follows. Stripmap and wave reads take the new estimate too (without the
+  burst modes' correction). Found by the release checks; on the sixteen datatakes of two later draws the estimate is
+  ESA's annotated delay to 0.07 ns.
+- Sentinel-1 beta nought (new in this release): an AUX_PP1 file without ESA's `geodeticElevationAnglesFlag` was
+  read as if the flag were false, so the elevation patterns were read at an angle counted from the Earth's center.
+  Sentinel-1C's first AUX_PP1 files (early 2025, before ESA's processor IPF 003.92 added the flag) are such files,
+  and ESA's own SLCs of that time were made with that angle. At 65 degrees of latitude it falls about 0.045 degrees short
+  of the antenna's own, and every EW subswath seam of an April 2025 Sentinel-1C datatake stepped up by +0.53 to
+  +0.70 dB. A file without the flag now takes the mission's convention (`sentinel1.elevation_nadir`: geodetic for
+  Sentinel-1C and 1D, geocentric for 1A and 1B, as ESA's later files set it; `form_sentinel1(nadir=)` overrides
+  it). Found by the release checks; on another Sentinel-1C EW datatake of the same day the seams are +0.05 to
+  +0.33 dB.
 - ICEYE's CPHD files were read on a frequency grid 572 MHz too high, and their images were in focus at the scene
   reference point alone. ICEYE's dwell files of 2026 state an SC0 (the frequency of each pulse's first sample)
   with which the band they state (FX1 to FX2, 9.2 to 10.4 GHz) does not lie on the sample grid: FX1 falls 4,400
@@ -275,7 +309,7 @@ was published on PyPI.
   started 7 late). A selection now keeps such a run as the whole read does, as zero rows with positions
   interpolated between the same neighbors (read past the selection where needed), and trims it only where the
   whole read keeps no pulse beyond it. `form_cphd` reads a file whole and was not concerned; `quicklook` takes its
-  geometry from the rows it is given.
+  geometry from the rows it is given. Found by the release checks.
 - `io.read_ers` failed on ERS-2 orbit 23528 (frame 2907, 1999-10-20, the second pass in GMTSAR's Hector Mine
   archive) with `TypeError: unsupported operand type(s) for *: 'NoneType' and 'int'`. That frame was produced by
   the Canadian station (CCRS, Gatineau: "GTS - ERS"), whose files are laid out unlike ESA's and ASF's: a 13,776-byte
@@ -296,7 +330,7 @@ was published on PyPI.
   and 13 m toward the radar with the same orbit, 12 m and 13 m with its own leader's), the difference between the
   passes being in the two leaders' satellite clock pairs
   ([docs/real-data.md](docs/real-data.md#ers-1-and-ers-2-raw-ceos)). `sim.write_ers(flavor='ccrs', corrupt=)`
-  writes a look-alike of CCRS's layout.
+  writes a look-alike of CCRS's layout. Found by the release checks (`io.read_ers` is new in this release).
 - The factorized former of the `jax` and `tpu` backends lost phase from its third level on, whose rotation phases
   the device computes. It formed each child's range change against its parent as one float32 phase at band
   center, over a thousand cycles at X band for children tens of meters apart along the line of sight, before
@@ -309,22 +343,62 @@ was published on PyPI.
   large linear part of each child's phase as an integer combination of the two and computes only the small
   remainder in float32, to about 3e-6 rad. JAX on a CPU against the `cpu` product on that collection: -80.6 dB of
   the peak, -75.7 dB in energy; on four other Umbra spotlights -76.2 to -82.9 dB of the peak. The final stage's
-  float32 directions are now the larger term (-70 dB in energy on an 87 MHz collection with 1.9 m pixels).
+  float32 directions are now the larger term (-70 dB in energy on an 87 MHz collection with 1.9 m pixels). Found by
+  the release checks; on a TPU v6e the slant SICDs of three further 2023 Umbra spotlights, drawn for their large
+  third-level offsets (1,390 to 2,058 cycles), agree with the `cpu` backend's to -80.4 to -89.3 dB of the peak.
 
-### Known issues
+### Known issues and limitations
 
-- `io.read_radarsat1` has not been run on a real file. The attenuation code above 31, the electronic delay, the
-  meaning of a line's time stamp and the pulse intervals an echo spans rest on the format documents and on two
-  public readers that disagree on some of them.
+Three parts of this release are experimental: Sentinel-1 IW and EW, ERS raw data and RADARSAT-1 raw data. What
+has and has not been checked for each is stated here.
+
+- **Sentinel-1 IW and EW are experimental.** Before release, three draws of eight datatakes that played no part in
+  the development (Sentinel-1A, 1C and 1D; IW and EW; corner-reflector sites in Alaska, Oklahoma and California,
+  and land in Greenland, Canada, Svalbard, Japan and California) were formed and compared with ESA's SLCs. On all
+  24 the reader found every burst of ESA's SLCs in the Level-0 product, and the CPU and GPU kernels agreed with a
+  float64 backprojection to -60 dB or better. The first draw found the internal delay and the second the
+  elevation angle of early Sentinel-1C files, both fixed above. On the last draw, made at this release's code,
+  bursts agree with ESA's SLCs at a median block coherence of 0.946 to 0.985. What is left:
+  - Subswath seams. On the last draw six of seven datatakes keep every seam of the beta-nought mosaic within
+    0.5 dB (the median step, with the noise floor subtracted). The seventh, a Sentinel-1A EW datatake at 79 degrees
+    north, steps by +0.57 dB between EW4 and EW5, where ESA's own SLC steps by +0.71 dB. Sentinel-1A EW mosaics at
+    high latitude can step by about 0.6 dB, as ESA's products do: ESA reads Sentinel-1A's elevation patterns at the
+    angle counted from the Earth's center, and FastSAR follows it. On one such datatake `nadir='geodetic'` brought
+    the seams within 0.2 dB, against ESA's convention; which convention is right for Sentinel-1A EW is open.
+  - Corner reflectors. Geolocation against surveyed reflectors was measured on the development passes only: the
+    mean range offset of each pass within 0.11 m once the ionosphere's delay is allowed for, every reflector within
+    0.6 m along the track. JPL's reflector
+    server could not be reached during any of the three draws, so no reflector outside the development has been
+    measured.
+  - Auxiliary files ESA has not published. Some Sentinel-1A products of 2025 name in their manifest an AUX_INS
+    that ESA does not publish (S1A_AUX_INS_V20231201T000000_G20250116T092837; only its regeneration,
+    G20251015T084505, is published). FastSAR fetches nothing and calibrates with the files it is given. The fields
+    it reads are the same in every published Sentinel-1A AUX_INS, and three such datatakes formed with the
+    regeneration agreed with ESA's SLCs as the others did (coherence 0.946 to 0.980, seams within 0.5 dB); that was
+    outside the registered checks.
+  - IW and EW form on the `cpu` and `cuda` backends only; `jax` and `tpu` have no burst former.
+- **ERS raw data is experimental.** In the release checks a frame that played no part in the reader's development
+  (ERS-2 orbit 23528, the second pass of the GMTSAR Hector Mine example) failed to read, because its leader has the
+  Canadian station's (CCRS) layout. The reader is fixed for that layout (above), but the fix has not yet been
+  confirmed on another frame. CCRS frames carry one state vector, taken about 40 minutes before the frame: they need
+  a precise orbit to geolocate within tens of metres (DEOS's, for example, as `orbit=(time, position, velocity)`;
+  FastSAR has no reader of DEOS orbit files yet); with the leader's vector alone expect several hundred metres. The one ESA frame checked against the terrain lies 12 m ahead along
+  the track and 13 m toward the radar; the geolocation of ASF's flavor of the format is not measured.
+- **RADARSAT-1 raw data is experimental:** `io.read_radarsat1` has not been run on a real file. The attenuation code
+  above 31, the electronic delay, the meaning of a line's time stamp and the pulse intervals an echo spans rest on
+  the format documents and on two public readers that disagree on some of them.
+- The range window (the pixels beyond the slant range a file's samples hold left empty) has been checked on one
+  real collection, the 2022 Capella dynamic stripmap it was developed on, and on simulated files. Of the 1,177
+  Capella CPHD files of the open archive surveyed for this release, no other holds less slant range than the
+  vendor's image of it, so no collection outside its development could test it.
 - Time-of-arrival CPHD is checked against files of FastSAR's own writer only. The standard gives no normalization
-  for the transform between the domains, so another producer's file may give an image scaled by a constant, and no
-  TPU has run a TOA file.
-- Sentinel-1 IW and EW form on the `cpu` and `cuda` backends only (`tops.BurstFormer`); the `jax` and `tpu` backends
-  have no burst former. In beta-nought mosaics the median steps across subswath seams are within 0.30 dB on four IW
-  datatakes and up to 0.51 dB on three EW datatakes, unweighted (0.23 and 0.44 dB under ESA's windows,
-  `window='esa'`). Most of it is the receiver's noise at the edges of the unweighted azimuth band: with the noise
-  floor subtracted (`noise=True`) 19 of the 22 seams are within 0.2 dB, the largest 0.48 dB between IW2 and IW3 of a
-  Sentinel-1A datatake, where ESA's own SLCs step by 0.33 dB.
+  for the transform between the domains, so another producer's file may give an image scaled by a constant.
+- The `cuda` backend of factorized backprojection refuses a history whose plan leaves more than about 200
+  frequency samples per final tile, since its final stage's tables must fit in the GPU's shared memory (99 KB per
+  block on an L4 and an RTX PRO 6000): short cuts of wide-band collections, such as fewer than about 20,000 pulses
+  of a Capella spotlight of 29,161 samples per pulse, where the plan decimates the samples little. The message
+  names `backend='cpu'` or `'jax'`, which form such histories; whole collections are not affected. 0.3.1 has the
+  same limit.
 - ICEYE files need the modeled troposphere (`troposphere='model'`: 6.0 m of ground range from the vendor's image
   without it) and an autofocus (point responses 2.2 times as wide in azimuth as the vendor's without one);
   `form_cphd` applies neither unless asked. A difference of 3.3 parts in 10,000 between the ground-range scales of
@@ -335,30 +409,23 @@ was published on PyPI.
 - The quality areas of `process_cphd` (`area` other than `'tasked'`) take TOA1 and TOA2 as the delay window of
   full-bandwidth echoes, which on ICEYE's files leaves the near half of the scene outside it and on the 2022 Capella
   file the whole scene.
-- ALOS PALSAR ScanSAR: on the one scene checked the mosaic lies 13 m farther from the radar than the terrain in the
-  median (29 m in the nearest beam), cause not established. The mosaic is flattened by fitted range profiles and is
-  not radiometrically calibrated; `form_scansar` was not timed on a GPU, and the `jax` backend compiles again for
-  each burst's pixel count.
-- ERS raw data is experimental: in the release checks, a frame that played no part in the reader's development
-  (ERS-2 orbit 23528, the second pass of the GMTSAR Hector Mine example) failed to read, because its leader's
-  state-vector record has a layout the reader did not expect. The reader is fixed for that layout, but the fix has
-  not yet been confirmed on another frame. Frames from the Canadian station (CCRS) carry one state vector, taken
-  long before the frame: they need a precise orbit (for example DEOS's, passed as `orbit=`) to geolocate within
-  tens of metres; with the leader's vector alone expect several hundred metres. The one frame checked against the
-  terrain lies 12 m ahead along the track and 13 m toward the radar; the geolocation of ASF's flavor of the format
-  is not measured.
-- The range window (the pixels beyond the slant range a file's samples hold left empty) has been checked on one real
-  collection, the 2022 Capella dynamic stripmap it was developed on, and on simulated files. Of the 1,177 Capella
-  CPHD files of the open archive surveyed for this release, no other holds less slant range than the vendor's image
-  of it, so the release checks could not test the window on a collection outside its development.
+- ALOS PALSAR ScanSAR: on three WB1 scenes (two of them held out from the development) the mosaic lies within 1 m
+  of the terrain along the track and 9 to 13 m farther from the radar across it in the median (17 to 29 m in the
+  nearest beam), cause not established. The mosaic is flattened by fitted range profiles and is not
+  radiometrically calibrated. `form_scansar` on an Nvidia L4 (811 to 874 s per WB1 mosaic) is slower than on 16
+  CPU threads (756 to 781 s), and the `jax` backend compiles again for each burst's pixel count.
 - The thresholds of `backend='auto'` were measured on FX files. A TOA file's read transforms the whole vectors of
-  the pulses it cuts, which the thresholds do not count.
-- The `cuda` backend of factorized backprojection refuses a history whose plan leaves more than about 200
-  frequency samples per final tile, since its final stage's tables must fit in the GPU's shared memory (99 KB per
-  block on an L4 and an RTX PRO 6000): short cuts of wide-band collections, such as fewer than about 20,000 pulses
-  of a Capella spotlight of 29,161 samples per pulse, where the plan decimates the samples little. The message
-  names `backend='cpu'` or `'jax'`, which form such histories; whole collections are not affected. 0.3.1 has the
-  same limit.
+  the pulses it cuts, which the thresholds do not count: a 1,024-pixel quick look of a TOA file stays on the host
+  of an L4 instance (2.5 s) where the GPU would take 0.34 s.
+- Polar format on a TPU VM: `backend='auto'` forms on the host's cores. On a v6e that is the faster (the Panama
+  record scene in 1.31 s against 1.45 s on the TPU); on a v5e the TPU is faster once compiled (2.22 s against
+  2.66 s, after a first call of 26 s), so repeated calls there should pass `backend='tpu'`.
+- The backends agree to their rounding, not bit for bit
+  ([precision.md](docs/precision.md#the-backends-against-each-other)). On real collections the `cpu` and `cuda`
+  images agree to -73.5 to -84.5 dB in energy, the worst on 2023 Umbra spotlights, as in 0.3.1; their SIDDs differ
+  by one count of the 8-bit display on about 0.5% of the pixels, and on scenes of very high dynamic range by two
+  or three counts at a few pixels where SVA cancels a sidelobe. The `tpu` backend's slant SICDs of three 2023 Umbra
+  spotlights agree with the `cpu` backend's to -80.4 to -89.3 dB of the peak.
 
 ## [0.3.1] - 2026-11-15
 

@@ -45,9 +45,12 @@ Single-pass on the TPUs takes 2.5 s (v6e) and 3.6 s (v5e) at -46.2 dB, $1.19 and
 on the L4 and single-pass on the TPUs lower each device's cost by 15 to 37%. Polar format takes 0.73 s on the L4
 ($0.14 per 1000, the lowest cost of any configuration), 0.35 s on the A100, 0.18 s on the H100, 1.9 s on the
 c4d-highmem-16, 1.5 s on the v6e and 2.2 s on the v5e, at -33.7 dB (0.3.0: 1.4, 0.93, 0.56, 9.0, 110 and 103 s at
--32.1 dB). On a TPU VM the host's own cores form it faster than the TPU: about 1.3 s on the v6e's 44 vCPUs and 1.9 s
-on the v5e's 24, measured outside the records; since 0.4.0 `form_image(..., algorithm='pfa')` takes them on a TPU
-host (`backend='auto'`, below `quick.AUTO_TPU_SAMPLES`), and `backend='tpu'` forms on the device. The L4 draws 0.05 kWh per 1000 float32 images (mean `nvidia-smi` power, host
+-32.1 dB). On a TPU VM the host's own cores can form it faster than the TPU, measured outside the records: about
+1.3 s on the v6e's 44 vCPUs and 1.9 s on the v5e's 24 when 0.3.1 was released; in the 0.4.0 release checks (warm,
+median of three) 1.31 s on the v6e's host against 1.45 s on its TPU, and 2.66 s on a v5e's host against 2.22 s on
+its TPU after a first call of 26 s. Since 0.4.0 `form_image(..., algorithm='pfa')` takes the host's cores on a TPU
+host (`backend='auto'`, below `quick.AUTO_TPU_SAMPLES`), and `backend='tpu'` forms on the device, the faster for
+repeated images on a v5e. The L4 draws 0.05 kWh per 1000 float32 images (mean `nvidia-smi` power, host
 excluded).
 
 These are the release records of the study (FastSAR 0.3.1; public API only, the CPU kernels compiled on each

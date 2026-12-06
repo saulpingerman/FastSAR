@@ -151,13 +151,13 @@ time of each stage.
 |---|---|---|
 | Capella CPHD | stripmap, spotlight, sliding spotlight | checked against vendor SICDs; a 2022 dynamic stripmap's file holds 1.3 km of the 2.4 km of slant range its vendor imaged: checked over that part (0.8 m, coherence 0.8), empty beyond it |
 | Umbra CPHD | spotlight | three open-data collections on the vendor's grid |
-| ICEYE CPHD | dwell spotlight | a 28 GB dwell checked against the vendor's SICD on 52 chips over its 5 km scene: within 0.3 m at the center, coherence 0.63 after autofocus, which these files need |
+| ICEYE CPHD | dwell spotlight, spot | a 28 GB dwell checked against the vendor's SICD on 52 chips over its 5 km scene: within 0.3 m at the center, coherence 0.63 after autofocus, which these files need; the same check passed on three files held out from the development |
 | NISAR L0B (RRSD) | stripmap | `io.read_nisar`; corner reflectors placed against the survey and JPL's RSLC |
 | Sentinel-1 Level-0 | stripmap, wave | `io.read_sentinel1` |
-| Sentinel-1 Level-0 | IW, EW (TOPS) | [`form_sentinel1`](https://github.com/saulpingerman/FastSAR/blob/main/docs/sentinel1.md): bursts by exact backprojection on one ground plane or on ESA's SLC grid (CPU and GPU); bursts of Sentinel-1A, 1C and 1D datatakes checked against ESA's SLCs (coherence 0.95 to 0.98) and surveyed corner reflectors (within 0.6 m) |
+| Sentinel-1 Level-0 | IW, EW (TOPS) | experimental: [`form_sentinel1`](https://github.com/saulpingerman/FastSAR/blob/main/docs/sentinel1.md), bursts by exact backprojection on one ground plane or on ESA's SLC grid (CPU and GPU); 24 held-out Sentinel-1A, 1C and 1D datatakes checked against ESA's SLCs (coherence 0.946 to 0.985 at this release); corner reflectors checked on development passes only (within 0.6 m); Sentinel-1A EW seams up to about 0.6 dB at high latitude, as in ESA's products ([limits](https://github.com/saulpingerman/FastSAR/blob/main/docs/sentinel1.md#status-and-known-limits)) |
 | ALOS PALSAR level 1.0 | stripmap (FBS, FBD) | `io.read_palsar` |
-| ALOS PALSAR level 1.0 | ScanSAR (WB1, WB2) | `form_scansar`: bursts by exact backprojection on a map grid; a WB1 scene checked against JAXA's level 1.5 image and the terrain |
-| ERS-1/2 raw (CEOS) | stripmap | `io.read_ers`; experimental: one held-out frame failed to read in the 0.4.0 release checks (fixed, not yet confirmed on a fresh scene); an ERS-2 frame checked against the terrain |
+| ALOS PALSAR level 1.0 | ScanSAR (WB1, WB2) | `form_scansar`: bursts by exact backprojection on a map grid; three WB1 scenes (two held out) checked against JAXA's level 1.5 images and the terrain |
+| ERS-1/2 raw (CEOS) | stripmap | `io.read_ers`; experimental: one held-out frame failed to read in the 0.4.0 release checks (fixed, not yet confirmed on a fresh scene); frames of the Canadian station need a precise orbit (`orbit=`); an ERS-2 frame checked against the terrain |
 | RADARSAT-1 raw (CEOS) | standard, fine, wide beams | `io.read_radarsat1`; experimental: not yet run on a real file (written from the format documents, tested on look-alikes); ScanSAR refused |
 | TOA-domain CPHD (1.0, 1.1) | those of the FX form | each vector transformed to the frequency domain on reading (`fastsar.toa`); checked against FastSAR's own writer only; no public TOA file exists |
 | Simulated echoes | stripmap, ScanSAR, TOPS, any track | `fastsar.stripmap`, `burst`, `patches` |
