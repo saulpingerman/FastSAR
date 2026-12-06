@@ -278,18 +278,52 @@ def palsar_burst_table(fields):
 
 # ------------------------------------------------------------------------------------- CEOS leaders (ERS, RADARSAT)
 
+_EARTH_RATE = 7.2921158553e-5      # rad/s
+_EARTH_MU = 3.986004418e14          # m^3/s^2
+
+
+def orbit_eccentricity(pos, vel):
+    """The eccentricity of the Keplerian orbit through inertial state vectors pos [..., 3] (m) and vel [..., 3]
+    (m/s)."""
+    pos, vel = np.asarray(pos, np.float64), np.asarray(vel, np.float64)
+    h = np.cross(pos, vel)
+    e = np.cross(vel, h) / _EARTH_MU - pos / np.linalg.norm(pos, axis=-1, keepdims=True)
+    return np.linalg.norm(e, axis=-1)
+
+
 def ceos_state_vectors(rec):
     """The platform position record of a CEOS leader (bytes): dict(time [n] (s of the day), pos [n, 3] (m), vel
-    [n, 3] (m/s), day (year, month, day), frame, hour_angle (degrees, or None)). Positions written in km and
+    [n, 3] (m/s), day (year, month, day), frame, hour_angle (degrees, or None), rotated (turned from an inertial
+    frame), note (how a record that departs from its format was read, or '')). Positions written in km and
     velocities in mm/s or km/s (RADARSAT's products) are brought to m and m/s by their magnitudes; vectors of an
     inertial frame are rotated to the Earth-fixed frame by the record's Greenwich hour angle, which holds at the
-    first vector's time, advanced at the sidereal rate (the velocities lose the Earth's rotation)."""
-    npts = int(_num(rec, 141, 144))
-    day = (int(_num(rec, 145, 148)), int(_num(rec, 149, 152)), int(_num(rec, 153, 156)))
+    first vector's time, advanced at the sidereal rate (the velocities lose the Earth's rotation).
+    A record of one vector needs no time interval (the ascending node vector of CCRS's ERS products leaves it
+    blank); several vectors without one raise ValueError, as do the other fields a record cannot do without. A
+    record that names an inertial frame but gives no hour angle (CCRS's ERS products) cannot be turned: its
+    vectors are read as Earth-fixed when their speed says they are (the orbit through them is circular to e < 0.01
+    with the Earth's rotation added to the velocities, and not without it), and refused otherwise."""
+    npts = _num(rec, 141, 144)
+    if not npts or npts < 1:
+        raise ValueError('the platform position record gives no number of data points (bytes 141 to 144)')
+    npts = int(npts)
+    day = tuple(_num(rec, a, a + 3) for a in (145, 149, 153))
+    if None in day:
+        raise ValueError('the platform position record gives no date of its first data point (bytes 145 to 156)')
+    day = tuple(int(v) for v in day)
     t0, dt = _num(rec, 161, 182), _num(rec, 183, 204)
+    if t0 is None:
+        raise ValueError('the platform position record gives no time of its first data point (seconds of day, bytes 161 to 182)')
+    if dt is None and npts > 1:
+        raise ValueError(f'the platform position record holds {npts} data points but no time interval between them '
+                         '(bytes 183 to 204); give the orbit (read_ers orbit=)')
     frame = _ascii(rec, 205, 268)
     gha = _num(rec, 269, 290)
-    pv = np.array([_num(rec, 387 + 22 * k, 408 + 22 * k) for k in range(6 * npts)], np.float64).reshape(npts, 6)
+    vals = [_num(rec, 387 + 22 * k, 408 + 22 * k) for k in range(6 * npts)]
+    if None in vals:
+        raise ValueError(f'the platform position record lacks data point {vals.index(None) // 6 + 1} of {npts} '
+                         f'(bytes {387 + 22 * vals.index(None)} on)')
+    pv = np.array(vals, np.float64).reshape(npts, 6)
     pos, vel = pv[:, :3].copy(), pv[:, 3:].copy()
     rmag, vmag = np.linalg.norm(pos, axis=1).mean(), np.linalg.norm(vel, axis=1).mean()
     if rmag < 1e5:
@@ -298,18 +332,27 @@ def ceos_state_vectors(rec):
         vel *= 1e-3                                  # mm/s
     elif vmag < 100.0:
         vel *= 1e3                                   # km/s
-    t = t0 + dt * np.arange(npts)
+    t = t0 + (dt or 0.0) * np.arange(npts)
     inertial = 'INERTIAL' in frame.upper() and 'ROTAT' not in frame.upper()
+    note = ''
+    if inertial and (gha is None or gha <= -99.0):
+        om = np.array([0.0, 0.0, _EARTH_RATE])
+        e_fixed = float(orbit_eccentricity(pos, vel + np.cross(om, pos)).max())
+        e_inert = float(orbit_eccentricity(pos, vel).max())
+        if not (e_fixed < 0.01 <= e_inert):
+            raise ValueError(f'state vectors in an inertial frame ({frame!r}) without a Greenwich mean hour angle '
+                             '(bytes 269 to 290)')
+        inertial = False
+        note = (f'the platform position record names an inertial frame without an hour angle; its vectors are '
+                f'Earth-fixed by their speed (orbit eccentricity {e_fixed:.4f} so read, {e_inert:.3f} as inertial)')
     if inertial:
-        if gha is None or gha <= -99.0:
-            raise ValueError(f'state vectors in an inertial frame ({frame!r}) without a Greenwich hour angle')
-        om = 7.2921158553e-5                         # rad/s, the Earth's rotation
+        om = _EARTH_RATE
         th = np.radians(gha) + om * (t - t[0])
         c, s_ = np.cos(th), np.sin(th)
         x, y = c * pos[:, 0] + s_ * pos[:, 1], -s_ * pos[:, 0] + c * pos[:, 1]
         vx, vy = c * vel[:, 0] + s_ * vel[:, 1] + om * y, -s_ * vel[:, 0] + c * vel[:, 1] - om * x
         pos, vel = np.stack([x, y, pos[:, 2]], 1), np.stack([vx, vy, vel[:, 2]], 1)
-    return dict(time=t, pos=pos, vel=vel, day=day, frame=frame, hour_angle=gha, rotated=inertial)
+    return dict(time=t, pos=pos, vel=vel, day=day, frame=frame, hour_angle=gha, rotated=inertial, note=note)
 
 
 def _utc_seconds(stamp, day):
@@ -336,45 +379,107 @@ def ers_leader(data):
     the mission, the pulse length (s), the chirp rate (Hz/s; twice the quadratic phase coefficient, None when the
     leader leaves it zero as ASF's does), the sampling rate, the PRF, the satellite clock (binary time code, its UTC
     and the clock step in s), the processing facility and system, the scene id and center time; from the platform
-    position record the state vectors (ceos_state_vectors). ESA, ERS SAR.RAW CCT and EXABYTE format specifications
-    (ER-IS-EPO-GS-5902.1, issue 3.0, 1998), Tables 5 and 7."""
+    position record the state vectors (ceos_state_vectors) and sv_note, how they were read when the record departs
+    from its format. ESA, ERS SAR.RAW CCT and EXABYTE format specifications (ER-IS-EPO-GS-5902.1, issue 3.0, 1998),
+    Tables 5 and 7. Three layouts are known: ESA's (ESRIN's VMP; 28,228 bytes: data set summary, platform position
+    with five Earth-fixed vectors and two facility records), ASF's level 0 (the same layout) and CCRS's (the
+    Gatineau station, 'GTS - ERS'; 13,776 bytes: a data set summary of 4,096 bytes and a platform position record
+    of 8,960 bytes holding one vector, at the ascending node, labelled inertial, without interval or hour angle).
+    A sampling rate that rounds the instrument's 18.962468 MHz (CCRS writes 18.96) is taken as the instrument's, the
+    leader's kept as sampling_rate_leader: the window start and PRI codes count four of its periods, and the
+    rounding would move the first sample by 110 m."""
     recs = ceos_records(data)
     out = {}
     for seq, s1, typ, s2, s3, start, length in recs:
         rec = data[start:start + length]
         if typ == 10 and length >= 1886 and 'sampling_rate' not in out:          # data set summary
             quad = _num(rec, 647, 662, 0.0) or 0.0
+            fs = (_num(rec, 711, 726) or ERS_SAMPLING / 1e6) * 1e6
             out.update(scene_id=_ascii(rec, 37, 68), center_time=_ascii(rec, 69, 100), mission=_ascii(rec, 397, 412),
-                       wavelength=_num(rec, 501, 516), chirp_rate=2.0 * quad if quad else None,
-                       sampling_rate=(_num(rec, 711, 726) or ERS_SAMPLING / 1e6) * 1e6, pulse_length=(_num(rec, 743, 758) or 37.12) * 1e-6,
+                       wavelength=_num(rec, 501, 516), chirp_rate=2.0 * quad if quad else None, sampling_rate_leader=fs,
+                       sampling_rate=ERS_SAMPLING if 1.0 < abs(fs - ERS_SAMPLING) < 1e4 else fs,
+                       pulse_length=(_num(rec, 743, 758) or 37.12) * 1e-6,
                        prf=_num(rec, 935, 950), clock_code=_num(rec, 983, 998), clock_utc=_ascii(rec, 999, 1030),
                        clock_step=(_num(rec, 1031, 1038) or 3906250.0) * 1e-9, facility=_ascii(rec, 1047, 1062),
                        system=_ascii(rec, 1063, 1070), first_line_time=_ascii(rec, 1815, 1838),
                        first_pixel_time=_num(rec, 1767, 1782))
         elif typ == 30 and 'sv_pos' not in out:
             sv = ceos_state_vectors(rec)
-            out.update(sv_time=sv['time'], sv_pos=sv['pos'], sv_vel=sv['vel'], sv_day=sv['day'], sv_frame=sv['frame'], sv_rotated=sv['rotated'])
+            out.update(sv_time=sv['time'], sv_pos=sv['pos'], sv_vel=sv['vel'], sv_day=sv['day'], sv_frame=sv['frame'], sv_rotated=sv['rotated'],
+                       sv_note=sv['note'])
     if 'sampling_rate' not in out or 'sv_pos' not in out:
         raise ValueError('not an ERS SAR raw leader file: data set summary or platform position record missing')
     return out
 
 
-def ers_lines(mm, lo, hi, samples=True):
+_ERS_AUX = (202, 192, 206, 190)     # 0-based offsets of the auxiliary data's fixed code 0xAA in ERS raw records: ESA's
+                                    # and ASF's (Table 11: byte 203), CCRS's (193), and two that GMTSAR's
+                                    # ers_line_fixer lists for other stations (207, 191), tried first in that order
+
+
+def ers_layout(mm, check=64):
+    """The record layout of an ERS-1/2 SAR raw (CEOS) data file (a memory map or bytes), from its file descriptor
+    record and its first `check` signal records: dict(descriptor (bytes of the descriptor record), record (bytes per
+    signal record, the descriptor's bytes 187 to 192, checked against the first record's own length), records (in
+    the file), declared (the descriptor's count, bytes 181 to 186), samples (I and Q pairs per line), data (0-based
+    offset of the first sample in a record: the record less its suffix, bytes 289 to 292, and its SAR data, bytes 281
+    to 288), suffix, aux (0-based offset of the auxiliary data's fixed code 0xAA)).
+    The auxiliary data (ER-IS-EPO-GS-5902.1, Table 11: the fixed code, the on-board time counter, the activity
+    task, the image format counter, the window start and PRI codes) lie at byte 203 in ESA's and ASF's records
+    (11,644 bytes) and at byte 193 in CCRS's (12,060 bytes, 416 bytes of zero suffix after the samples, no IDHT
+    header): they are found where the fixed code holds in nine lines of ten, the format counter steps by one and the
+    PRI code gives a PRF of 1.5 to 1.8 kHz. ValueError when the file is not one of these."""
+    if len(mm) < 720 or int(mm[5]) != 192:
+        raise ValueError('not a CEOS data file: no file descriptor record')
+    D = int.from_bytes(bytes(mm[8:12]), 'big')
+    desc = bytes(mm[:D])
+    L = _num(desc, 187, 192)
+    first = int.from_bytes(bytes(mm[D + 8:D + 12]), 'big') if len(mm) >= D + 12 else 0
+    if L is None:
+        L = first
+    L = int(L)
+    if L != first:
+        raise ValueError(f'the descriptor gives signal records of {L} bytes (bytes 187 to 192), the first record says {first}')
+    if L < 1024 or len(mm) < D + 2 * L:
+        raise ValueError(f'not an ERS raw data file (records of {L} bytes, {len(mm)} bytes in all)')
+    nbytes, suffix = _num(desc, 281, 288), _num(desc, 289, 292)
+    nbytes, suffix = int(nbytes or 2 * ((L - 412) // 2)), int(suffix or 0)
+    data = L - suffix - nbytes
+    if data < 224 or nbytes < 2:
+        raise ValueError(f'the descriptor gives {nbytes} bytes of SAR data and a suffix of {suffix} in records of {L} bytes')
+    records = (len(mm) - D) // L
+    k = min(check, records)
+    recs = np.frombuffer(mm, np.uint8, count=k * L, offset=D).reshape(k, L)
+    aux = None
+    for a in _ERS_AUX + tuple(o for o in range(12, data - 16) if o not in _ERS_AUX):
+        b4 = recs[:, a + 8:a + 12].copy().view('>u4').ravel().astype(np.int64) & 0xFFFFFF
+        prf = 1.0 / ((recs[:, a + 14:a + 16].copy().view('>u2').ravel() + 2.0) * ERS_UNIT)
+        if np.mean(recs[:, a] == 0xAA) >= 0.9 and (k < 2 or np.median(np.diff(b4)) == 1) and 1500.0 < np.median(prf) < 1800.0:
+            aux = a
+            break
+    if aux is None:
+        raise ValueError('no ERS auxiliary data in the signal records (the fixed code 0xAA followed by the on-board time, '
+                         'the image format counter and the PRI code): not an ERS raw data file, or a layout not known')
+    return dict(descriptor=D, record=L, records=records, declared=int(_num(desc, 181, 186) or 0), samples=nbytes // 2,
+                data=data, suffix=suffix, aux=aux)
+
+
+def ers_lines(mm, lo, hi, samples=True, layout=None):
     """Signal data records lo to hi (counted after the file descriptor record) of an ERS-1/2 SAR raw data file (a
-    memory map or bytes; records of the length the first record gives, 11644 bytes: a 412-byte prefix and 5616 I
-    and Q byte pairs). -> fields (icu: the on-board time counter, 1/256 s; activity: the activity task byte; ifc:
-    the image format counter, 24 bits; swst and pri: the sampling window start time and pulse repetition interval
-    codes) and the samples as complex64 [hi - lo, 5616] (5-bit I and Q, the bias of 15.5 not removed).
-    ER-IS-EPO-GS-5902.1, Table 11: bytes 205 to 208, 209, 211 to 214, 215 to 216, 217 to 218 and from 413."""
-    L = int.from_bytes(bytes(mm[8:12]), 'big')
-    n = (L - 412) // 2
-    recs = np.frombuffer(mm, np.uint8, count=(hi - lo) * L, offset=L + lo * L).reshape(hi - lo, L)
-    b4 = lambda a: recs[:, a - 1:a + 3].copy().view('>u4').ravel().astype(np.int64)
-    b2 = lambda a: recs[:, a - 1:a + 1].copy().view('>u2').ravel().astype(np.int64)
-    fields = dict(icu=b4(205), activity=recs[:, 208].astype(np.int64), ifc=b4(211) & 0xFFFFFF, swst=b2(215), pri=b2(217))
+    memory map or bytes) of the given layout (ers_layout, found when None). -> fields (icu: the on-board time
+    counter, 1/256 s; activity: the activity task byte; ifc: the image format counter, 24 bits; swst and pri: the
+    sampling window start time and pulse repetition interval codes) and the samples as complex64 [hi - lo, 5616]
+    (5-bit I and Q, the bias of 15.5 not removed). ER-IS-EPO-GS-5902.1, Table 11: in ESA's records bytes 205 to
+    208, 209, 211 to 214, 215 to 216, 217 to 218 and from 413."""
+    lay = ers_layout(mm) if layout is None else layout
+    L, n, a = lay['record'], lay['samples'], lay['aux']
+    recs = np.frombuffer(mm, np.uint8, count=(hi - lo) * L, offset=lay['descriptor'] + lo * L).reshape(hi - lo, L)
+    b4 = lambda o: recs[:, o:o + 4].copy().view('>u4').ravel().astype(np.int64)
+    b2 = lambda o: recs[:, o:o + 2].copy().view('>u2').ravel().astype(np.int64)
+    fields = dict(icu=b4(a + 2), activity=recs[:, a + 6].astype(np.int64), ifc=b4(a + 8) & 0xFFFFFF, swst=b2(a + 12), pri=b2(a + 14))
     if not samples:
         return fields, None
-    iq = recs[:, 412:412 + 2 * n].reshape(hi - lo, n, 2).astype(np.float32)
+    iq = recs[:, lay['data']:lay['data'] + 2 * n].reshape(hi - lo, n, 2).astype(np.float32)
     z = np.empty((hi - lo, n), np.complex64)
     z.real = iq[:, :, 0]
     z.imag = iq[:, :, 1]
@@ -485,7 +590,8 @@ def rsat_leader(data):
             out.update(mission=_ascii(rec, 397, 412), scene_id=_ascii(rec, 21, 36) or _ascii(rec, 37, 68), side='left' if (clock or 90.0) < 0 else 'right')
         elif typ == 30 and 'sv_pos' not in out:
             sv = ceos_state_vectors(rec)
-            out.update(sv_time=sv['time'], sv_pos=sv['pos'], sv_vel=sv['vel'], sv_day=sv['day'], sv_frame=sv['frame'], sv_rotated=sv['rotated'])
+            out.update(sv_time=sv['time'], sv_pos=sv['pos'], sv_vel=sv['vel'], sv_day=sv['day'], sv_frame=sv['frame'], sv_rotated=sv['rotated'],
+                       sv_note=sv['note'])
     if 'mission' not in out or 'sv_pos' not in out:
         raise ValueError('not a RADARSAT-1 raw leader file: data set summary or platform position record missing')
     return out

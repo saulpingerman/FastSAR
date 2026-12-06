@@ -325,11 +325,15 @@ azimuth pattern model fits the looks to 0.2 to 0.4 dB in every beam. No corner r
 
 `io.read_ers` reads the raw signal product of the two ERS radars in CEOS format: the data file and its leader as
 ESA's processing facilities wrote them (`DAT_01.001`, `LEA_01.001`; ERS SAR.RAW CCT and EXABYTE format
-specifications, ER-IS-EPO-GS-5902.1) and as ASF's level 0 frames carry them (`.raw`, `.ldr`). The two differ in
-details a reader has to tolerate (the record type code, the prefix length the descriptor declares, a leader without
-chirp coefficients, left-justified numbers); the 11644-byte signal records are the same: 5616 samples of 5-bit I
-and Q after a 412-byte prefix whose auxiliary bytes hold the image format counter, the sampling window start time
-and pulse repetition interval codes, and the on-board time counter.
+specifications, ER-IS-EPO-GS-5902.1), as ASF's level 0 frames carry them (`.raw`, `.ldr`) and as the Canadian
+station (CCRS, Gatineau) wrote them (`.dat`, `.ldr`). ESA's and ASF's differ in details a reader has to tolerate
+(the record type code, the prefix length the descriptor declares, a leader without chirp coefficients,
+left-justified numbers); their 11644-byte signal records are the same: 5616 samples of 5-bit I and Q after a
+412-byte prefix whose auxiliary bytes hold the image format counter, the sampling window start time and pulse
+repetition interval codes, and the on-board time counter. CCRS's records are 12060 bytes, the auxiliary bytes ten
+bytes earlier and 416 bytes of zero suffix after the samples; the reader takes the layout from the file's
+descriptor and finds the auxiliary bytes by their fixed code. CCRS's leader rounds the sampling rate to 18.96 MHz
+(the reader uses the instrument's 18.962468 MHz, which the window codes count in) and holds a single state vector.
 
 The format counter numbers the pulses, so the lines go onto a uniform pulse train and the lines a file lacks stay
 zero (the 1999 development scene lacks two). A change of the window start code moves a line within a window
@@ -343,13 +347,23 @@ the first echo's travel falls on the zero-Doppler time of the first line in ESA'
 The reference points are placed at the beam center, whose Doppler centroid the reader estimates from the echoes
 within half a PRF of zero. That holds for the yaw-steered years. ERS-2 flew with larger centroids after its gyros
 failed in 2001, and for those the caller gives the centroid (`doppler=`). The orbit is the leader's five state
-vectors, which are a restituted or predicted orbit; `orbit=` takes better ones.
+vectors in ESA's and ASF's products, which are a restituted or predicted orbit; `orbit=` takes better ones. CCRS's
+leader holds one vector, at the ascending node 40 minutes before the frame (labelled inertial, but Earth-fixed by
+its speed, without the time interval or hour angle the format provides for): the reader integrates the orbit from
+it (central gravity and J2) and warns that the result is only as good as that vector.
 
 Checks. An ERS-2 frame over the Mojave (orbit 23027, frame 2907, 1999; ESA's flavor) was formed over a 30 km
 square, geocoded on the Copernicus 30 m DEM, and correlated in 45 tiles against an image simulated from the DEM:
 the FastSAR image lies 12 m ahead along the track and 13 m toward the radar (5 m of slant range), with a spread of
-6 to 7 m between tiles. A 2011 ERS-2 frame in ASF's flavor reads and gives an image with a sharp
-coastline, but the terrain check found at most three usable tiles in a 30 km square, at the estimated Doppler
+6 to 7 m between tiles. The second pass of the same frame (orbit 23528, 1999-10-20) is CCRS's: its leader's
+vector, integrated, lies 420 m along the track and 250 m below the DEOS precise orbit (DGM-E04), and the image
+0.3 km along and 0.7 km across the track from the terrain. Formed with the DEOS orbit (`orbit=`), the image lies
+36 m behind along the track and 18 m toward the radar in 49 tiles, where orbit 23027 with the same orbit lies
+15 m ahead and 13 m toward the radar. The 51 m between the two passes is 7.6 ms; both are timed the same way from
+the on-board counter and differ only in their leaders' satellite clock pairs, so the difference lies between ESA's
+and CCRS's clock pairs, and one CCRS frame does not establish CCRS's convention (`time_bias=` shifts the times). A
+2011 ERS-2 frame in ASF's flavor reads and gives an image with a sharp coastline, but the terrain check found at
+most three usable tiles in a 30 km square, at the estimated Doppler
 centroid and one PRF to either side of it (ERS-2 flew without gyroscopes by then), so the geolocation of that
 flavor is not measured. Since October 2026 ASF serves ERS and
 RADARSAT-1 data on request only; the two scenes are the openly posted ones (GMTSAR's example, MathWorks' example).

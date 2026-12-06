@@ -128,6 +128,14 @@ def to_ecf(points, lat, lon, height=0.0, heading=0.0):
     return np.asarray(points, np.float64) @ M.T @ enu_axes(lat, lon) + geodetic_to_ecf(lat, lon, height)
 
 
+def from_ecf(points, lat, lon, height=0.0, heading=0.0):
+    """ECF points [..., 3] -> the simulator's frame of to_ecf (its inverse)."""
+    from .io import geodetic_to_ecf
+    h = np.radians(heading)
+    M = np.array([[np.cos(h), np.sin(h), 0.0], [-np.sin(h), np.cos(h), 0.0], [0.0, 0.0, 1.0]])
+    return (np.asarray(points, np.float64) - geodetic_to_ecf(lat, lon, height)) @ (M.T @ enu_axes(lat, lon)).T
+
+
 def _reference_geometry(arp, varp, srp):
     """CPHD ReferenceGeometry/Monostatic angles (CPHD 1.0.1, section 6.5.2) of an aperture position and velocity
     seen from a scene reference point (ECF)."""
@@ -717,25 +725,43 @@ def _ceos_position_record(length, codes, times, pos, vel, day, frame='EARTH CENT
     return pp
 
 
+def _ceos_d(v, w=22):
+    """A number as CCRS's leaders write it: a mantissa below one and a D exponent ('0.638957360000000D+05')."""
+    e = int(np.floor(np.log10(abs(v)))) + 1 if v else 0
+    return f'{v / 10.0 ** e:.15f}D{e:+03d}'.rjust(w)
+
+
 def write_ers(directory, col, pos, amp, lat, lon, height=0.0, heading=0.0, flavor='esa', prf=1679.9, missing=(), swst_step=None,
-              r_margin=1500.0, troposphere=True, name=None, clock_code=1228527366):
+              r_margin=1500.0, troposphere=True, name=None, clock_code=1228527366, corrupt=()):
     """Write an ERS-1/2 SAR raw (CEOS) look-alike of scatterers pos [N, 3] (simulator frame) under the track of the
     collection col (its antenna positions, one per pulse, flown at the PRF nearest `prf` that the PRI code can hold):
     the data file (a descriptor record, then one 11644-byte record per line: 412 bytes of header and prefix with
     the auxiliary bytes io.read_ers reads, and 5616 samples of 5-bit I and Q about 15.5) and the leader (data set
     summary and platform position records). flavor 'esa': DAT_01.001 and LEA_01.001 as ESA's processing facilities
     write them (record type 11, the chirp's quadratic coefficient in the leader); 'asf': <name>.000.raw and
-    <name>.000.ldr as ASF's level 0 frames (record type 10, no chirp coefficient, left-justified numbers).
-    The chirp is ERS's (4.17788e11 Hz/s over 37.12 us, 37.10 for 'asf', sampled at 18.962468 MHz, upward) at 5.3 GHz
-    whatever the collection's band. Each line records the echo of the pulse sent nine intervals earlier, the window
-    opening after the sampling window start time code less the electronic delay of 6.622 us; a line's time (when
-    its window is sampled) is written as the on-board counter of 1/256 s, latched every fourth line, against
-    the leader's satellite clock pair. missing: indices of pulses whose lines are left out of the file (the image
-    format counter skips them). swst_step: (pulse index, code step): the window start code changes there, as when
-    the instrument follows the terrain. troposphere: the echoes carry the standard atmosphere's delay."""
+    <name>.000.ldr as ASF's level 0 frames (record type 10, no chirp coefficient, left-justified numbers); 'ccrs':
+    <name>.dat and <name>.ldr as the Canadian station's (CCRS, Gatineau: 'GTS - ERS') of the GMTSAR archive: records
+    of 12,060 bytes (the auxiliary bytes at byte 193, ten before ESA's; the samples at 413 and 416 bytes of zero
+    suffix after them; each record's time in milliseconds of the day), a leader of 13,776 bytes whose data set
+    summary rounds the sampling rate to 18.96 MHz and leaves out the scene id and the first line's time, and whose
+    platform position record holds one vector 2,430 s before the lines, labelled inertial but Earth-fixed, without
+    time interval or hour angle. A 'ccrs' look-alike flies, in place of col's track, the orbit through its middle
+    (an Earth-fixed velocity along the track with the speed of a circular orbit, integrated by raw.propagate_orbit),
+    so that the reader's integration from that one vector can reproduce it.
+    The chirp is ERS's (4.17788e11 Hz/s over 37.12 us, 37.10 for 'asf' and 'ccrs', sampled at 18.962468 MHz,
+    upward) at 5.3 GHz whatever the collection's band. Each line records the echo of the pulse sent nine intervals
+    earlier, the window opening after the sampling window start time code less the electronic delay of 6.622 us; a
+    line's time (when its window is sampled) is written as the on-board counter of 1/256 s, latched every fourth
+    line, against the leader's satellite clock pair. missing: indices of pulses whose lines are left out of the
+    file (the image format counter skips them). corrupt: indices of pulses whose lines carry random auxiliary bytes
+    (two such lines in CCRS's frame of orbit 23528). swst_step: (pulse index, code step): the window start code
+    changes there, as when the instrument follows the terrain. troposphere: the echoes carry the standard
+    atmosphere's delay."""
     import datetime
     import os
     from . import raw
+    if flavor not in ('esa', 'asf', 'ccrs'):
+        raise ValueError(f"flavor must be 'esa', 'asf' or 'ccrs', not {flavor!r}")
     fs, fc, unit = raw.ERS_SAMPLING, raw.ERS_CARRIER, raw.ERS_UNIT
     T = 37.12e-6 if flavor == 'esa' else 37.10e-6
     rate = raw.ERS_CHIRP_RATE
@@ -749,6 +775,21 @@ def write_ers(directory, col, pos, amp, lat, lon, height=0.0, heading=0.0, flavo
     P = len(ant)
     pri_code = int(round(1.0 / prf / unit)) - 2
     pri = (pri_code + 2) * unit
+    ccrs = flavor == 'ccrs'
+    if ccrs:
+        t = 66000.0 + np.arange(P) * pri
+        p_mid = ant[P // 2]
+        up = p_mid / np.linalg.norm(p_mid)
+        y = to_ecf(np.array([0.0, 1.0, 0.0]), lat, lon, height, heading) - to_ecf(np.zeros(3), lat, lon, height, heading)
+        y -= (y @ up) * up
+        y /= np.linalg.norm(y)
+        w = np.cross([0.0, 0.0, raw._EARTH_RATE], p_mid)
+        b, c = y @ w, w @ w - raw._EARTH_MU / np.linalg.norm(p_mid)
+        v_mid = (-b + np.sqrt(b * b - c)) * y                               # inertial speed that of a circular orbit
+        ant, vel_orbit = raw.propagate_orbit(t[P // 2:P // 2 + 1], p_mid[None], v_mid[None], t)
+        ant_l = from_ecf(ant, lat, lon, height, heading)
+        node_t = t[P // 2] - 2430.0
+        node_p, node_v = raw.propagate_orbit(t[P // 2:P // 2 + 1], p_mid[None], v_mid[None], np.array([node_t]))
     r = np.linalg.norm(pts[None, :, :] - ant[:, None, :], axis=2)
     swst0 = int(np.floor((2.0 * (r.min() - r_margin) / C - raw.ERS_RANK * pri + raw.ERS_RANGE_DELAY) / unit))
     if not 0 < swst0 < 65535:
@@ -759,7 +800,7 @@ def write_ers(directory, col, pos, amp, lat, lon, height=0.0, heading=0.0, flavo
     tau0 = raw.ERS_RANK * pri + swst * unit - raw.ERS_RANGE_DELAY          # first-sample delay of each line
     day = datetime.date(1999, 9, 15)
     t = 66000.0 + np.arange(P) * pri                                        # the pulses' times
-    vel = np.gradient(ant, t, axis=0)
+    vel = vel_orbit if ccrs else np.gradient(ant, t, axis=0)
     fake = Collect(fc - 8 * 1e3, 1e3, 16, ant_l, 1.0)                        # raw_echoes takes the carrier from fmin + (K // 2) df
     z = np.zeros((P, n), np.complex64)
     for code in np.unique(swst):
@@ -787,35 +828,65 @@ def write_ers(directory, col, pos, amp, lat, lon, height=0.0, heading=0.0, flavo
     _ceos_put(ds, 711, num(fs / 1e6, 16)); _ceos_put(ds, 743, num(T * 1e6, 16)); _ceos_put(ds, 799, '       5'); _ceos_put(ds, 935, num(1.0 / pri, 16))
     _ceos_put(ds, 983, (str(clock_code).ljust(16) if left else f'{clock_code:16d}')); _ceos_put(ds, 999, (day.strftime('%Y%m%d') + hms(clock_utc)).ljust(32))
     _ceos_put(ds, 1031, f'{3906250:8d}'); _ceos_put(ds, 1047, ('ASF' if left else 'ES').ljust(16)); _ceos_put(ds, 1063, ('SKY' if left else 'VMP').ljust(8))
-    ts = np.linspace(t_line[0], t_line[-1], 5)                               # five vectors over the lines, as the products carry
-    v0 = vel[P // 2]
-    sv_pos = ant[P // 2][None] + (ts - t[P // 2])[:, None] * v0[None]
-    pp = _ceos_position_record(1046, (10, 30, 31, 20), ts, sv_pos, np.repeat(v0[None], 5, 0), day,
-                               'EARTH CENTERED ROTATING' if left else 'Earth Centred Rotating')
+    if ccrs:
+        # CCRS's leader: a 4,096-byte data set summary (sampling rate rounded, no scene id, no first line time) and
+        # an 8,960-byte platform position record of one vector without interval or hour angle
+        ds = bytearray(b' ' * 4096); ds[:12] = _ceos_header(2, (18, 10, 18, 20), 4096)
+        _ceos_put(ds, 21, 'ERS-2 -SAR-RAW  '); _ceos_put(ds, 69, (day.strftime('%Y%m%d') + hms(t_line[P // 2])).ljust(32))
+        _ceos_put(ds, 397, 'ERS-2'.ljust(16)); _ceos_put(ds, 501, f'{0.05656:16.7f}'); _ceos_put(ds, 519, 'LINEAR FM CHIRP ')
+        _ceos_put(ds, 647, f'{rate / 2.0:16.7E}'); _ceos_put(ds, 711, f'{18.9599991:16.7f}'); _ceos_put(ds, 743, f'{37.0999985:16.7f}')
+        _ceos_put(ds, 935, f'{1680.0:16.7f}'); _ceos_put(ds, 983, f'{clock_code:16d}')
+        _ceos_put(ds, 999, (day.strftime('%Y%m%d') + hms(clock_utc)).ljust(32)); _ceos_put(ds, 1031, f'{3906250:8d}')
+        _ceos_put(ds, 1047, 'GTS - ERS'.ljust(16)); _ceos_put(ds, 1063, 'GTS-ERS ')
+        pp = bytearray(b' ' * 8960); pp[:12] = _ceos_header(3, (18, 30, 18, 20), 8960)
+        _ceos_put(pp, 141, f'{1:4d}{day.year:4d}{day.month:4d}{day.day:4d}{day.timetuple().tm_yday:4d}')
+        _ceos_put(pp, 161, _ceos_d(node_t)); _ceos_put(pp, 205, 'INERTIAL'.ljust(64))
+        for c_ in range(3):
+            _ceos_put(pp, 387 + 22 * c_, _ceos_d(node_p[0, c_])); _ceos_put(pp, 453 + 22 * c_, _ceos_d(node_v[0, c_]))
+    else:
+        ts = np.linspace(t_line[0], t_line[-1], 5)                           # five vectors over the lines, as the products carry
+        v0 = vel[P // 2]
+        sv_pos = ant[P // 2][None] + (ts - t[P // 2])[:, None] * v0[None]
+        pp = _ceos_position_record(1046, (10, 30, 31, 20), ts, sv_pos, np.repeat(v0[None], 5, 0), day,
+                                   'EARTH CENTERED ROTATING' if left else 'Earth Centred Rotating')
     os.makedirs(directory, exist_ok=True)
-    name = name or 'E2_00001_STD_L0_F001'
-    led_name, dat_name = ('LEA_01.001', 'DAT_01.001') if flavor == 'esa' else (f'{name}.000.ldr', f'{name}.000.raw')
+    if ccrs:
+        name = name or 'e2_000_0000_00001'
+        led_name, dat_name = f'{name}.ldr', f'{name}.dat'
+    else:
+        name = name or 'E2_00001_STD_L0_F001'
+        led_name, dat_name = ('LEA_01.001', 'DAT_01.001') if flavor == 'esa' else (f'{name}.000.ldr', f'{name}.000.raw')
     with open(os.path.join(directory, led_name), 'wb') as fh:
         fh.write(bytes(fd) + bytes(ds) + bytes(pp))
-    rl = 412 + 2 * n
+    rl = 412 + 2 * n + (416 if ccrs else 0)
+    a = 192 if ccrs else 202                                                 # the auxiliary data's fixed code
     keep = np.setdiff1d(np.arange(P), np.asarray(missing, int))
     idf = bytearray(b' ' * rl); idf[:12] = _ceos_header(1, (63, 192, 18, 18), rl)
     _ceos_put(idf, 181, f'{len(keep):6d}'); _ceos_put(idf, 187, f'{rl:6d}'); _ceos_put(idf, 249, f'{n:8d}')
     _ceos_put(idf, 277, ' 412' if left else ' 400'); _ceos_put(idf, 281, f'{2 * n:8d}')
+    if ccrs:
+        _ceos_put(idf, 289, ' 416')
     recs = np.zeros((len(keep), rl), np.uint8)
     ifc0 = 713385
+    rng = np.random.default_rng(7)
     for j, i in enumerate(keep):
         pre = bytearray(412)
-        pre[:12] = _ceos_header(j + 2, (50, 10 if left else 11, 31, 20), rl)
+        pre[:12] = _ceos_header(j + 2, (50, 10 if left or ccrs else 11, 18 if ccrs else 31, 20), rl)
         pre[12:16] = (j + 1).to_bytes(4, 'big'); pre[24:28] = n.to_bytes(4, 'big')
-        pre[202] = 0xAA; pre[204:208] = int(icu[i]).to_bytes(4, 'big'); pre[208] = 0xAA; pre[209] = 0xC0
-        pre[210:214] = ((ifc0 + int(i)) & 0xFFFFFF).to_bytes(4, 'big'); pre[214:216] = int(swst[i]).to_bytes(2, 'big')
-        pre[216:218] = pri_code.to_bytes(2, 'big'); pre[218] = 28; pre[219] = 38
+        if ccrs:                                                             # the record's time, milliseconds of the day
+            pre[36:40] = day.year.to_bytes(4, 'big'); pre[40:44] = day.timetuple().tm_yday.to_bytes(4, 'big')
+            pre[44:48] = int(t_line[i] * 1e3).to_bytes(4, 'big')
+        pre[a] = 0xAA; pre[a + 2:a + 6] = int(icu[i]).to_bytes(4, 'big'); pre[a + 6] = 0xAA; pre[a + 7] = 0xC0
+        pre[a + 8:a + 12] = ((ifc0 + int(i)) & 0xFFFFFF).to_bytes(4, 'big'); pre[a + 12:a + 14] = int(swst[i]).to_bytes(2, 'big')
+        pre[a + 14:a + 16] = pri_code.to_bytes(2, 'big'); pre[a + 16] = 28; pre[a + 17] = 38
+        if i in corrupt:
+            pre[a:a + 18] = rng.integers(0, 256, 18, dtype=np.uint8).tobytes()
         recs[j, :412] = np.frombuffer(bytes(pre), np.uint8)
-        recs[j, 412:] = iq[i].reshape(-1)
+        recs[j, 412:412 + 2 * n] = iq[i].reshape(-1)
     with open(os.path.join(directory, dat_name), 'wb') as fh:
         fh.write(bytes(idf)); fh.write(recs.tobytes())
-    return dict(fs=fs, chirp=chirp, tx=ant, times=t, pri=pri, swst=swst, data=os.path.join(directory, dat_name), lines=len(keep))
+    return dict(fs=fs, chirp=chirp, tx=ant, times=t, pri=pri, swst=swst, data=os.path.join(directory, dat_name), lines=len(keep),
+                leader=os.path.join(directory, led_name))
 
 
 def write_radarsat1(directory, col, pos, amp, lat, lon, height=0.0, heading=0.0, beam=17, prf=1257.0, samples=6000, missing=(),

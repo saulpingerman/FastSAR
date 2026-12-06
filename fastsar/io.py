@@ -1767,7 +1767,10 @@ def read_ers(path, meta=False, height=None, band_margin=1.0, block=1024, troposp
     linear FM replica (the leader's chirp rate, or ESA's 4.17788e11 Hz/s where ASF's leader leaves it out; the
     leader's pulse length), taken to the frequency domain over the chirp's band and compensated to a ground point
     per pulse at mid swath, at the given height above the ellipsoid (default 0); the antenna positions interpolated
-    (Hermite) from the five state vectors of the leader's platform position record.
+    (Hermite) from the five state vectors of the leader's platform position record, or, where the leader holds one
+    vector (CCRS's products: at the ascending node, 40 minutes before the frame), integrated from it under the
+    Earth's central gravity and J2 (raw.propagate_orbit). The file's record layout is read from its descriptor and
+    records (raw.ers_layout): ESA's and ASF's 11,644-byte records and CCRS's 12,060-byte ones.
     Each line's auxiliary bytes give the image format counter, the sampling window start time and pulse repetition
     interval codes (units of four samples, 210.94 ns) and the on-board time counter (1/256 s). The lines go onto the
     uniform pulse train the format counter numbers, lines the file lacks left zero (missing lines), each placed by
@@ -1792,11 +1795,15 @@ def read_ers(path, meta=False, height=None, band_margin=1.0, block=1024, troposp
     lead = raw.ers_leader(led)
     if not lead['mission'].upper().startswith('ERS'):
         raise ValueError(f"{path}: the leader's mission is {lead['mission']!r}, not ERS")
-    L = int.from_bytes(bytes(data[8:12]), 'big')
-    if L < 1024 or len(data) < 2 * L:
-        raise ValueError(f'{path}: not an ERS raw data file (record length {L})')
-    nrec, n = len(data) // L - 1, (L - 412) // 2
-    parts = [raw.ers_lines(data, a, min(nrec, a + 8192), samples=False)[0] for a in range(0, nrec, 8192)]
+    if lead['clock_code'] is None or len(lead['clock_utc']) < 14:
+        raise ValueError(f"{path}: the leader's data set summary gives no satellite clock pair (the binary time code, "
+                         'bytes 983 to 998, and its UTC, bytes 999 to 1030), which times the lines')
+    try:
+        lay = raw.ers_layout(data)
+    except ValueError as e:
+        raise ValueError(f'{path}: {e}') from None
+    nrec, n = lay['records'], lay['samples']
+    parts = [raw.ers_lines(data, a, min(nrec, a + 8192), samples=False, layout=lay)[0] for a in range(0, nrec, 8192)]
     f = {k: np.concatenate([q[k] for q in parts]) for k in parts[0]}
     fs, fc = lead['sampling_rate'], raw.ERS_CARRIER
     unit = 4.0 / fs
@@ -1806,10 +1813,16 @@ def read_ers(path, meta=False, height=None, band_margin=1.0, block=1024, troposp
     swst = raw.steady_code(f['swst'])
     t_line, k = raw.ers_line_times(f['icu'], f['ifc'], pri, lead['clock_code'], raw._utc_seconds(lead['clock_utc'], lead['sv_day']),
                                    lead['clock_step'])
-    # the lines in the order of the pulse train: those out of order or repeated left out
-    keep = np.r_[True, np.diff(np.maximum.accumulate(k)) > 0] & (k >= 0) & (k < k[0] + 4 * nrec + 30000)
+    # the lines in the order of the pulse train: those out of order or repeated left out, and those whose format
+    # count agrees with neither neighbour's (corrupt auxiliary data) kept out of the running count
+    step = np.diff(k)
+    near = (step >= 1) & (step <= 1000)
+    sane = (k >= 0) & (k < k[0] + 4 * nrec + 30000) & (np.r_[near, False] | np.r_[False, near])
+    keep = np.r_[True, np.diff(np.maximum.accumulate(np.where(sane, k, -1))) > 0] & sane
     echo = ((f['activity'] >> 5) & 0x7) == 0x5                # the activity task of an echo line
     rows, kk = np.nonzero(keep & echo)[0], k[keep & echo]
+    if rows.size < 2:
+        raise ValueError(f'{path}: {rows.size} echo lines whose format counts run in order')
     P_all = int(kk[-1]) + 1
     lo, hi = (0, P_all) if pulses is None else (max(0, int(pulses[0])), min(P_all, int(pulses[1])))
     sel = (kk >= lo) & (kk < hi)
@@ -1833,21 +1846,49 @@ def read_ers(path, meta=False, height=None, band_margin=1.0, block=1024, troposp
     tau_mid = tau0 + 0.5 * n_far / fs
     # a line is stamped when its window is sampled: its pulse left one echo delay earlier
     tx_time = t_line[0] + (lo + np.arange(P)) * pri - tau0 + float(time_bias)
+    orbit_note = None
     if orbit is None:
         ot, op, ov, osrc = lead['sv_time'], lead['sv_pos'], lead['sv_vel'], f'{len(lead["sv_time"])} state vectors of the leader'
+        if len(ot) == 1:
+            osrc = f'1 state vector of the leader ({ot[0]:.3f} s of the day)'
+        t_a, t_b = float(tx_time.min()) - 2.0, float(tx_time.max()) + 2.0
+        if len(ot) < 2 or np.diff(ot).max() > 60.0 or t_a < ot[0] - 60.0 or t_b > ot[-1] + 60.0:
+            # CCRS's leader: one vector at the ascending node, some 40 minutes before the frame
+            tt = np.arange(np.floor(t_a) - 4.0, np.ceil(t_b) + 5.0, 2.0)
+            far = float(np.max(np.min(np.abs(tt[:, None] - np.asarray(ot)[None, :]), axis=1)))
+            op, ov = raw.propagate_orbit(ot, op, ov, tt)
+            ot = tt
+            osrc += f', the orbit integrated from it over up to {far:.0f} s (central gravity and J2)'
+            if far > 600.0:
+                import warnings
+                orbit_note = (f"the leader's orbit lies up to {far:.0f} s from the pulses: integrated that far it is only as good as its "
+                              'vector, which can be hundreds of meters off (on orbit 23528 of 1999, 420 m along the track and 250 m '
+                              'radially against the DEOS precise orbit, and the image 0.7 km from the terrain); give a precise orbit '
+                              '(orbit=) where geolocation matters')
+                warnings.warn(orbit_note)
     else:
         ot, op, ov = (np.asarray(a, np.float64) for a in orbit)
         osrc = f'{len(ot)} state vectors given'
         if tx_time.min() < ot[0] - 30.0 or tx_time.max() > ot[-1] + 30.0:
             raise ValueError(f'the orbit given spans {ot[0]:.1f} to {ot[-1]:.1f} s of the day, the pulses {tx_time.min():.1f} to {tx_time.max():.1f}')
     ephem = raw.hermite_orbit(ot, op, ov)
-    notes = [f'{lead["mission"]} SAR raw ({lead["facility"]} {lead["system"]}) {lead["scene_id"].strip(chr(0)).strip()}: {rows.size} lines of {n} '
+    sid = lead['scene_id'].strip(chr(0)).strip()
+    notes = [f'{lead["mission"]} SAR raw ({lead["facility"]} {lead["system"]})' + (f' {sid}' if sid else '') + f': {rows.size} lines of {n} '
              f'samples at {fs / 1e6:.3f} MHz, chirp {bw / 1e6:.2f} MHz over {T * 1e6:.2f} us, PRF {1.0 / pri:.3f} Hz; orbit {osrc}'
              + (' (rotated from the inertial frame)' if lead['sv_rotated'] and orbit is None else '')]
+    if lead['sv_note'] and orbit is None:
+        notes.append(lead['sv_note'])
+    if orbit_note:
+        notes.append(orbit_note)
+    if fs != lead['sampling_rate_leader']:
+        notes.append(f"the leader's sampling rate {lead['sampling_rate_leader'] / 1e6:.4f} MHz rounds the instrument's: "
+                     f'{fs / 1e6:.6f} MHz used')
+    if lay['record'] != 11644 or lay['aux'] != 202:
+        notes.append(f"records of {lay['record']} bytes, the auxiliary data at byte {lay['aux'] + 1}, the samples at byte {lay['data'] + 1}")
     if rows.size < P:
         notes.append(f'{P - rows.size} of {P} pulses have no line in the file (missing lines): left zero')
     if nrec - int((keep & echo).sum()):
-        notes.append(f'{nrec - int((keep & echo).sum())} lines out of order, repeated or not echoes left out')
+        notes.append(f'{nrec - int((keep & echo).sum())} lines out of order, repeated, corrupt or not echoes left out')
     if s_max > s_min:
         notes.append(f'sampling window start changes ({s_min} to {s_max}, {(s_max - s_min) * unit * 1e6:.2f} us): lines placed in a window of {n_ext} samples')
     notes.append(f'electronic delay of {delay * 1e6:.3f} us removed; first sample at {tau0 * C / 2:.1f} m')
@@ -1860,7 +1901,7 @@ def read_ers(path, meta=False, height=None, band_margin=1.0, block=1024, troposp
             raise ValueError(f"doppler must be 'auto', a frequency in Hz or None, not {doppler!r}")
         mid = len(rows) // 2
         a_ = max(0, mid - 256)
-        _, z = raw.ers_lines(data, int(rows[a_]), int(rows[a_]) + min(512, nrec - int(rows[a_])))
+        _, z = raw.ers_lines(data, int(rows[a_]), int(rows[a_]) + min(512, nrec - int(rows[a_])), layout=lay)
         z = z - z.mean()
         fdc = float(np.angle(np.vdot(z[:-1], z[1:])) / (2.0 * np.pi * pri))
         notes.append(f'Doppler centroid {fdc:.0f} Hz from the echoes (within half a PRF of zero): reference points at the beam center')
@@ -1878,7 +1919,7 @@ def read_ers(path, meta=False, height=None, band_margin=1.0, block=1024, troposp
     t0 = np.broadcast_to(tau0 - _tropo(troposphere, tx_pos, rcv_pos, srp, notes), (P,))
     # the bias of the 5-bit samples from a spread of lines
     pick = rows[np.linspace(0, len(rows) - 1, min(64, len(rows))).astype(int)]
-    bias = np.mean([raw.ers_lines(data, int(i), int(i) + 1)[1].mean() for i in pick])
+    bias = np.mean([raw.ers_lines(data, int(i), int(i) + 1, layout=lay)[1].mean() for i in pick])
     S = None
     for p0 in range(0, P, block):
         p1 = min(P, p0 + block)
@@ -1886,7 +1927,7 @@ def read_ers(path, meta=False, height=None, band_margin=1.0, block=1024, troposp
         inb = np.nonzero((kk >= p0) & (kk < p1))[0]
         if inb.size:
             r0_, r1_ = int(rows[inb[0]]), int(rows[inb[-1]]) + 1
-            _, zz = raw.ers_lines(data, r0_, r1_)
+            _, zz = raw.ers_lines(data, r0_, r1_, layout=lay)
             zz -= np.complex64(bias)
             for j in inb:
                 z[kk[j] - p0, shift[j]:shift[j] + n] = zz[rows[j] - r0_]
@@ -2412,6 +2453,8 @@ def read_radarsat1(path, meta=False, height=None, band_margin=1.0, block=1024, t
         osrc = f'{len(ot)} state vectors given'
     ephem = raw.hermite_orbit(ot, op, ov)
     notes[0] += f'; orbit {osrc}'
+    if lead['sv_note'] and orbit is None:
+        notes.append(lead['sv_note'])
     mid_pos, mid_vel = ephem(np.array([t_first + 0.5 * (lo + hi) * pri]))
     if rank is None:
         r_nom = raw.nominal_range(mid_pos[0], raw.RSAT_INCIDENCE.get(bname, 35.0))

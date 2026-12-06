@@ -465,10 +465,141 @@ def test_read_ers(ers):
         io.read_ers(ers['dir'], doppler='guess')
 
 
-def test_form_ers(ers, tmp_path):
-    """form_cphd on the look-alikes of both flavors: the scatterers peak within 12 m of the truth on a 5 m grid (10 m
-    slant range resolution at a steep look is 25 m on the ground)."""
-    for label, e in (('ESA', ers), ('ASF', _ers_scene(str(tmp_path), 'asf'))):
+@pytest.fixture(scope='module')
+def ers_ccrs(tmp_path_factory):
+    """CCRS's layout (the Gatineau station's frames of 1999 in GMTSAR's archive): 12,060-byte records with the
+    auxiliary bytes ten bytes early, a 13,776-byte leader whose one state vector lies 40 minutes before the lines,
+    labelled inertial without interval or hour angle, and a sampling rate rounded to 18.96 MHz; two lines whose
+    auxiliary bytes are corrupt."""
+    return _ers_scene(str(tmp_path_factory.mktemp('ers_ccrs')), 'ccrs', corrupt=(60, 61))
+
+
+def _position_record(n, interval, frame, hour_angle, pos, vel, t0=63895.736):
+    """A platform position record of n vectors as CCRS writes it (D exponents; the interval and the hour angle
+    blank when None)."""
+    rec = bytearray(b' ' * 8960)
+    rec[:12] = sim._ceos_header(3, (18, 30, 18, 20), 8960)
+    sim._ceos_put(rec, 141, f'{n:4d}1999  10  20 293')
+    sim._ceos_put(rec, 161, sim._ceos_d(t0))
+    if interval is not None:
+        sim._ceos_put(rec, 183, sim._ceos_d(interval))
+    sim._ceos_put(rec, 205, frame.ljust(64))
+    if hour_angle is not None:
+        sim._ceos_put(rec, 269, sim._ceos_d(hour_angle))
+    for j in range(n):
+        for c in range(3):
+            sim._ceos_put(rec, 387 + 22 * (6 * j + c), sim._ceos_d(pos[j][c]))
+            sim._ceos_put(rec, 387 + 22 * (6 * j + 3 + c), sim._ceos_d(vel[j][c]))
+    return bytes(rec)
+
+
+def test_ceos_state_vectors_ccrs():
+    """CCRS's platform position record: one vector without interval, labelled inertial without an hour angle while
+    its speed is that of the Earth-fixed frame (orbit 23528's, at the ascending node), is read as Earth-fixed and
+    said so; the same vector truly inertial is refused for want of the hour angle, and turned by one when given;
+    several vectors without an interval, or a record without its number of vectors, are refused by name."""
+    p = np.array([2300505.15, 6786210.80, -1.75])
+    v = np.array([1541.45903, -531.49125, 7377.14409])
+    sv = raw.ceos_state_vectors(_position_record(1, None, 'INERTIAL', None, [p], [v]))
+    assert sv['time'].tolist() == [63895.736] and np.allclose(sv['pos'][0], p) and np.allclose(sv['vel'][0], v)
+    assert not sv['rotated'] and 'Earth-fixed by their speed' in sv['note']
+    w = v + np.cross([0.0, 0.0, 7.2921158553e-5], p)                     # the vector's velocity in the inertial frame
+    with pytest.raises(ValueError, match='without a Greenwich mean hour angle'):
+        raw.ceos_state_vectors(_position_record(1, None, 'INERTIAL', None, [p], [w]))
+    turned = raw.ceos_state_vectors(_position_record(1, None, 'INERTIAL', 30.0, [p], [w]))
+    assert turned['rotated'] and turned['note'] == '' and np.linalg.norm(turned['pos'][0]) == pytest.approx(np.linalg.norm(p))
+    with pytest.raises(ValueError, match='3 data points but no time interval between them'):
+        raw.ceos_state_vectors(_position_record(3, None, 'EARTH CENTERED ROTATING', None, [p] * 3, [v] * 3))
+    three = raw.ceos_state_vectors(_position_record(3, 4.167, 'EARTH CENTERED ROTATING', None, [p] * 3, [v] * 3))
+    assert np.allclose(np.diff(three['time']), 4.167) and not three['rotated'] and three['note'] == ''
+    blank = bytearray(_position_record(1, None, 'INERTIAL', None, [p], [v]))
+    blank[140:144] = b'    '
+    with pytest.raises(ValueError, match='number of data points'):
+        raw.ceos_state_vectors(bytes(blank))
+
+
+def _ers_file(layout, n=8, corrupt=()):
+    """A data file of n signal records in one of the layouts seen: 'esa' (11,644 bytes, the auxiliary bytes at 203,
+    the descriptor declaring a 400-byte prefix), 'asf' (the same declaring 412) or 'ccrs' (12,060 bytes, the
+    auxiliary bytes at 193, a suffix of 416): format counts from 1000, window start code 900, PRI code 2820, the
+    same samples in each."""
+    rl, a, prefix, suffix = {'esa': (11644, 202, ' 400', '   0'), 'asf': (11644, 202, ' 412', '   0'),
+                             'ccrs': (12060, 192, ' 400', ' 416')}[layout]
+    desc = bytearray(b' ' * rl)
+    desc[:12] = sim._ceos_header(1, (63, 192, 18, 18), rl)
+    for pos, text in ((181, f'{n:6d}'), (187, f'{rl:6d}'), (249, f'{5616:8d}'), (277, prefix), (281, f'{11232:8d}'), (289, suffix)):
+        sim._ceos_put(desc, pos, text)
+    recs = np.zeros((n, rl), np.uint8)
+    for i in range(n):
+        r = bytearray(rl)
+        r[:12] = sim._ceos_header(i + 2, (50, 11 if layout == 'esa' else 10, 31, 20), rl)
+        r[a] = 0xAA; r[a + 2:a + 6] = (5000 + i // 4).to_bytes(4, 'big'); r[a + 6] = 0xAA
+        r[a + 8:a + 12] = (1000 + i).to_bytes(4, 'big'); r[a + 12:a + 14] = (900).to_bytes(2, 'big'); r[a + 14:a + 16] = (2820).to_bytes(2, 'big')
+        if i in corrupt:
+            r[a:a + 16] = bytes((37 * i + 11 * k) % 251 for k in range(16))
+        r[412:412 + 11232] = ((np.arange(11232) + i) % 32).astype(np.uint8).tobytes()
+        recs[i] = np.frombuffer(bytes(r), np.uint8)
+    return np.frombuffer(bytes(desc) + recs.tobytes(), np.uint8)
+
+
+def test_ers_layouts():
+    """The signal records of ESA's, ASF's and CCRS's files, told apart by their descriptor and by where the fixed
+    code of their auxiliary bytes lies, give the same fields and samples; a descriptor that contradicts its records
+    and records without the auxiliary bytes are refused."""
+    got = {}
+    for name, (rl, a) in {'esa': (11644, 202), 'asf': (11644, 202), 'ccrs': (12060, 192)}.items():
+        mm = _ers_file(name)
+        lay = raw.ers_layout(mm)
+        assert (lay['record'], lay['aux'], lay['data'], lay['samples'], lay['records']) == (rl, a, 412, 5616, 8), name
+        got[name] = raw.ers_lines(mm, 0, 8, layout=lay)
+    for name in ('asf', 'ccrs'):
+        assert all(np.array_equal(got[name][0][k], got['esa'][0][k]) for k in got['esa'][0]) and np.array_equal(got[name][1], got['esa'][1])
+    f = got['esa'][0]
+    assert f['ifc'].tolist() == list(range(1000, 1008)) and set(f['swst']) == {900} and set(f['pri']) == {2820} and set(f['activity']) == {0xAA}
+    bad = _ers_file('esa').copy()
+    bad[186:192] = np.frombuffer(b' 11600', np.uint8)
+    with pytest.raises(ValueError, match='bytes 187 to 192'):
+        raw.ers_layout(bad)
+    with pytest.raises(ValueError, match='no ERS auxiliary data'):
+        raw.ers_layout(_ers_file('ccrs', corrupt=range(8)))
+
+
+def test_read_ers_ccrs(ers_ccrs, tmp_path):
+    """CCRS's layout read end to end: the leader of 13,776 bytes, the instrument's sampling rate in place of the
+    leader's rounded one, the one vector read as Earth-fixed and the orbit integrated from it over 40 minutes (with
+    a warning that its accuracy is the vector's), the auxiliary bytes found ten bytes early, the two corrupt lines
+    left out (their pulses zero) without losing the lines after them; a leader without its clock pair refused."""
+    info = ers_ccrs['info']
+    assert os.path.getsize(info['leader']) == 13776
+    lead = raw.ers_leader(open(info['leader'], 'rb').read())
+    assert lead['sampling_rate'] == raw.ERS_SAMPLING and lead['sampling_rate_leader'] == pytest.approx(18.9599991e6) and len(lead['sv_time']) == 1
+    with pytest.warns(UserWarning, match='precise orbit'):
+        col, meta = io.read_ers(ers_ccrs['dir'], meta=True, height=h0)
+    S = col['S']
+    P = len(info['tx'])
+    assert S.shape[0] == P and info['lines'] == P and np.isfinite(S).all()
+    assert np.abs(S[[60, 61]]).max() == 0 and np.abs(S[59]).max() > 0 and np.abs(S[62:]).max(1).min() > 0
+    notes = ' | '.join(meta['notes'])
+    for s in ('1 state vector of the leader', 'integrated from it over up to 24', 'Earth-fixed by their speed', "rounds the instrument's",
+              'records of 12060 bytes, the auxiliary data at byte 193', '2 lines out of order, repeated, corrupt'):
+        assert s in notes, s
+    d = np.abs(io.local_to_ecf(meta['tx'], meta) - info['tx']).max()
+    print(f'ERS look-alike (CCRS): transmitter positions within {d:.2f} m of the orbit flown')
+    assert d < 3.0
+    assert meta['prf'] == pytest.approx(1.0 / info['pri'])
+    led = bytearray(open(info['leader'], 'rb').read())
+    led[720 + 982:720 + 998] = b' ' * 16                                  # the satellite's binary time code
+    (tmp_path / 'x.ldr').write_bytes(bytes(led))
+    os.symlink(info['data'], tmp_path / 'x.dat')
+    with pytest.raises(ValueError, match='satellite clock pair'):
+        io.read_ers(str(tmp_path / 'x.dat'))
+
+
+@pytest.mark.filterwarnings("ignore:the leader's orbit lies")
+def test_form_ers(ers, ers_ccrs, tmp_path):
+    """form_cphd on the look-alikes of the three layouts: the scatterers peak within 12 m of the truth on a 5 m grid
+    (10 m slant range resolution at a steep look is 25 m on the ground)."""
+    for label, e in (('ESA', ers), ('ASF', _ers_scene(str(tmp_path), 'asf')), ('CCRS', ers_ccrs)):
         # the window is 44 km of slant range and the scatterers lie near its start: the reference points at their range
         out = fastsar.form_cphd(e['dir'], backend='cpu', spacing=5.0, height=h0, extent=(2600.0, 2600.0), reader_options=dict(reference_range=850e3))
         worst, pk = _target_errors(out, e['truth'])
