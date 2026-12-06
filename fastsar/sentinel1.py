@@ -534,14 +534,26 @@ def chirp(tx_start_frequency, tx_ramp_rate, tx_pulse_length, fs):
 
 
 CAL_TYPES = {8: 'tx', 9: 'rx', 10: 'epdn', 11: 'ta', 12: 'apdn'}
-# the peak delays the replica reconstruction combines, with their signs: Sentinel-1A and 1B tx + rx + ta - epdn - apdn;
-# Sentinel-1C and 1D, which lack the ta and apdn pulses, tx + rx - epdn
-# Two-way delay (s) added to every echo after the internal delay estimated from the calibration packets
-# (io.read_sentinel1(range_calibration=True)): the mean slant-range offset of surveyed corner reflectors in
-# FastSAR's images of three IW passes (S1A and S1D, IW1 to IW3, 2026), the modeled troposphere and a global
-# ionosphere map's delay removed, was -0.49 m with a pass-to-pass spread of 0.1 m, the same for both missions
-# within it. One value for every mission until passes of each say otherwise.
-RANGE_CALIBRATION = {'default': 3.27e-9}
+# ESA's SWST bias of each mission (s; AUX_INS swstBias of the mission's current product: S1A V20250601 G20251015, S1C
+# V20250224 G20251015 and G20260604, S1D V20260319 G20260415 and G20260603; S1C's first AUX_INS, G20250324, carried
+# S1A's value). ESA's SLCs place an echo at the delay the packets give less the replica's internal delay
+# (internal_delay) less this bias: on three IW reflector passes of 2026 FastSAR with both and without the chirp's
+# Doppler range shift lies where ESA's SLCs do to 0.013 m, and on IW1 bursts the coherence with ESA's SLC peaks
+# where FastSAR's delay is ESA's plus this bias to 0.1 ns (three S1A collections, one S1D) and 0.4 ns (one S1C).
+SWST_BIAS = {'S1A': -8.2256909e-9, 'S1C': -5.9341056e-9, 'S1D': -6.4576909e-9}
+# Two-way delay (s) added to every echo after the internal delay and the SWST bias (io.read_sentinel1(
+# range_calibration=True)): the mean slant-range offset of surveyed corner reflectors in FastSAR's images of three IW
+# passes (S1A and S1D, IW1 to IW3, 2026), the modeled troposphere and a global ionosphere map's delay removed, was
+# +0.145 m with a pass-to-pass spread of 0.18 m (ESA's SLCs +0.095 m). One value for every mission.
+RANGE_CALIBRATION = {'default': -0.97e-9}
+
+
+def echo_delay_correction(mission):
+    """The two-way delay (s) io.read_sentinel1 adds to the echoes' delays in IW and EW bursts after removing the
+    internal delay estimated from the calibration packets: less the mission's SWST bias (SWST_BIAS; none for a
+    mission without one) plus RANGE_CALIBRATION."""
+    m = str(mission).upper()
+    return -SWST_BIAS.get(m, 0.0) + RANGE_CALIBRATION.get(m, RANGE_CALIBRATION['default'])
 # The constant of tops.radiometry that takes FastSAR's normalized images to beta nought as ESA's SLCs and their
 # calibration annotations give it (|DN|^2 / betaNought^2), in dB of power, per mission and mode. Found on development
 # bursts against ESA's SLCs of the same datatakes (2026; one burst per subswath; the receiver's gain variation, the
@@ -627,20 +639,53 @@ REPLICA_AB = {8: 1, 9: 1, 11: 1, 10: -1, 12: -1}
 REPLICA_CD = {8: 1, 9: 1, 10: -1}
 
 
+def replica_delay(pulses, combo, nominal, fs, up=8):
+    """The internal time delay (s) of a reconstructed replica: pulses {signal type: complex samples} the calibration
+    pulses of each type (each averaged over its packets, the data starting at the nominal transmit time), combo {signal
+    type: +1 or -1} how the replica combines them (REPLICA_AB or REPLICA_CD), nominal the nominal chirp at the
+    sampling rate fs. The spectra are multiplied and divided as the signs say over the nominal chirp's band, which
+    leaves the chirp once through the composite path, and the delay is the peak of that replica's correlation with
+    the nominal chirp (the magnitude upsampled `up` times, a parabola through the peak). This is the order of the
+    Level 1 Detailed Algorithm Definition (reconstruct, then correlate), and on 16 Sentinel-1A, 1C and 1D products
+    (IW and EW) it gives ESA's annotated delay to 0.06 ns. The earlier estimate, a sum of each type's own peak placed
+    by a parabola through three samples 8.9 ns apart, was off by -3.5 to +3.9 ns from product to product: on these
+    tilted, dispersed pulses such a parabola is biased by up to 1.5 ns by where the peak falls between samples, and
+    the five types' biases add with their signs (a sum of each type's own peak equals the replica's only when the
+    paths are pure delays; on Sentinel-1's pulses, upsampled, it comes within 0.06 ns too)."""
+    n = min(len(p) for p in pulses.values())
+    nfft = 1 << int(np.ceil(np.log2(n + len(nominal))))
+    C_ = np.fft.fft(np.asarray(nominal, np.complex128), nfft)
+    mag = np.abs(C_)
+    band = mag > 0.5 * np.median(mag[mag > 0.1 * mag.max()])
+    R = np.ones(nfft, np.complex128)
+    for st, sign in combo.items():
+        F = np.fft.fft(np.asarray(pulses[st][:n], np.complex128), nfft)
+        R = R * (F if sign > 0 else 1.0 / np.where(band & (F != 0), F, 1.0))
+    X = np.where(band, R, 0) * np.conj(C_)
+    Y = np.zeros(nfft * up, np.complex128)
+    h = nfft // 2
+    Y[:h], Y[-h:] = X[:h], X[-h:]
+    x = np.abs(np.fft.ifft(Y))[:n * up]
+    m = int(np.argmax(x))
+    if not 0 < m < len(x) - 1:
+        return float(m / (fs * up))
+    a, b, c = x[m - 1], x[m], x[m + 1]
+    d = 0.5 * (a - c) / (a - 2 * b + c) if (a - 2 * b + c) != 0 else 0.0
+    return float((m + d) / (fs * up))
+
+
 def internal_delay(data, hdr, echo_packet, max_packets=64, mission=None):
     """The instrument's internal time delay (s) estimated as ESA's processor does from the calibration packets (Level
-    1 Detailed Algorithm Definition, 4.2.1.4): the correlation peak of each calibration pulse type with the nominal
-    chirp, located to a fraction of a sample by a parabola, the median over the packets of a type, and the five
-    types of the replica reconstruction combined as the replica is (tx, rx and ta less epdn and apdn; on Sentinel-1C
-    and 1D (mission 'S1C' or 'S1D'), which have no ta and apdn pulses and use signal type 11 for the tx isolation
-    pulse, tx and rx less epdn; the packet data start at the nominal transmit time, so the peak time is the delay). Only calibration packets with the pulse
-    length of the given echo packet, or all of them when none has it (in IW the calibration pulses are those of the
-    first subswath for every subswath), and only those at the highest sampling rate among the calibration packets
-    (undecimated in every product seen); the tx type alone when the others are missing. -> (delay, packets used) or
-    (None, 0)."""
+    1 Detailed Algorithm Definition, 4.2.1.4): the pulses of each calibration type averaged coherently over its
+    packets, the replica reconstructed from them (TX RX TA / (EPDN APDN) on Sentinel-1A and 1B; on Sentinel-1C and 1D
+    (mission 'S1C' or 'S1D'), which have no ta and apdn pulses and use signal type 11 for the tx isolation pulse, TX
+    RX / EPDN), and the peak of its correlation with the nominal chirp (replica_delay; the packet data start at the
+    nominal transmit time, so the peak time is the delay). Only calibration packets with the pulse length of the
+    given echo packet, or all of them when none has it (in IW the calibration pulses are those of the first
+    subswath for every subswath), and only those at the highest sampling rate among the calibration packets
+    (undecimated in every product seen); up to max_packets of each type, each with a clear correlation peak; the tx
+    type's own peak alone when the others are missing. -> (delay, packets used) or (None, 0)."""
     k = int(echo_packet)
-    # the calibration pulses of the echoes' pulse length (their start frequency and ramp are those of the mode's first
-    # sub-swath, so each packet's own values build its replica)
     combo = REPLICA_CD if str(mission).upper() in ('S1C', 'S1D') else REPLICA_AB
     cal = (hdr['error_flag'] == 0) & (hdr['baq_mode'] == 0) & (hdr['quads'] > 0) & np.isin(hdr['signal_type'], list(combo))
     if cal.any():
@@ -654,31 +699,41 @@ def internal_delay(data, hdr, echo_packet, max_packets=64, mission=None):
     same = cal & (np.abs(hdr['tx_pulse_length'] - hdr['tx_pulse_length'][k]) < 1e-9)
     if not same.any():
         same = cal
-    peaks, used = {}, 0
+    pulses, peaks, used, rep, fs = {}, {}, 0, None, None
     for st in combo:
         sel = np.nonzero(same & (hdr['signal_type'] == st))[0][:max_packets]
         if sel.size == 0:
             continue
         c = int(sel[0])
-        fs = sampling_frequency(hdr['range_decimation'][c])
-        rep = chirp(float(hdr['tx_start_frequency'][c]), float(hdr['tx_ramp_rate'][c]), float(hdr['tx_pulse_length'][c]), fs)
+        fs_ = sampling_frequency(hdr['range_decimation'][c])
+        rep_ = chirp(float(hdr['tx_start_frequency'][c]), float(hdr['tx_ramp_rate'][c]), float(hdr['tx_pulse_length'][c]), fs_)
+        if rep is None:
+            rep, fs = rep_, fs_
         z, _ = decode_user_data(data, hdr, sel)
-        n, L = z.shape[1], len(rep)
+        z = z[:, :int(2 * hdr['quads'][sel].min())].astype(np.complex128)
+        n, L = z.shape[1], len(rep_)
         nfft = 1 << int(np.ceil(np.log2(n + L)))
-        X = np.abs(np.fft.ifft(np.fft.fft(z, nfft, axis=1) * np.conj(np.fft.fft(rep, nfft))[None, :], axis=1)[:, :n])
-        t = []
-        for r in range(X.shape[0]):
-            m = int(np.argmax(X[r]))
-            if not 0 < m < n - 1 or X[r, m] < 20 * np.median(X[r]):
+        X = np.fft.ifft(np.fft.fft(z, nfft, axis=1) * np.conj(np.fft.fft(rep_, nfft))[None, :], axis=1)[:, :n]
+        A = np.abs(X)
+        good, t = [], []
+        for r in range(A.shape[0]):
+            m = int(np.argmax(A[r]))
+            if not 0 < m < n - 1 or A[r, m] < 20 * np.median(A[r]):
                 continue
-            a, b, c = X[r, m - 1], X[r, m], X[r, m + 1]
-            d = 0.5 * (a - c) / (a - 2 * b + c) if (a - 2 * b + c) != 0 else 0.0
-            t.append((m + d) / fs)
-        if t:
-            peaks[st] = float(np.median(t))
-            used += len(t)
-    if all(st in peaks for st in combo):
-        return sum(sign * peaks[st] for st, sign in combo.items()), used
+            a, b, c3 = A[r, m - 1], A[r, m], A[r, m + 1]
+            d = 0.5 * (a - c3) / (a - 2 * b + c3) if (a - 2 * b + c3) != 0 else 0.0
+            good.append(r)
+            t.append((m + d) / fs_)
+        if not good:
+            continue
+        # coherent mean: each packet's phase at its correlation peak brought to the first good packet's
+        zg = z[good]
+        ph = np.angle(np.array([X[r, int(np.argmax(A[r]))] for r in good]))
+        pulses[st] = (zg * np.exp(-1j * (ph - ph[0]))[:, None]).mean(0)
+        peaks[st] = float(np.median(t))
+        used += len(good)
+    if all(st in pulses for st in combo):
+        return replica_delay(pulses, combo, rep, fs), used
     if 8 in peaks:
         return peaks[8], used
     return None, 0

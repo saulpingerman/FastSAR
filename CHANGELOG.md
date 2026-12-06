@@ -89,13 +89,23 @@ was published on PyPI.
   14 ns (2 m of range).
 - `bp.range_compress` uses scipy's FFT for NumPy input, threaded as OMP_NUM_THREADS and the CPU affinity allow.
 - `sim.write_sentinel1` in burst modes delays the echoes by the calibration packets' delay less
-  `sentinel1.RANGE_CALIBRATION`, as the reader models the instrument.
+  `sentinel1.echo_delay_correction` of the mission the file name starts with, as the reader models the instrument.
 - The internal delay of Sentinel-1C and 1D combines the tx, rx and epdn calibration pulses (they have no ta and apdn
   pulses, and signal type 11 is their tx isolation pulse); calibration pulses of another pulse length are used when
   none has the echoes' (IW). `read_sentinel1` refuses an IW subswath without `burst=`.
 
 ### Fixed
 
+- The Sentinel-1 internal delay is the delay of the replica reconstructed from the calibration pulses (each type's
+  pulses averaged, their spectra combined as the replica, one correlation with the nominal chirp on a grid 8 times
+  finer; `sentinel1.replica_delay`), which gives ESA's annotated delay to 0.06 ns on 16 Sentinel-1A, 1C and 1D
+  products. The earlier sum of each type's peak, each placed by a parabola through three samples 8.9 ns apart, was
+  -3.5 to +3.9 ns from ESA's from product to product; on two held-out products that put the images 1.1 and 0.6 m of
+  range off ESA's SLCs, which cost coherence against them (Kanto IW1 0.73, Rosamond S1D IW1 0.91). The reader then takes out ESA's SWST bias of the mission
+  (`sentinel1.SWST_BIAS`, AUX_INS swstBias; `sentinel1.echo_delay_correction`), with which FastSAR lies where
+  ESA's SLCs do on three reflector passes to 0.013 m, and `sentinel1.RANGE_CALIBRATION` becomes the residual against
+  the surveyed reflectors (-0.97 ns, was 3.27 ns against the old estimate). An SLC annotation's delay
+  (`internal_delay=<annotation>`) gets the same correction in burst modes. `sim.write_sentinel1` follows.
 - `products.sicd_meta` with a reader that counts pulse times in GPS seconds (Sentinel-1, start 'GPS <s> s'): times
   from that start and the start in UTC; the absolute times had made the aperture polynomial degenerate.
 - `products.sicd_meta` on a grid whose second axis lies to the right of its first (e1 x e2 down, such as a ground
