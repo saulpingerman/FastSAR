@@ -253,6 +253,14 @@ was published on PyPI.
   `tests/test_pfa_paths.py` beside two other copies of itself: 9 of 12 runs failed with 0.3.1, 3 of 12 before
   this change, none of 24 after it; it never failed on a GPU of its own. The default polar format does not use
   that program.
+- `read_cphd(..., pulses=)` trimmed a run of pulses without samples or without a valid position at either end of
+  the selection as if it were an end of the aperture, so a block cut inside a gap of the aperture came back short
+  and blocks no longer tiled the whole read, as the docstring says they do (an ICEYE spot collection of 2025 marks
+  a gap of 12 pulses at 9% of its aperture with AmpSF 0: the block that ended in it lost 5 pulses and the next
+  started 7 late). A selection now keeps such a run as the whole read does, as zero rows with positions
+  interpolated between the same neighbors (read past the selection where needed), and trims it only where the
+  whole read keeps no pulse beyond it. `form_cphd` reads a file whole and was not concerned; `quicklook` takes its
+  geometry from the rows it is given.
 - `io.read_ers` failed on ERS-2 orbit 23528 (frame 2907, 1999-10-20, the second pass in GMTSAR's Hector Mine
   archive) with `TypeError: unsupported operand type(s) for *: 'NoneType' and 'int'`. That frame was produced by
   the Canadian station (CCRS, Gatineau: "GTS - ERS"), whose files are laid out unlike ESA's and ASF's: a 13,776-byte
