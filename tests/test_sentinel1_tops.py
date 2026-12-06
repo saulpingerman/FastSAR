@@ -625,10 +625,18 @@ def test_aux_pp1(tops, tmp_path, monkeypatch):
     the elevation angle counted from the ellipsoid's normal or from the Earth's center."""
     pp = s1.read_aux_pp1(_aux_pp1(tmp_path))
     assert pp['gain'][('IW2', 'VV')] == 3.3e6 and pp['gain'][('IW2', 'HH')] == 3.0e6 and pp['geodetic'] == {'IW': True}
-    for flag in ('false', None):
+    for flag, want in (('false', False), (None, None)):
         d = tmp_path / f'flag_{flag}'
         d.mkdir()
-        assert s1.read_aux_pp1(_aux_pp1(d, flag=flag))['geodetic'] == {'IW': False}
+        assert s1.read_aux_pp1(_aux_pp1(d, flag=flag))['geodetic'] == {'IW': want}
+        # the nadir: the file's flag where it has one, else the mission's convention (a Sentinel-1C file from before
+        # the flag counts along the ellipsoid's normal, as Sentinel-1C's later files say; Sentinel-1A from the center)
+        p = s1.read_aux_pp1(_aux_pp1(d, flag=flag))
+        assert s1.elevation_nadir('S1C', p, 'IW') == ('geocentric' if flag == 'false' else 'geodetic')
+        assert s1.elevation_nadir('S1A', p, 'IW') == 'geocentric'
+    assert s1.elevation_nadir('S1A', pp, 'IW') == 'geodetic' and s1.elevation_nadir('S1A', pp, 'EW') == 'geocentric'
+    assert s1.elevation_nadir('s1d') == 'geodetic' and s1.elevation_nadir('S1A') == 'geocentric' and s1.elevation_nadir(None) == 'geodetic'
+    assert s1.elevation_nadir('S1B') == 'geocentric'
     cal, ins = _aux_files(tmp_path, slope=2.0)
     col, meta = io.read_sentinel1(tops['path'], swath='IW2', burst=0, meta=True, height=h0)
     x = (sim.to_ecf(np.zeros((1, 3)), lat0, lon0, h0, heading) - meta['origin']) @ meta['R'].T
@@ -890,7 +898,11 @@ def test_form_sentinel1_ground_and_writers(tmp_path):
     bg = ftops.form_sentinel1(path, aux_cal=cal, aux_ins=ins, aux_pp1=_aux_pp1(tmp_path, flag='false'), **kw)
     r = bg['image'][a > 0.3 * a.max()] / b0['image'][a > 0.3 * a.max()]
     assert np.allclose(r, np.sqrt(3.3 / 3.0), rtol=1e-5) and any('AUX_PP1' in n for n in bg['notes'])
-    files = ftops.write_ground(mm, str(tmp_path / 'ground'), formats=('sicd', 'geotiff'))
+    # an AUX_PP1 from before the nadir's flag: the mission's convention, and the notes say so
+    bn = ftops.form_sentinel1(path, aux_cal=cal, aux_ins=ins, aux_pp1=_aux_pp1(tmp_path, flag=None), **kw)
+    assert np.array_equal(bn['image'], bg['image']) and any('no geodeticElevationAnglesFlag' in n for n in bn['notes'])
+    assert not any('no geodeticElevationAnglesFlag' in n for n in bg['notes'])
+    files =ftops.write_ground(mm, str(tmp_path / 'ground'), formats=('sicd', 'geotiff'))
     pix, sm = io.read_sicd(files[0], native=True)
     assert pix.size == sel['image'].size and 'nan' not in sm.to_xml_bytes().decode().lower()
     qq = np.abs(pix)

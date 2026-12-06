@@ -610,12 +610,27 @@ def beam_gain(aux_pp1, swath, polarisation):
     return float(rel(swath, polarisation) / np.exp(np.mean(ref))) if ref else 1.0
 
 
-# The nadir from which ESA's processor counts the elevation angle into AUX_CAL's patterns where no AUX_PP1 says
-# (its geodeticElevationAnglesFlag): from the Earth's center on Sentinel-1A (flag false in 2026) and on Sentinel-1C
-# until 2025 (no flag), along the ellipsoid's normal on Sentinel-1C since and on Sentinel-1D (flag true). The roll
-# is the geodetic one for all, so the geodetic angle is the antenna's own; the geocentric one is 0.036 degrees less
-# at 34 degrees of latitude and 0.05 at 77 (0.1 to 0.2 dB at a subswath's edges).
-ELEVATION_NADIR = {'S1A': 'geocentric'}
+# The nadir from which the elevation angle into AUX_CAL's patterns is counted where no AUX_PP1 says (its
+# geodeticElevationAnglesFlag): each mission's convention, from the Earth's center on Sentinel-1A and 1B (their
+# AUX_PP1 say false), along the ellipsoid's normal on Sentinel-1C and 1D (theirs say true). The roll is the geodetic
+# one for all, so the geodetic angle is the antenna's own; the geocentric one is 0.036 degrees less at 34 degrees of
+# latitude, 0.046 at 65 and 0.05 at 77 (0.1 to 0.2 dB at a subswath's edges). ESA's processor counted the angle from
+# the Earth's center for every mission until IPF 003.92 (May 2025), which brought the flag: Sentinel-1C's AUX_PP1
+# files from before it have none, and its products of early 2025 have every EW subswath seam stepping up by 0.3 to
+# 0.5 dB at 65 degrees of latitude. A file without the flag takes the mission's convention here.
+ELEVATION_NADIR = {'S1A': 'geocentric', 'S1B': 'geocentric'}
+
+
+def elevation_nadir(mission, aux_pp1=None, mode='IW'):
+    """Where the elevation angle into AUX_CAL's patterns is counted from, 'geodetic' or 'geocentric', for a
+    mission ('S1A', ...) and mode ('IW' or 'EW'): AUX_PP1's flag for the mode (aux_pp1: read_aux_pp1's dict) where the
+    file has one, else the mission's convention (ELEVATION_NADIR; 'geodetic' for a mission it does not name)."""
+    flag = None if aux_pp1 is None else aux_pp1.get('geodetic', {}).get(str(mode).upper()[:2])
+    if flag is not None:
+        return 'geodetic' if flag else 'geocentric'
+    return ELEVATION_NADIR.get(str(mission or '').upper(), 'geodetic')
+
+
 # The length (m) along the track of the antenna's elements, the tiles whose own pattern a steered beam keeps: the
 # uniform aperture whose two-way pattern fits AUX_CAL's azimuthAntennaElementPattern (0.82 to 0.87 m over the
 # subswaths of three missions; -0.7 dB at the 0.6 degrees an IW1 burst steers to)
@@ -847,9 +862,10 @@ def read_aux_cal_azimuth(path):
 
 def read_aux_pp1(path):
     """ESA's processor parameters of a mission (AUX_PP1), those of its IW and EW SLC products: dict(gain {(swath,
-    polarisation): the processor's gain}, geodetic {'IW' or 'EW': whether the processor counts the elevation angle
-    into the antenna patterns from the ellipsoid's normal (geodeticElevationAnglesFlag; False where the flag is
-    false or absent: from the Earth's center)}). The gains hold ESA's calibration of each beam and polarisation:
+    polarisation): the processor's gain}, geodetic {'IW' or 'EW': whether the elevation angle into the antenna
+    patterns is counted from the ellipsoid's normal (geodeticElevationAnglesFlag: True or False; None where the file
+    has no flag, as those made before ESA's IPF 003.92: the mission's convention then, elevation_nadir)}). The gains
+    hold ESA's calibration of each beam and polarisation:
     their squares over the swath's PRF differ between the beams of a mission by up to 0.5 dB (Sentinel-1A's IW3
     against IW2), which no pattern in AUX_CAL carries. (An SLC annotation's processorScalingFactor is the gain
     squared times the processed range band over the raw sampling rate.)"""
@@ -862,7 +878,7 @@ def read_aux_pp1(path):
         if pid is None or slc is None or pid.text not in ('IW_SLC__1', 'EW_SLC__1'):
             continue
         flag = slc.find('geodeticElevationAnglesFlag')
-        geodetic[pid.text[:2]] = flag is not None and flag.text.strip().lower() == 'true'
+        geodetic[pid.text[:2]] = None if flag is None or not (flag.text or '').strip() else flag.text.strip().lower() == 'true'
         for sw in slc.iter('swathParams'):
             g = np.array(sw.find('gain').text.split(), np.float64)
             for k, pol in enumerate(('HH', 'HV', 'VV', 'VH')[:len(g)]):
@@ -923,7 +939,7 @@ def range_gain(meta, points, aux_cal, aux_ins, polarisation, reference_range=800
     nadir: 'geodetic' counts the look angle from the ellipsoid's normal at the antenna, the angle in the antenna's
     own frame once the roll (which is geodetic) is taken off; 'geocentric' from the direction of the Earth's center,
     as ESA's processor does where its AUX_PP1 says so (0.036 degrees less at 34 degrees of latitude); default the
-    mission's ELEVATION_NADIR.
+    mission's ELEVATION_NADIR (elevation_nadir).
     height: None takes the look angle of each point itself (points on the terrain, an SLC grid's). A number or a
     function dem(lat, lon) -> height above the ellipsoid (products.read_dem's) takes the angle of the surface at
     that height at the point's range and place along the track, for points that are not on the surface: a ground
@@ -953,7 +969,7 @@ def range_gain(meta, points, aux_cal, aux_ins, polarisation, reference_range=800
     la, lo = np.radians(lat), np.radians(lon)
     up = np.array([np.cos(la) * np.cos(lo), np.cos(la) * np.sin(lo), np.sin(la)])
     if nadir is None:
-        nadir = ELEVATION_NADIR.get(str(meta.get('collector', '')).upper(), 'geodetic')
+        nadir = elevation_nadir(meta.get('collector', ''))
     if nadir not in ('geodetic', 'geocentric'):
         raise ValueError(f"nadir must be 'geodetic' or 'geocentric', got {nadir!r}")
     if nadir == 'geocentric':
