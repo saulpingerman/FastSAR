@@ -253,6 +253,27 @@ was published on PyPI.
   `tests/test_pfa_paths.py` beside two other copies of itself: 9 of 12 runs failed with 0.3.1, 3 of 12 before
   this change, none of 24 after it; it never failed on a GPU of its own. The default polar format does not use
   that program.
+- `io.read_ers` failed on ERS-2 orbit 23528 (frame 2907, 1999-10-20, the second pass in GMTSAR's Hector Mine
+  archive) with `TypeError: unsupported operand type(s) for *: 'NoneType' and 'int'`. That frame was produced by
+  the Canadian station (CCRS, Gatineau: "GTS - ERS"), whose files are laid out unlike ESA's and ASF's: a 13,776-byte
+  leader whose platform position record holds one state vector, at the ascending node 40 minutes before the frame,
+  labelled inertial but Earth-fixed, with the time interval (the error) and the hour angle left blank; a sampling
+  rate rounded to 18.96 MHz; 12,060-byte signal records with the auxiliary bytes ten bytes earlier than ESA's; and
+  two lines with corrupt auxiliary bytes, past which every line would have been dropped. The reader now takes the
+  record layout from the data file's descriptor and finds the auxiliary bytes by their fixed code
+  (`raw.ers_layout`); reads a single vector without an interval, and an inertial-labelled one without an hour angle
+  as Earth-fixed when its speed says so (a record it cannot read raises a ValueError naming the missing field);
+  integrates the orbit from a vector that far from the frame, with a warning that the result is only as good as
+  the vector; uses the instrument's 18.962468 MHz for a rounded sampling rate (the rounding moves the first sample
+  by 110 m); and leaves out lines whose format counter agrees with neither neighbour. ESA's and ASF's frames read
+  bit for bit as before (orbit 23027 also forms and geocodes bit for bit). Orbit 23528 now forms a focused image,
+  but its leader's vector, integrated over 40 minutes, lies 420 m along the track and 250 m below the DEOS precise
+  orbit, which puts the image 0.3 km along and 0.7 km across the track from the terrain; with the DEOS orbit given
+  (`orbit=`) the 30 km square lies 36 m behind along the track and 18 m toward the radar (orbit 23027: 15 m ahead
+  and 13 m toward the radar with the same orbit, 12 m and 13 m with its own leader's), the difference between the
+  passes being in the two leaders' satellite clock pairs
+  ([docs/real-data.md](docs/real-data.md#ers-1-and-ers-2-raw-ceos)). `sim.write_ers(flavor='ccrs', corrupt=)`
+  writes a look-alike of CCRS's layout.
 
 ### Known issues
 
