@@ -375,6 +375,11 @@ has and has not been checked for each is stated here.
     regeneration agreed with ESA's SLCs as the others did (coherence 0.946 to 0.980, seams within 0.5 dB); that was
     outside the registered checks.
   - IW and EW form on the `cpu` and `cuda` backends only; `jax` and `tpu` have no burst former.
+  - On the `cpu` backend `form_sentinel1` needs a C++ compiler (g++ with OpenMP on Linux, Apple's clang on macOS):
+    the burst former's single-precision block kernel is not among the kernels the wheels carry prebuilt, so on a
+    machine without a compiler the call stops with a message that says what to install (`python -m fastsar.doctor`
+    reports the `cpu` backend ready all the same). The `cuda` backend and every other CPU path run from the wheel
+    without a compiler.
 - **ERS raw data is experimental.** In the release checks a frame that played no part in the reader's development
   (ERS-2 orbit 23528, the second pass of the GMTSAR Hector Mine example) failed to read, because its leader has the
   Canadian station's (CCRS) layout. The reader is fixed for that layout (above), but the fix has not yet been
