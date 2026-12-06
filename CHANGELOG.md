@@ -339,10 +339,26 @@ was published on PyPI.
   median (29 m in the nearest beam), cause not established. The mosaic is flattened by fitted range profiles and is
   not radiometrically calibrated; `form_scansar` was not timed on a GPU, and the `jax` backend compiles again for
   each burst's pixel count.
-- ERS: the one frame checked against the terrain lies 12 m ahead along the track and 13 m toward the radar. The
-  geolocation of ASF's flavor of the format is not measured.
+- ERS raw data is experimental: in the release checks, a frame that played no part in the reader's development
+  (ERS-2 orbit 23528, the second pass of the GMTSAR Hector Mine example) failed to read, because its leader's
+  state-vector record has a layout the reader did not expect. The reader is fixed for that layout, but the fix has
+  not yet been confirmed on another frame. Frames from the Canadian station (CCRS) carry one state vector, taken
+  long before the frame: they need a precise orbit (for example DEOS's, passed as `orbit=`) to geolocate within
+  tens of metres; with the leader's vector alone expect several hundred metres. The one frame checked against the
+  terrain lies 12 m ahead along the track and 13 m toward the radar; the geolocation of ASF's flavor of the format
+  is not measured.
+- The range window (the pixels beyond the slant range a file's samples hold left empty) has been checked on one real
+  collection, the 2022 Capella dynamic stripmap it was developed on, and on simulated files. Of the 1,177 Capella
+  CPHD files of the open archive surveyed for this release, no other holds less slant range than the vendor's image
+  of it, so the release checks could not test the window on a collection outside its development.
 - The thresholds of `backend='auto'` were measured on FX files. A TOA file's read transforms the whole vectors of
   the pulses it cuts, which the thresholds do not count.
+- The `cuda` backend of factorized backprojection refuses a history whose plan leaves more than about 200
+  frequency samples per final tile, since its final stage's tables must fit in the GPU's shared memory (99 KB per
+  block on an L4 and an RTX PRO 6000): short cuts of wide-band collections, such as fewer than about 20,000 pulses
+  of a Capella spotlight of 29,161 samples per pulse, where the plan decimates the samples little. The message
+  names `backend='cpu'` or `'jax'`, which form such histories; whole collections are not affected. 0.3.1 has the
+  same limit.
 
 ## [0.3.1] - 2026-11-15
 
