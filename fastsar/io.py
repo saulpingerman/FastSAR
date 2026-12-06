@@ -772,8 +772,11 @@ def read_cphd(cphd, sicd=None, channel=0, meta=False, regrid_tol=1e-3, drop_flag
     the reading of that part. The result is the collection those pulses and samples make: fmin is the frequency of
     the first sample kept, the local frame and the reference range are those of the pulses read (their mid-aperture
     scene reference point), and for a collection with one scene reference point and one frequency grid S equals
-    the rows and columns of the whole read's S. meta['pulses'] and meta['samples'] count in the file's vectors and
-    samples; meta['signal_bytes'] is the size of the samples read as the file stores them.
+    the rows and columns of the whole read's S. So pulses without samples or valid positions at the ends of a
+    selection are trimmed only where they are ends of the aperture (the whole read keeps no pulse beyond them,
+    which the reader looks for past the selection); inside the aperture they are kept, as zeros and with
+    interpolated positions, as the whole read keeps them. meta['pulses'] and meta['samples'] count in the file's
+    vectors and samples; meta['signal_bytes'] is the size of the samples read as the file stores them.
     A file that cannot be read as the format describes it (a header or XML that does not parse, blocks or arrays
     that do not fit the file, a compressed signal array, a time-of-arrival file of CPHD 0.3 or one whose vectors
     are sampled more coarsely than their band) raises a ValueError that starts with the file's path."""
@@ -797,6 +800,66 @@ def _selection(sel, n, name):
     if not 0 <= a < b - 1 < n:
         raise ValueError(f'{name}=({a}, {b}): (first, last + 1) of at least 2 among the {n} of the channel')
     return a, b
+
+
+def _scan_beyond(r, m, arrays, channel, v03, tg, Kfile, start, stop, step, ref_freq=None):
+    """The pulses start, start + step, .. (stop excluded) of a channel, outside a reader's selection, looked at in
+    blocks until one is found that the whole read keeps as an end of the aperture: finite positions and a vector
+    that is not all zero (AmpSF applied, non-finite samples counted as zero, a time-of-arrival vector's parameters
+    valid), the test of _read_cphd's trimming. -> dict(kept: that pulse's number or None, anchor: the first pulse
+    met with finite positions, dict(p, tx, rcv, srp, sc0, scss), or None), so that a selection keeps the rows the
+    whole read keeps and gives an interior pulse without positions the whole read's interpolation."""
+    out = dict(kept=None, anchor=None)
+    rows = int(max(1, min(256, (32 << 20) // max(8 * int(Kfile), 1))))
+    p = start
+    while (p - stop) * step < 0:
+        q = p + step * (rows - 1)
+        q = max(q, stop + 1) if step < 0 else min(q, stop - 1)
+        p0, p1 = min(p, q), max(p, q) + 1
+        if v03:
+            pv, read_rows = _cphd03_channel(r, m, arrays, channel, (p0, p1))
+            sc0, scss = pv('Fx0'), pv('Fx_SS')
+            if sc0 is not None and ref_freq is not None:
+                sc0 = sc0 + float(ref_freq)
+        else:
+            if hasattr(r, 'read_pvp_rows'):
+                vb = r.read_pvp_rows(channel, p0, p1)
+                pv = lambda n, vb=vb: np.array(vb[n], np.float64) if n in vb.dtype.names else None
+            else:
+                pv = lambda n, p0=p0, p1=p1: (lambda a: None if a is None else np.array(a[p0:p1], np.float64))(
+                    r.read_pvp_variable(n, channel))
+            sc0, scss = (tg['f0'][p0:p1], tg['df'][p0:p1]) if tg is not None else (pv('SC0'), pv('SCSS'))
+        tx, rcv, srp = (np.asarray(pv(n), np.float64) for n in ('TxPos', 'RcvPos', 'SRPPos'))
+        posok = np.isfinite(tx).all(1) & np.isfinite(rcv).all(1) & np.isfinite(srp).all(1)
+        if v03:
+            blk = read_rows(0, p1 - p0)
+            full = np.isfinite(blk) & (blk != 0)
+            nonempty = full.any(axis=1)
+        else:
+            direct = _cphd1_samples(r, m, channel, pv)
+            if direct is None:
+                blk = np.asarray(r.read_chip((p0, p1), (0, int(r.cphd_meta.Data.Channels[channel].NumSamples)), index=channel))
+                nonempty = (np.isfinite(blk) & (blk != 0)).reshape(p1 - p0, -1).any(axis=1)
+            else:
+                sig, amp = direct
+                b = np.asarray(sig[p0:p1])
+                b = b.astype(np.float32) if b.dtype.kind == 'f' else b
+                nonempty = ((b != 0) & (np.isfinite(b) if b.dtype.kind == 'f' else True)).reshape(p1 - p0, -1).any(axis=1)
+                if amp is not None:
+                    nonempty &= np.isfinite(amp) & (amp != 0)
+        if tg is not None:
+            nonempty &= tg['valid'][p0:p1]
+        order = range(p1 - p0) if step > 0 else range(p1 - p0 - 1, -1, -1)
+        for i in order:
+            if out['anchor'] is None and posok[i]:
+                out['anchor'] = dict(p=p0 + i, tx=tx[i], rcv=rcv[i], srp=srp[i],
+                                     sc0=float(sc0[i]) if sc0 is not None else np.nan,
+                                     scss=float(scss[i]) if scss is not None else np.nan)
+            if posok[i] and nonempty[i]:
+                out['kept'] = p0 + i
+                return out
+        p = q + step
+    return out
 
 
 def _cphd_channel(r, m, v03, channel):
@@ -1057,14 +1120,39 @@ def _read_cphd(cphd, sicd, channel, meta, regrid_tol, drop_flagged, troposphere,
     if len(good) < 2:
         raise ValueError(f'{len(good)} of {P} pulses have valid positions and nonzero samples: nothing to image')
     lo, hi = int(good[0]), int(good[-1]) + 1
+    before = after = None
+    if sel and (lo > 0 or hi < P):
+        # a selection is the whole read's rows: a run of pulses without samples or valid positions at its start
+        # (end) is an end of the aperture, and trimmed, only where the whole read keeps no pulse before (after) it;
+        # otherwise it is interior, kept as the whole read keeps it (an ICEYE spotlight has 12 vectors with
+        # AmpSF 0 in mid-aperture, and blocks of pulses cut there came back short)
+        Pf = int(ch.NumVectors)
+        if lo > 0 and pa > 0:
+            before = _scan_beyond(r, m, arrays, channel, v03, tg, Kfile, pa - 1, -1, -1, ref_freq)
+            if before['kept'] is not None:
+                lo = 0
+        if hi < P and pb < Pf:
+            after = _scan_beyond(r, m, arrays, channel, v03, tg, Kfile, pb, Pf, 1, ref_freq)
+            if after['kept'] is not None:
+                hi = P
     if lo or hi < P:
         notes.append('trimmed pulses ' + ' and '.join(f'[{a}, {b})' for a, b in ((0, lo), (hi, P)) if b > a))
     S, tx, rcv, srp, sc0, scss, posbad, empty, flagged = (a[lo:hi] for a in (S, tx, rcv, srp, sc0, scss, posbad, empty, flagged))
     if posbad.any():
         idx = np.arange(len(tx))
-        for a in (tx, rcv, srp, sc0[:, None], scss[:, None]):
+        cols = [(tx, 'tx'), (rcv, 'rcv'), (srp, 'srp'), (sc0[:, None], 'sc0'), (scss[:, None], 'scss')]
+        # beyond the selection, the pulses with positions nearest it, as the whole read interpolates between them
+        ext = [(a_['p'] - pa - lo, a_) for a_ in (before and before['anchor'] if lo == 0 else None,
+                                                  after and after['anchor'] if hi == P else None) if a_ is not None]
+        for a, name in cols:
             for c in range(a.shape[1]):
-                a[posbad, c] = np.interp(idx[posbad], idx[~posbad], a[~posbad, c])
+                xp, fp = idx[~posbad], a[~posbad, c]
+                if ext:
+                    xs = np.array([x for x, _ in ext], np.float64)
+                    vs = np.array([np.ravel(v[name])[c] for _, v in ext], np.float64)
+                    o = np.argsort(np.concatenate([xs, xp]))
+                    xp, fp = np.concatenate([xs, xp])[o], np.concatenate([vs, fp])[o]
+                a[posbad, c] = np.interp(idx[posbad], xp, fp)
         notes.append(f'interpolated the positions of {int(posbad.sum())} interior pulses')
     if empty.any():
         notes.append(f'{int(empty.sum())} interior pulses have no samples')

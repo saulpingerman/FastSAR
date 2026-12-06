@@ -310,6 +310,23 @@ def test_selection_equals_slicing_the_whole_read(pair):
         io.read_cphd(pair['toa'], samples=(0, K + 1))
 
 
+def test_selection_keeps_interior_empty_vectors(pair, tmp_path):
+    """Vectors that hold nothing in mid-aperture are kept by the whole read; a selection that starts or ends among
+    them keeps them too (only the aperture's own ends are trimmed), so that its rows are the whole read's."""
+    def sig(s):
+        s = s.copy()
+        s[30:36] = 0
+        return s
+    path = rewrite(pair['toa'], str(tmp_path / 'gap.cphd'), signal=sig)
+    full, mf = io.read_cphd(path, meta=True)
+    P = full['S'].shape[0]
+    assert mf['pulses'] == (0, P) and '6 interior pulses have no samples' in ' '.join(mf['notes'])
+    for cut in ((0, 33), (33, 90), (20, 31), (35, P)):
+        part, mp = io.read_cphd(path, meta=True, pulses=cut)
+        assert mp['pulses'] == cut
+        assert peak_db(full['S'][cut[0]:cut[1]], part['S']) < ROUNDING_DB, cut
+
+
 def test_per_vector_delays_and_bands(pair, tmp_path):
     """TOAFixed and FXFixed false. A vector whose sample 0 lies at another delay (the same periodic vector, turned)
     reads as before. A vector whose band is cut on one side has another center frequency, hence another zero bin

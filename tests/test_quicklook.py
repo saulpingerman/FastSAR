@@ -142,6 +142,45 @@ def test_selection_on_per_pulse_frequency_grids(spot, tmp_path):
         assert np.array_equal(part['S'], full['S'][:, samples[0]:samples[1]]), samples
 
 
+def test_selection_keeps_the_whole_reads_pulses(spot, tmp_path):
+    """Pulses without samples (AmpSF 0, as twelve vectors in mid-aperture of an ICEYE spotlight) or without positions:
+    the whole read trims those at the aperture's ends and keeps the others, as zeros and with interpolated positions.
+    A selection whose ends fall among the kept ones keeps them too, so that blocks of pulses tile the whole read row
+    for row; a selection that starts or ends among the trimmed ones is trimmed as the whole read is."""
+    from fastsar import _cphdxml
+    col, P = spot['col'], spot['col'].Np
+    path = str(tmp_path / 'gaps.cphd')
+    sim.write_cphd(path, col, spot['S'], LAT, LON, scene=150.0, tropo=np.linspace(8e-9, 9e-9, P), sample_format='CI4')
+    r = _cphdxml.open_cphd(path)
+    m = np.memmap(path, dtype=r.pvp_dtype(), mode='r+', offset=r.pvp_map(0).offset, shape=(P,))
+    amp = m['AmpSF'].copy()
+    amp[[0, 1, 2]] = 0                                  # the aperture's start: no samples, then no position
+    amp[100:112] = 0                                    # twelve vectors in mid-aperture
+    amp[P - 2:] = 0                                     # the end
+    m['AmpSF'] = amp
+    tx = m['TxPos'].copy()
+    tx[[3, 200, 201]] = np.nan                          # interior pulses without positions
+    m['TxPos'] = tx
+    m.flush()
+    del m
+    full, mf = io.read_cphd(path, meta=True)
+    assert mf['pulses'] == (4, P - 2)
+    assert '12 interior pulses have no samples' in ' '.join(mf['notes'])
+    assert 'interpolated the positions of 2 interior pulses' in ' '.join(mf['notes'])
+    blocks = ((0, 106), (106, 201), (201, 400), (400, P))
+    for cut in blocks + ((2, 50), (104, 115), (90, 105), (P - 50, P - 1), (150, 250)):
+        part, mp = io.read_cphd(path, meta=True, pulses=cut)
+        a, b = max(cut[0], 4), min(cut[1], P - 2)
+        assert mp['pulses'] == (a, b), cut
+        assert np.array_equal(part['S'], full['S'][a - 4:b - 4]), cut
+        np.testing.assert_allclose(io.local_to_ecf(part['ant'], mp), io.local_to_ecf(full['ant'][a - 4:b - 4], mf),
+                                   rtol=0, atol=1e-6, err_msg=str(cut))
+    tiled = np.concatenate([io.read_cphd(path, pulses=c)['S'] for c in blocks])
+    assert np.array_equal(tiled, full['S'])
+    with pytest.raises(ValueError, match='nothing to image'):
+        io.read_cphd(path, pulses=(102, 110))                 # inside the gap: nothing to form, as before
+
+
 @pytest.mark.needs('sarpy')
 def test_selection_cphd03(spot, tmp_path):
     """The same selection of a CPHD 0.3 file."""
