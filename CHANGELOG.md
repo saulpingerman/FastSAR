@@ -3,7 +3,7 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The date of a version is the day it
 was published on PyPI.
 
-## [0.4.0] - unreleased
+## [0.4.0] - 2026-12-07
 
 FastSAR 0.4.0 forms Sentinel-1 IW and EW and ALOS PALSAR ScanSAR scenes from raw data, reads ERS and RADARSAT-1
 raw data and time-of-arrival CPHD, and reads ICEYE's files on the right frequency grid. In short:
