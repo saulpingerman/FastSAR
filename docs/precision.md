@@ -26,16 +26,16 @@ of the difference over the whole image.
 | CPU, float32 | -60.0 |
 | Nvidia L4, float32 | -59.9 |
 | Nvidia L4, float16 | -58.9 |
-| TPU v5e, three-pass | -57.9 |
-| TPU v6e, three-pass | -57.8 |
-| TPU v5e and v6e, single-pass | -46.2 |
+| TPU v5e, three-pass | -59.9 |
+| TPU v6e, three-pass | -59.9 |
+| TPU v5e and v6e, single-pass | -46.3 |
 | Polar format with the displacement correction (all devices) | -33.7 |
 
 - Float32-class images (float32 on CPU and L4, three-pass on TPU) leave the amplitude visually unchanged; their 5
-  by 5 coherence with the reference exceeds 0.999 even at its 0.1 percentile. The TPU rows were measured before
-  0.4.0's change to the device phases (above), the probable cause of their error being up to 2.2 dB larger, and
-  have not been measured since.
-- The single-pass TPU setting adds 12 dB. The amplitude is unchanged, but the phase deviates by up to 106 degrees beside
+  by 5 coherence with the reference exceeds 0.999 even at its 0.1 percentile. Before 0.4.0's change to the device
+  phases (above) the three-pass rows were -57.9 dB (v5e) and -57.8 dB (v6e) and single-pass -46.2 dB; the 0.4.0
+  records give the values in the table.
+- The single-pass TPU setting adds 13.6 dB. The amplitude is unchanged, but the phase deviates by up to 106 degrees beside
   bright returns (99th percentile 1.1 degrees). Use three-pass for interferometry.
 - Polar format keeps its 5 by 5 coherence with the reference at 0.995 or more at the 0.1 percentile, with coherence
   loss beside bright returns; its residual grows from -45 dB at the scene center to -31 dB in the outer quarter ([algorithms.md](algorithms.md#polar-format)).

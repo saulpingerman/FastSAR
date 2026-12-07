@@ -24,6 +24,12 @@ Before release the test suite passed on a 16-vCPU CPU instance, an Nvidia L4, A1
 v5e, and the new code ran on collections drawn at random from data that played no part in its development. Those
 runs found five faults, fixed below, and the limits stated under Known issues and limitations.
 
+The README and the docs carry the 0.4.0 release records: the three Umbra collections and the five Capella
+collections on the six devices, re-recorded at the tag. Every image is bit for bit that of the earlier records
+(0.3.1's for Umbra, 0.3.0's for Capella) except the factorized images of the `cpu` backend and of the TPUs, which two
+of the fixes below change; the TPUs' three-pass errors on the Umbra collections fall by 1.2 to 2.1 dB. The times are
+the earlier records' within the differences between instances.
+
 ### Added
 
 - Sentinel-1 IW and EW (TOPS) from Level-0, experimental ([docs/sentinel1.md](docs/sentinel1.md)).
@@ -350,6 +356,9 @@ runs found five faults, fixed below, and the limits stated under Known issues an
   float32 directions are now the larger term (-70 dB in energy on an 87 MHz collection with 1.9 m pixels). Found by
   the release checks; on a TPU v6e the slant SICDs of three further 2023 Umbra spotlights, drawn for their large
   third-level offsets (1,390 to 2,058 cycles), agree with the `cpu` backend's to -80.4 to -89.3 dB of the peak.
+  In the release records the TPUs' three-pass errors against the float64 reference fall by 1.2 to 2.1 dB on the
+  three Umbra collections (Panama -57.9 and -57.8 dB to -59.9 dB on the v5e and v6e) and the v6e's Capella region
+  errors by 0.4 to 1.5 dB.
 
 ### Known issues and limitations
 
@@ -422,8 +431,10 @@ has and has not been checked for each is stated here.
   the pulses it cuts, which the thresholds do not count: a 1,024-pixel quick look of a TOA file stays on the host
   of an L4 instance (2.5 s) where the GPU would take 0.34 s.
 - Polar format on a TPU VM: `backend='auto'` forms on the host's cores. On a v6e that is the faster (the Panama
-  record scene in 1.31 s against 1.45 s on the TPU); on a v5e the TPU is faster once compiled (2.22 s against
-  2.66 s, after a first call of 26 s), so repeated calls there should pass `backend='tpu'`.
+  record scene in 1.23 s against 1.42 s on the TPU in the 0.4.0 records). On a v5e it depends on the VM: in the
+  records its host took 1.80 s against 2.22 s on its TPU, while in the release checks another v5e's host took 2.66 s
+  against 2.22 s on its TPU (after a first call of 26 s). Where the host is the slower, repeated calls should pass
+  `backend='tpu'`.
 - The backends agree to their rounding, not bit for bit
   ([precision.md](docs/precision.md#the-backends-against-each-other)). On real collections the `cpu` and `cuda`
   images agree to -73.5 to -84.5 dB in energy, the worst on 2023 Umbra spotlights, as in 0.3.1; their SIDDs differ
