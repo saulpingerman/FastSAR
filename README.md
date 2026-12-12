@@ -162,6 +162,9 @@ time of each stage.
 | TOA-domain CPHD (1.0, 1.1) | those of the FX form | each vector transformed to the frequency domain on reading (`fastsar.toa`); checked against FastSAR's own writer only; no public TOA file exists |
 | Simulated echoes | stripmap, ScanSAR, TOPS, any track | `fastsar.stripmap`, `burst`, `patches` |
 
+Known issue: Capella CPHD files of 2021 to mid-2024 (Capella's processor 2.45 to 2.58) are imaged compressed in
+range by 1/6 about the scene reference point in 0.4.0 and earlier; this is fixed in the next release.
+
 | | CPU (`cpu`) | Nvidia GPU (`cuda`) | Cloud TPU (`tpu`) | Any JAX device (`jax`) |
 |---|---|---|---|---|
 | Factorized backprojection | C++ (OpenMP on Linux): AVX-512 or AVX2 on x86-64, NEON on ARM | CUDA via CuPy | Pallas | JAX program |
