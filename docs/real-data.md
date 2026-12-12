@@ -170,7 +170,7 @@ Capella's CPHD files from its processor 2.45 to 2.58 (per-vector records of 280 
 collections of 2021 to mid-2024) state a sample grid as wide as the receiver's sample rate: (K - 1) SCSS is 240,
 360 or 600 MHz for a band FX2 - FX1 of 5/6 of it, with SC0 a tenth of the band below FX1. Their samples hold the
 band FX1 to FX2 spread over all K of them. The power runs on to both ends of the grid with no edge where FX1 and
-FX2 fall: it changes by -0.4 to +0.5 dB across the stated edges on the nine files checked, where a band held as
+FX2 fall: it changes by -0.4 to +0.5 dB across the stated edges on the eight files checked, where a band held as
 stated falls by tens of dB beside it. Read as stated, every scatterer lies at 5/6 of its range distance from the
 scene reference point. Where that point moves in range (stripmaps and sliding spotlights), each echo's envelope
 also walks against its range history while its phase follows it, and the returns are smeared along the track.
