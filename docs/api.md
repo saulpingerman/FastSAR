@@ -245,6 +245,11 @@ the CPU), `'auto'`. Precision: `'float32'`, `'float16'` (CUDA, JAX),
   period on the delays its vectors hold instead. `band_on_grid(sc0, scss, fx1, fx2, K, S=None)`:
   the frequency of each pulse's first sample, moved where the band the file states (FX1 to FX2) does not lie on
   the grid SC0 gives it, and a note ([real-data.md](real-data.md#reading-cphd)).
+  `band_over_samples(sc0, scss, fx1, fx2, K, collector=None, power=None)`: each pulse's SC0 and SCSS with the band
+  over all K samples, where a Capella file states a grid wider than its band and the samples' power [K] (or a
+  function returning it) has no edge at the stated band; else the file's own, and a note
+  ([real-data.md](real-data.md#capellas-older-cphd-files)). `capella_moving_beam_note(collector, version, mode)`:
+  the warning for a Capella stripmap or sliding spotlight of processor 3.10 to 3.15, or None.
 
 ## `fastsar.products`
 

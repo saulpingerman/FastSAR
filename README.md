@@ -149,7 +149,7 @@ time of each stage.
 
 | Data | Modes | Status |
 |---|---|---|
-| Capella CPHD | stripmap, spotlight, sliding spotlight | checked against vendor SICDs; a 2022 dynamic stripmap's file holds 1.3 km of the 2.4 km of slant range its vendor imaged: checked over that part (0.8 m, coherence 0.8), empty beyond it |
+| Capella CPHD | stripmap, spotlight, sliding spotlight | checked against vendor SICDs; files of Capella's processor 2.45 to 2.58 read on the grid their samples hold (since 0.4.1: earlier releases compressed them by a sixth in range, [details](https://github.com/saulpingerman/FastSAR/blob/main/docs/real-data.md#capellas-older-cphd-files)); stripmaps and sliding spotlights of processor 3.10 to 3.15 hold inconsistent phase histories and are read with a warning; a 2022 dynamic stripmap's file holds 1.3 km of the 2.4 km of slant range its vendor imaged: checked over that part (0.8 m, coherence 0.8), empty beyond it |
 | Umbra CPHD | spotlight | three open-data collections on the vendor's grid |
 | ICEYE CPHD | dwell spotlight, spot | a 28 GB dwell checked against the vendor's SICD on 52 chips over its 5 km scene: within 0.3 m at the center, coherence 0.63 after autofocus, which these files need; the same check passed on three files held out from the development |
 | NISAR L0B (RRSD) | stripmap | `io.read_nisar`; corner reflectors placed against the survey and JPL's RSLC |

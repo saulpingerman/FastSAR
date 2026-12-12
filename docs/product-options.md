@@ -1504,13 +1504,19 @@ cut on the GPU takes 14.5 s for 21.7 s. The vendor's SICD of the collection proc
 FastSAR forms the whole of the 0.8 PRF about the beam, three times that band, tapered by the antenna's two-way
 pattern, which the file puts 12.8 dB down at the band's edges.
 
-The brightest returns of this scene are not point targets. Each of the twelve brightest occupies 0.3 to 1.2
-cycles/m of the band (-3 dB) about a centroid 0.9 to 2.3 cycles/m off the beam center that moves with the
-position along the track as the look direction does: specular returns, lit over 0.3 to 1.1 degrees of the
-6.9 degrees of look angle the band spans. They are 0.5 to 5.4 m long along the track with either beam center, a
-quadratic phase across their band does not shorten them, and none stands 25 dB above the mean power of the 49 by
-49 pixels about it less the central 9 by 9 (the best: 21.7 dB with the SRPs as the beam center, 23.4 dB with the
-boresight). The two C09 collections above and a C14 sliding spotlight (2024-08-29) keep their SRPs as the beam
+Correction (0.4.1). Up to 0.4.0 this page said that the brightest returns of this scene are not point targets but
+specular returns, each lit over a small part of the aperture and 0.5 to 5.4 m long along the track. That reading
+is withdrawn. The collection is one of Capella's older CPHD files (processor 2.56.5), whose stated frequency grid
+is 6/5 of the band its samples hold ([real-data.md](real-data.md#capellas-older-cphd-files)). Every release through
+0.4.0 took the grid as stated, which compressed the image by a sixth in range about the scene reference point and,
+because that point moves in range over the collection, left each echo's envelope walking against its range history
+while its phase followed it: every return was smeared along the track, which was taken for a property of the
+scene. Read on the grid its samples hold, the twelve brightest returns of
+the cut are 0.35 to 0.65 m long along the track (median 0.47 m; -3 dB through the peak in chips upsampled eight
+times), and those of the vendor's SICD over the same cut 0.35 to 0.85 m (median 0.52 m). The azimuth band, the
+spectrum widths and the times above do not depend on the range grid and stand.
+
+The two C09 collections above and a C14 sliding spotlight (2024-08-29) keep their SRPs as the beam
 center: the processed spread about their SRPs stays within the band the PRF samples about the boresight, and
 their products are the same to the bit.
 
@@ -1518,16 +1524,17 @@ With the vendor's SICDs (`sicd=`, the same 1 by 3 km cuts, the GPU):
 
 | Collection | Vendor's band, spacing | Stated band, spacing before (SRP spread) | After | Spectrum after, -6 and -10 dB | Brightest points along the track, after (vendor's image) |
 |---|---|---|---|---|---|
-| C10 sliding spotlight | 2.50 cycles/m, 0.399 m | 11.29 cycles/m, 0.083 m | 2.505 cycles/m, 0.371 m | 2.49, 2.52 cycles/m | 3.1 m (0.52 m) |
+| C10 sliding spotlight | 2.50 cycles/m, 0.399 m | 11.29 cycles/m, 0.083 m | 2.505 cycles/m, 0.371 m | 2.49, 2.52 cycles/m | 0.47 m (0.52 m) |
 | C09 sliding spotlight (2024-08-29) | 1.23, 0.814 | 6.98, 0.135 | 1.228, 0.758 | 1.23, 1.24 | 0.95 m (0.87 m) |
 | C09 stripmap (2024-09-23) | 0.77, 1.04 | 1.37, 0.690 | 0.767, 1.04 | 0.76, 0.77 | 1.6 m |
 
 Each vendor's centers of aperture move with the antenna's footprint: 1,075 m/s on the C10 and 1,067 m/s on the
 C09, whose SRPs move 612 and 1,290 m/s. Before, the C10 product took pulses the beam does not light (its spectrum
 fell to -20 dB only at 12 cycles/m). On the C09, 20 points stand 25 dB above the mean power of their surround,
-with a median width of 0.78 m (the vendor's impulse response: 0.72 m). On the C10 the brightest returns stay narrow in azimuth frequency (0.1 to 0.4
-cycles/m) wherever the band is placed, and long along the track, while the vendor's image shows them 0.5 m
-long: not a matter of the band, and not of a quadratic phase across it.
+with a median width of 0.78 m (the vendor's impulse response: 0.72 m). The C10's lengths are those of 0.4.1: the
+median of the twelve brightest returns in `form_cphd`'s image of the cut on the vendor's pixel spacing, and in the
+vendor's image by the same measure. Up to 0.4.0, which read the file on its stated grid, the cell read 3.1 m, and
+this page took the long returns for a property of the scene (the correction above).
 
 **Sliding spotlight whose brightest return is specular** (Capella C14, 2025-02-19, HH, 164,855 pulses in 15 s at
 a PRF of 10.8 kHz; a 1 by 3 km cut at the center, in the San Fernando Valley of Los Angeles at 34.19 N,

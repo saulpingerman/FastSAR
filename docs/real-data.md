@@ -42,6 +42,10 @@ the ellipsoid normal, with its origin at the (mid-aperture) scene reference poin
 - the band's place on the sample grid: where a file's SC0 does not put the band it states (FX1 to FX2) on its
   samples, the grid is taken with the stated band's middle on the middle sample, with a warning
   (`io.band_on_grid`; ICEYE's files, [below](#iceye-dwell-spotlight))
+- a grid wider than the band whose samples hold the band over all of them: where a file states its band centered
+  in a grid 5% or more wider than it, the samples' power is measured across the stated band edges, and a Capella
+  file whose power has no edge there is read with the band over all samples, with a warning
+  (`io.band_over_samples`; Capella's older files, [below](#capellas-older-cphd-files))
 
 A part of a file read with `pulses=` forms like any other history, with one exception: the `cuda` factorized former
 refuses a history whose plan leaves more than about 200 frequency samples per final tile, because its final stage's
@@ -159,6 +163,55 @@ A 2025 Capella spotlight (54,267 pulses of 17,282 samples) serves the timings of
 
 Capella's open-data CPHDs declare SGN = +1, but both collections follow SGN = -1 (with +1, correlation with the
 vendor's image is -0.01 to 0.05). `read_cphd` takes -1 for Capella and says so in `notes`; `phase_sign` overrides.
+
+### Capella's older CPHD files
+
+Capella's CPHD files from its processor 2.45 to 2.58 (per-vector records of 280 bytes; in the open archive,
+collections of 2021 to mid-2024) state a sample grid as wide as the receiver's sample rate: (K - 1) SCSS is 240,
+360 or 600 MHz for a band FX2 - FX1 of 5/6 of it, with SC0 a tenth of the band below FX1. Their samples hold the
+band FX1 to FX2 spread over all K of them. The power runs on to both ends of the grid with no edge where FX1 and
+FX2 fall: it changes by -0.4 to +0.5 dB across the stated edges on the nine files checked, where a band held as
+stated falls by tens of dB beside it. Read as stated, every scatterer lies at 5/6 of its range distance from the
+scene reference point. Where that point moves in range (stripmaps and sliding spotlights), each echo's envelope
+also walks against its range history while its phase follows it, and the returns are smeared along the track.
+Every release through 0.4.0 read these files so.
+
+Since 0.4.1 `read_cphd` checks every file whose stated band sits centered in a grid 5% or more wider than it. It
+measures the mean power of each sample over 16 pulses (or over up to 64 rows already read, when the whole file is
+read) and compares 3% of the samples on either side of each stated band edge, a half percent kept clear of the
+edge. Where the power changes by less than 3 dB across both edges, a Capella file is read with SC0 = FX1 and SCSS
+= (FX2 - FX1) / (K - 1), with a warning that gives the stated grid and the measured steps
+(`io.band_over_samples`). Another producer's file in that state is read as stated, with a note. `quicklook`,
+`stack.geometry` and the RGIQE noise measure take the same grid. Nothing is read for Capella's later files
+(264-byte records, processor 2.59 on), which state SC0 = FX1 and a grid as wide as the band, or for Umbra's, whose
+grids are 0.05 to 1.9% wider than their bands.
+
+Three such collections were formed by `form_cphd` on the CPU and compared with Capella's SICDs of the same
+collections, each FastSAR pixel projected into the SICD by the SICD's own model. The range scale is the one that
+best matches the two images; 5/6 is 0.8333.
+
+| Collection (processor) | Cut | Range scale, stated grid | Range scale, 0.4.1 | Offset from the vendor's image, 0.4.1 |
+|---|---|---|---|---|
+| Stripmap, 2023-11-08 (2.50.0) | 2 by 5.2 km | 0.8344 | 1.0000 | +0.39 m across, -0.14 m along the track |
+| Spotlight, 2023-08-15 (2.49.0) | 5 by 5.2 km | 0.8346 | 1.0002 | +1.3 to +1.9 m along the line of sight |
+| Sliding spotlight, 2024-04-05 (2.56.5) | 1 by 3 km | 0.8335 | 1.0000 | +4.0 to +4.2 m across the track |
+
+On the stated grid the offsets grow by a sixth of the distance from the scene reference point: 414 m at 2.6 km
+across the track on the stripmap, 422 m at 2.4 km on the spotlight. On the grid the samples hold they are the same
+over each scene (rms 0.02, 0.18 and 0.07 m over 192, 428 and 165 tiles). The moving beams come into focus: the
+twelve brightest returns of the sliding spotlight's cut are 0.35 to 0.65 m long along the track, against 0.35 to
+0.85 m in Capella's image and 0.35 to 4.6 m on the stated grid. That collection is the one of
+[product-options.md](product-options.md#real-collections), whose long returns were explained there as specular
+up to 0.4.0.
+
+**Moving beams of processor 3.10 to 3.15.** The Capella stripmaps and sliding spotlights of processor 3.10 to 3.15
+examined (3.10.0, 3.13.0 and 3.15.0) hold phase histories that do not agree with their own per-vector geometry. On
+a stripmap of 3.15 each point's envelope walks 38 to 51 m/s against its range history while its phase follows it,
+with a Doppler rate error of about 150 Hz/s besides; on one of 3.10 the phase wanders by radians, with jumps. No
+field of the file accounts for either, and `form_cphd`, and `process_cphd` with its quadratic autofocus, leave
+these images smeared along the track. `read_cphd` warns for such a file (`io.capella_moving_beam_note`, from the
+version the XML gives in its `capella_software_version` parameter) and reads it as it is. Moving beams of 2.59 to
+2.67 and of 3.20 focus; those of 3.0 to 3.9 and 3.16 to 3.19 have not been examined.
 
 ### Capella dynamic stripmap of 2022
 
