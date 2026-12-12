@@ -392,8 +392,11 @@ mosaic took 811 to 874 s, against 756 to 781 s on the 16 vCPUs of a c4d-highmem-
 
 ## ERS-1 and ERS-2 raw (CEOS)
 
-Experimental in 0.4.0. In the release checks a frame of the Canadian station that played no part in the reader's
-development failed to read; the reader now reads that layout (below), but no fresh frame has confirmed it yet.
+Experimental. In the 0.4.0 release checks a frame of the Canadian station that played no part in the reader's
+development failed to read; the reader now reads that layout (below), but no fresh frame of that station has
+confirmed it. In the 0.4.1 checks seven ASF frames of 2008 to 2011 that played no part in the reader's development
+read and formed; they found the two changes of 0.4.1 below (the chirp rate, the Doppler warning), which no fresh
+frame has confirmed yet.
 
 `io.read_ers` reads the raw signal product of the two ERS radars in CEOS format: the data file and its leader as
 ESA's processing facilities wrote them (`DAT_01.001`, `LEA_01.001`; ERS SAR.RAW CCT and EXABYTE format
@@ -443,11 +446,26 @@ vector, integrated, lies 420 m along the track and 250 m below the DEOS precise 
 the on-board counter and differ only in their leaders' satellite clock pairs, so the difference lies between ESA's
 and CCRS's clock pairs, and one CCRS frame does not establish CCRS's convention (`time_bias=` shifts the times). A
 2011 ERS-2 frame in ASF's flavor reads and gives an image with a sharp coastline, but the terrain check found at
-most three usable tiles in a 30 km square, at the estimated Doppler
-centroid and one PRF to either side of it (ERS-2 flew without gyroscopes by then), so the geolocation of that
-flavor is not measured. Since October 2026 ASF serves ERS and
-RADARSAT-1 data on request only; the two scenes are the openly posted ones (GMTSAR's example, MathWorks' example).
-ERS data: ESA 1999 and 2011.
+most three usable tiles in a 30 km square, at the estimated Doppler centroid and one PRF to either side of it
+(ERS-2 flew without gyroscopes by then). Since October 2026 ASF serves ERS and RADARSAT-1 data on request only; the
+development scenes are the openly posted ones (GMTSAR's example, MathWorks' example).
+
+For the 0.4.1 checks ASF supplied seven ERS-2 frames of 2008 to 2011 on request, all from its Alaska station (its
+ERS archive is mostly Fairbanks and McMurdo downlinks): three over the Delta Junction reflector array, two over the
+Alaska Range, two over the Wrangell Mountains, with a rule for them fixed before any was opened (FastSAR 0.4.0).
+Every frame read, in ASF's layout, with 28,621 to 28,699 lines, a gap of two lines in one and a change of the
+sampling window in another. On every frame the Doppler centroid lay 1.1 to 2.5 kHz from zero, one PRF from the
+reader's estimate; formed at the centroid with its ambiguity resolved (`doppler=`), the terrain check found 17 to
+72 tiles per frame, and the images lie 9.8 to 29.6 m behind the terrain along the track (median 20.4 m) and 11.8 to
+17.3 m toward the radar on five frames (4.6 to 6.8 m of slant range, as on ESA's 1999 frame), with +24.9 and
+-31.7 m on the other two. At the reader's own estimate one frame gave 1 tile where the resolved centroid gave 72.
+Points of opportunity on the four frames away from Delta Junction were 1.10 to 1.36 times the theoretical width
+across the track at 0.4.0's chirp rate; five of the held-out frames, ASF's development frame and ESA's 1999 frame
+all compress 4 to 9% narrower at 4.19e11 Hz/s, the rate 0.4.1 takes. No reflector stood out at Delta Junction (16
+or 17 listed inside each frame; the brightest pixel of each patch 10.8 to 19.6 dB over its median, where a 2.5 m
+trihedral facing the radar would stand some 30 dB over it), so reflector geolocation is not measured. ASF's leaders give
+line times that scatter by about 2 ms against the lines' own pulse interval. The two changes are to be confirmed on
+frames not yet seen. ERS data: ESA 1999 and 2011, ASF 2008 to 2011.
 
 ## RADARSAT-1 raw (CEOS)
 

@@ -7,7 +7,8 @@ was published on PyPI.
 
 FastSAR 0.4.1 reads the CPHD files of Capella's older processor, versions 2.45 to 2.58, on the frequency grid their
 samples hold. Every release through 0.4.0 imaged these files compressed in range by a sixth about the scene
-reference point, and smeared the returns of their stripmaps and sliding spotlights along the track.
+reference point, and smeared the returns of their stripmaps and sliding spotlights along the track. It also
+compresses ERS echoes at a corrected chirp rate and warns when ERS-2 data needs its Doppler centroid given.
 
 ### Fixed
 
@@ -37,8 +38,20 @@ reference point, and smeared the returns of their stripmaps and sliding spotligh
   returns are 0.35 to 0.65 m long. The passage of `docs/product-options.md` that explained them as specular is
   withdrawn.
 
+- ERS raw data (experimental) is range-compressed at 4.18988e11 Hz/s (`raw.ERS_CHIRP_RATE`), whatever the leader
+  annotates; `read_ers(chirp_rate=)` sets another. 0.4.0 used ESA's annotation, 4.17788e11 Hz/s, also for ASF's
+  leaders, which leave the chirp out. On ESA's 1999 frame and on six of ASF's frames of 2008 to 2011, isolated points
+  come out 4 to 9% narrower across the track and 0.1 to 0.4 dB brighter at the corrected rate (15.55 MHz over 37.12
+  us is 4.189e11); a rate 0.3% low leaves about 1.4 rad of quadratic phase at the pulse's ends. Found by the release
+  checks on seven ASF ERS-2 frames held out from the reader's development; not yet confirmed on fresh frames.
+
 ### Added
 
+- `read_ers(doppler='auto')` warns, and notes, on ERS-2 data dated from 2000-02-11 on: ERS-2 was piloted on one
+  gyroscope from February 2000 and on none from 2001, and its Doppler centroid then often lies a PRF or more from
+  zero, beyond the half PRF the reader's estimate covers. On all seven ASF frames of 2008 to 2011 of the release
+  checks it lay 1.1 to 2.5 kHz from zero, one PRF from the estimate; at the wrong ambiguity the image forms some 5.7
+  km along the track from its place and blurred. Give the centroid with its ambiguity (`doppler=`).
 - A warning for Capella stripmaps and sliding spotlights (dynamic stripmaps) made by Capella's processor 3.10 to
   3.15 (`io.capella_moving_beam_note`). The files of these versions examined hold phase histories that do not
   agree with their own per-vector geometry: on a stripmap of 3.15 each point's envelope walks 38 to 51 m/s against
