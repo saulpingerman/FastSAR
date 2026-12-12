@@ -1759,12 +1759,23 @@ _CEOS_LEADERS = ('lea*', '*.ldr', 'led-*')
 _CEOS_DATA = ('dat*', '*.raw', '*.dat')
 
 
+def _ers_gyroless(lead):
+    """True for ERS-2 data from the start of its mono-gyro piloting (2000-02-11) on: from then on (zero-gyro mode from
+    June 2001) its yaw was held less tightly and its Doppler centroid can lie several PRFs from zero (ESA reports 90% of
+    the zero-gyro centroids within +-4.5 kHz, ERS's PRF being 1.68 kHz)."""
+    mission = str(lead.get('mission', '')).upper().replace('-', '').replace(' ', '')
+    day = lead.get('sv_day')
+    return mission.startswith('ERS2') and day is not None and tuple(int(v) for v in day) >= (2000, 2, 11)
+
+
 def read_ers(path, meta=False, height=None, band_margin=1.0, block=1024, troposphere='model', reference_range=None, pulses=None,
-             range_delay=None, time_bias=0.0, doppler='auto', orbit=None):
+             range_delay=None, time_bias=0.0, doppler='auto', orbit=None, chirp_rate=None):
     """An ERS-1 or ERS-2 SAR raw product in CEOS format (the data file and its leader: ESA's DAT_01.001 and
     LEA_01.001, or the .raw and .ldr files of ASF's level 0 frames; a directory or zip holding them, or the data
     file) as read_cphd returns a CPHD: the 5-bit I and Q samples with their mean removed, range compressed with a
-    linear FM replica (the leader's chirp rate, or ESA's 4.17788e11 Hz/s where ASF's leader leaves it out; the
+    linear FM replica (chirp_rate: Hz/s, default raw.ERS_CHIRP_RATE, 4.18988e11, whatever the leader annotates: on
+    seven ERS-2 frames, ESA's of 1999 and ASF's of 2008 to 2011, isolated points come out 4 to 9% narrower in range
+    and 0.1 to 0.4 dB brighter with it than with the 4.17788e11 of ESA's leaders, which ASF's leave out; the
     leader's pulse length), taken to the frequency domain over the chirp's band and compensated to a ground point
     per pulse at mid swath, at the given height above the ellipsoid (default 0); the antenna positions interpolated
     (Hermite) from the five state vectors of the leader's platform position record, or, where the leader holds one
@@ -1783,8 +1794,9 @@ def read_ers(path, meta=False, height=None, band_margin=1.0, block=1024, troposp
     0.1 ms on a 1999 scene. time_bias (s) is added to the times.
     doppler: the beam center's Doppler frequency in Hz, toward which the reference points are placed (form_cphd
     takes each pulse's reference point for its beam center): 'auto' estimates it within half a PRF of zero from the
-    echoes (pulse-pair phase), which holds for the yaw-steered years; ERS-2 after 2001 flew with larger centroids,
-    whose PRF ambiguity the caller must give (a number in Hz). None: zero Doppler.
+    echoes (pulse-pair phase), which holds for the yaw-steered years; ERS-2 from February 2000 (mono-gyro, then
+    zero-gyro piloting) flew with larger centroids, often more than half a PRF from zero, whose PRF ambiguity the caller
+    must give (a number in Hz): 'auto' on such data warns. None: zero Doppler.
     pulses: (first, last + 1) of the pulse train to read. orbit: (time, position, velocity) in place of the leader's
     state vectors, times in s of the day of the leader's vectors, ECF m and m/s.
     Format: ESA, ERS SAR.RAW CCT and EXABYTE format specifications, ER-IS-EPO-GS-5902.1, issue 3.0, 1998 (signal
@@ -1831,7 +1843,7 @@ def read_ers(path, meta=False, height=None, band_margin=1.0, block=1024, troposp
     if P < 2 or rows.size < 2:
         raise ValueError(f'{path}: {rows.size} echo lines in the pulses selected')
     T = lead['pulse_length']
-    rate = lead['chirp_rate'] or raw.ERS_CHIRP_RATE
+    rate = raw.ERS_CHIRP_RATE if chirp_rate is None else float(chirp_rate)
     bw = abs(rate) * T
     Lc = int(round(T * fs))
     u = (np.arange(Lc) - 0.5 * (Lc - 1)) / fs
@@ -1880,6 +1892,9 @@ def read_ers(path, meta=False, height=None, band_margin=1.0, block=1024, troposp
         notes.append(lead['sv_note'])
     if orbit_note:
         notes.append(orbit_note)
+    if lead['chirp_rate'] and abs(lead['chirp_rate'] - rate) > 1e6:
+        notes.append(f"the leader annotates the chirp at {lead['chirp_rate']:.5e} Hz/s; compressed at {rate:.5e} Hz/s"
+                     + (' (the default: ERS echoes compress best near it)' if chirp_rate is None else ''))
     if fs != lead['sampling_rate_leader']:
         notes.append(f"the leader's sampling rate {lead['sampling_rate_leader'] / 1e6:.4f} MHz rounds the instrument's: "
                      f'{fs / 1e6:.6f} MHz used')
@@ -1905,6 +1920,15 @@ def read_ers(path, meta=False, height=None, band_margin=1.0, block=1024, troposp
         z = z - z.mean()
         fdc = float(np.angle(np.vdot(z[:-1], z[1:])) / (2.0 * np.pi * pri))
         notes.append(f'Doppler centroid {fdc:.0f} Hz from the echoes (within half a PRF of zero): reference points at the beam center')
+        if _ers_gyroless(lead):
+            import warnings
+            msg = (f"ERS-2 was piloted on one gyroscope from February 2000 and without gyroscopes from 2001 (data of "
+                   f"{lead['sv_day'][0]:04d}-{lead['sv_day'][1]:02d}-{lead['sv_day'][2]:02d}): its Doppler centroid can lie one or more PRFs ({1.0 / pri:.0f} Hz) from zero, and "
+                   f"doppler='auto' finds it only within half a PRF ({fdc:.0f} Hz). At the wrong ambiguity the image forms some "
+                   "5.7 km along the track from its place for each PRF, and blurred: give doppler= in Hz with the ambiguity "
+                   "resolved")
+            warnings.warn(msg)
+            notes.append(msg)
     else:
         fdc = 0.0 if doppler is None else float(doppler)
         if fdc:
