@@ -1068,6 +1068,15 @@ def _measure_noise(r, ch, pv, fsel, K, history=None):
     if tg is not None and history is None:
         raise ValueError('a time-of-arrival file is measured from its history as read_cphd returns it')
     scss = float(np.mean(_pvp(pv, 'SCSS')[rows])) if tg is None else float(np.mean(tg['df'][rows]))
+    if tg is None and 'FX1' in names and 'FX2' in names and 'SC0' in names:
+        # the delays the samples hold on the grid the reader takes (a grid wider than the band whose samples hold it
+        # over all of them: Capella, processor 2.45 to 2.58; io.band_over_samples)
+        from .io import band_over_samples, _mean_power
+        coll = getattr(r.cphd_meta, 'CollectionID', None)
+        got = band_over_samples(_pvp(pv, 'SC0')[rows], _pvp(pv, 'SCSS')[rows], _pvp(pv, 'FX1')[rows],
+                                _pvp(pv, 'FX2')[rows], int(K), getattr(coll, 'CollectorName', None),
+                                lambda: _mean_power(r, ch, int(K), first, first + span, history))[1]
+        scss = float(np.mean(got))
     Ku, k0 = int(K), 0
     tau = np.fft.fftfreq(Ku, scss)
     t1, t2 = float(np.mean(_pvp(pv, 'TOA1')[rows])), float(np.mean(_pvp(pv, 'TOA2')[rows]))

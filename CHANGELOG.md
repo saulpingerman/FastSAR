@@ -3,6 +3,26 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The date of a version is the day it
 was published on PyPI.
 
+## [Unreleased]
+
+### Fixed
+
+- Capella's CPHD files of 2021 to 2024 (the older writer: 280-byte per-vector records, seen from processor 2.45 to
+  2.58) state a sample grid as wide as the receiver's sample rate, 6/5 of the band, while their samples hold the band
+  FX1 to FX2 over all of them. Every earlier release read the grid as stated, which compressed the images by a sixth
+  in range about the scene reference point (414 m at 2.6 km across track on a 2023 stripmap, against Capella's SICD)
+  and blurred the points of stripmaps and sliding spotlights. `read_cphd` now measures whether the samples' power
+  ends at the stated band; where it does not, a Capella file is read with the band over all samples, with a warning
+  (`io.band_over_samples`). The quick look, `stack.geometry` and the RGIQE noise measure use the same grid. On three
+  such collections the image now matches Capella's SICD at scale 1.000 (0.833 before), and the brightest returns of a
+  2024 sliding spotlight are 0.35 to 0.65 m long along the track (the vendor's image: 0.35 to 0.85 m), not the 0.5 to
+  8.5 m that 0.3.0's known issues reported for that scene.
+
+### Added
+
+- A warning for Capella stripmaps and sliding spotlights of processor 3.10 to 3.15, whose phase histories do not
+  agree with their own per-vector geometry (`io.capella_moving_beam_note`); they are read as they are.
+
 ## [0.4.0] - 2026-12-07
 
 FastSAR 0.4.0 forms Sentinel-1 IW and EW and ALOS PALSAR ScanSAR scenes from raw data, reads ERS and RADARSAT-1

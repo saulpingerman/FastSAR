@@ -25,6 +25,11 @@ phase_sign overrides the file's SGN (-1: the phase of a scatterer falls with fre
 form_image; +1: the data are conjugated on reading). By default the file's SGN is used, except for Capella
 collections, whose files declare +1 while their phase follows -1 (checked against the vendor's SICD).
 
+The frequency of each sample is the file's SC0 + k SCSS, except where the file's grid does not hold its band as
+stated: a band off the grid (ICEYE's dwell files, band_on_grid), or a grid wider than the band whose samples hold
+the band over all of them (Capella's files of processor 2.45 to 2.58, band_over_samples). Both are read with a
+warning that says what was changed.
+
 troposphere (default None: when the file gives a nonzero delay) removes the per-pulse troposphere delay at the
 scene reference point (PVP TDTropoSRP); False keeps it, True notes its absence; 'model' removes the delay of a
 standard atmosphere (troposphere_delay) for files that give none, such as ICEYE's, whose own images include the
@@ -717,6 +722,134 @@ def band_on_grid(sc0, scss, fx1, fx2, K, S=None):
                  f"band's middle there (first sample {new[k] / 1e9:.5f} GHz)")
 
 
+def band_over_samples(sc0, scss, fx1, fx2, K, collector=None, power=None):
+    """The sample grid of each pulse, where the file states one wider than its band while the samples hold the band
+    over all of them. Capella's older CPHD writer (280-byte per-vector records with FXN1 and FXN2, seen from
+    processor 2.45 to 2.58, 2021 to 2024) states a grid as wide as the receiver's sample rate, (K - 1) SCSS = 240,
+    360 or 600 MHz, with SC0 a tenth of the band below FX1, while its samples hold the band FX1 to FX2 spread over all K
+    of them: their power runs on smoothly to both ends of the grid, with no edge where FX1 and FX2 fall. Read as
+    stated, the frequencies are 6/5 of their true spacing, and an image is compressed by a sixth in range about the
+    scene reference point (400 m at the edges of a 5 km stripmap of 2023, against the vendor's SICD); where that
+    point moves in range (stripmap, sliding spotlight) every echo's envelope also walks against its range history
+    while its phase follows it, and points spread into discs. Capella's later writer (264-byte records, processor
+    2.59 on) states SC0 = FX1 and a grid as wide as the band.
+    The rule: where the stated band lies on the grid, narrower than the grid by 5% or more (Umbra's grids are up to
+    2% wider than their bands) and centered on it (within 1% of K), the power of the samples is measured: power [K]
+    (the mean power of each sample over some pulses' whole rows), or a function returning it, called only then.
+    Where the power changes by less than 3 dB across both stated band edges (3% of the samples on either side), the
+    band fills the grid. For a Capella collection the grid is then taken as the band over all samples, SC0 = FX1 and
+    SCSS = (FX2 - FX1) / (K - 1); also when the power cannot be measured (power None, or returning None), since
+    Capella's only writer that states a grid wider than the band is this one. Samples whose power falls at the
+    band's edges hold the band as stated, and the grid is left alone. Another producer's grid is left as the file
+    states it, with a note that its samples look like Capella's.
+    -> (SC0 [P], SCSS [P], a note or None)."""
+    sc0, scss, fx1, fx2 = (np.asarray(v, np.float64) for v in (sc0, scss, fx1, fx2))
+    with np.errstate(invalid='ignore', divide='ignore'):
+        lo, hi = (fx1 - sc0) / scss, (fx2 - sc0) / scss
+        span, band = (K - 1) * scss, fx2 - fx1
+        fin = np.isfinite(lo) & np.isfinite(hi) & (scss > 0) & (band > 0)
+        tol = 1.0 + 1e-3 * K
+        wide = fin & (span >= 1.05 * band) & (lo >= -tol) & (hi <= K - 1 + tol) & \
+            (np.abs(0.5 * (lo + hi) - 0.5 * (K - 1)) <= 0.01 * K)
+    if K < 16 or not wide.any() or wide.sum() < 0.5 * fin.sum():
+        return sc0, scss, None
+    k = int(np.flatnonzero(wide)[0])
+    stated = (f'the file states a sample grid {span[k] / 1e6:.1f} MHz wide ({K} samples {scss[k] / 1e3:.3f} kHz '
+              f'apart from {sc0[k] / 1e9:.5f} GHz) about a band {band[k] / 1e6:.1f} MHz wide (FX1 to FX2: '
+              f'{fx1[k] / 1e9:.5f} to {fx2[k] / 1e9:.5f} GHz, at samples {lo[k]:.0f} and {hi[k]:.0f})')
+    p = power() if callable(power) else power
+    steps = None
+    if p is not None and np.shape(p) == (K,):
+        # the change of power across each stated band edge: the mean over 3% of the samples just outside it against
+        # that just inside it, a half percent kept clear of the edge (a receiver's roll-off of a few dB over the
+        # grid is no edge; a band held as stated falls by tens of dB beside it)
+        p = np.asarray(p, np.float64)
+        g, w = max(2, int(0.005 * K)), max(8, int(0.03 * K))
+        a_, b_ = int(np.ceil(np.median(lo[wide]))), int(np.floor(np.median(hi[wide])))
+        parts = [(p[max(0, a_ - w):max(0, a_ - g)], p[a_ + g:a_ + w]),
+                 (p[b_ + g + 1:b_ + w + 1], p[b_ - w + 1:b_ - g + 1])]
+        if all(o.size and i.size and i.mean() > 0 for o, i in parts):
+            steps = [10 * np.log10(max(o.mean(), 1e-30 * i.mean()) / i.mean()) for o, i in parts]
+    if steps is not None and min(steps) < -3.0:
+        return sc0, scss, None                  # an edge where the band ends: the samples hold the band as stated
+    capella = str(collector or '').lower().startswith('capella')
+    measured = (f'the samples hold power over the whole grid, with no edge where FX1 and FX2 fall (the power changes '
+                f'by {steps[0]:+.1f} and {steps[1]:+.1f} dB across them)') if steps is not None else None
+    if not capella:
+        if measured is None:
+            return sc0, scss, None
+        return sc0, scss, (f'{stated}, and {measured}, as Capella\'s files of its older writer do, whose band '
+                           'fills the grid; the grid is left as the file states it (an image on it is compressed in '
+                           f'range by {1 - band[k] / span[k]:.3f} about the scene reference point if the samples do '
+                           'hold the band over all of them)')
+    new_scss = np.where(wide, band / (K - 1), scss)
+    new_sc0 = np.where(wide, fx1, sc0)
+    how = measured or ("the samples were not measured, and Capella's older writer (processor 2.45 to 2.58) states its "
+                       'grid this way while its samples hold the band over all of them')
+    return new_sc0, new_scss, (f'{stated}: {how}. The band is taken over all samples (SC0 = FX1, SCSS = '
+                               f'(FX2 - FX1) / (K - 1) = {new_scss[k] / 1e3:.3f} kHz); on the grid as stated the '
+                               f'image would be compressed in range by {1 - band[k] / span[k]:.3f} about the scene '
+                               'reference point, and blurred where that point moves in range')
+
+
+def _mean_power(r, channel, K, first, last, S=None, n=16):
+    """The mean power of each of the K samples over n pulses spread over first .. last - 1: from S [pulses, K] (the
+    whole rows read), else read from the file's signal array (the pulses' whole rows); None where they cannot be
+    read (a compressed signal block)."""
+    if last - first < 1:
+        return None
+    if S is not None and isinstance(S, np.ndarray) and S.ndim == 2 and S.shape[1] == K and len(S):
+        rows = np.unique(np.linspace(0, len(S) - 1, min(len(S), 4 * n)).astype(np.int64))
+        return np.mean([np.abs(S[i]).astype(np.float64) ** 2 for i in rows], axis=0)
+    rows = np.unique(np.linspace(first, last - 1, min(last - first, n)).astype(np.int64))
+    try:
+        got = [np.abs(np.asarray(r.read_chip((int(p), int(p) + 1), (0, int(K)), index=channel))[0])
+               .astype(np.float64) ** 2 for p in rows]
+    except Exception:                                       # noqa: BLE001 (a compressed block, a reader without rows)
+        return None
+    return np.mean(got, axis=0) if got else None
+
+
+def _capella_version(r):
+    """The Capella SAR processor version a CPHD's XML gives (CollectionID Parameter capella_software_version), as
+    a tuple of ints, or None."""
+    import re
+    try:
+        t = r.cphd_details.get_cphd_bytes()
+    except Exception:                                       # noqa: BLE001
+        return None
+    t = t.decode('utf-8', 'replace') if isinstance(t, (bytes, bytearray)) else str(t)
+    v = re.search(r'name="capella_software_version"\s*>\s*([0-9][0-9.]*)', t)
+    if not v:
+        return None
+    try:
+        return tuple(int(x) for x in v.group(1).strip('.').split('.'))
+    except ValueError:
+        return None
+
+
+def capella_moving_beam_note(collector, version, mode):
+    """A note for a Capella moving beam (stripmap, dynamic stripmap or sliding spotlight) from processor 3.10 to 3.15,
+    whose phase history does not agree with its own per-vector geometry: on a stripmap of processor 3.15 (2026) each
+    point's envelope walks 38 to 51 m/s against its range history while its phase follows the history, with a
+    Doppler rate error of about 150 Hz/s besides; on one of 3.10 (2025) the phase wanders by radians with jumps. No
+    field of the file accounts for either; form_cphd and process_cphd with its quadratic autofocus leave the 3.15
+    stripmap smeared along the track. Moving beams of 2.59 to 2.67 and 3.20 focus; those of 3.0 to 3.9 and 3.16 to
+    3.19 have not been examined. version: a tuple (from the XML's capella_software_version) or None.
+    -> the note, or None."""
+    if not str(collector or '').lower().startswith('capella') or version is None:
+        return None
+    if str(mode or '').upper() not in ('STRIPMAP', 'DYNAMIC STRIPMAP'):
+        return None
+    if not (3, 10) <= tuple(version[:2]) <= (3, 15):
+        return None
+    return (f'Capella moving beam from processor {".".join(map(str, version))}: the moving beams of Capella\'s '
+            'processor 3.10 to 3.15 examined hold phase histories that do not agree with their own per-vector '
+            'geometry (an envelope that walks against the range history while the phase follows it, phase errors of '
+            'radians), which no field of the file explains; their images are smeared along the track, and this file '
+            'is read as it is')
+
+
 def range_window(toa1, toa2, df, P):
     """The slant range the frequency samples of each pulse hold. Samples df apart are periodic in range with the
     period c / (2 df): they hold one period of slant range and do not say which, and an echo from beyond it would
@@ -1169,6 +1302,17 @@ def _read_cphd(cphd, sicd, channel, meta, regrid_tol, drop_flagged, troposphere,
         fx1, fx2 = pv('FX1'), pv('FX2')
         if fx1 is not None and fx2 is not None:
             whole = isinstance(S, np.ndarray) and not (sel and (ka, kb) != (0, Kfile))
+            # a grid wider than the band whose samples hold the band over all of them (Capella, processor 2.45 to
+            # 2.58): measured on whole rows (the samples read, else a few rows of the file), only when stated so
+            sc0, scss, onote = band_over_samples(
+                sc0, scss, np.asarray(fx1, np.float64)[lo:hi], np.asarray(fx2, np.float64)[lo:hi], Kfile,
+                getattr(coll, 'CollectorName', None),
+                None if tg is not None else
+                (lambda: _mean_power(r, channel, Kfile, pa + lo, pa + hi, S if whole else None)))
+            if onote:
+                import warnings
+                warnings.warn(onote)
+                notes.append(onote)
             sc0, gnote = band_on_grid(sc0, scss, np.asarray(fx1, np.float64)[lo:hi], np.asarray(fx2, np.float64)[lo:hi],
                                       Kfile, S if whole else None)
             if gnote:
@@ -1246,6 +1390,11 @@ def _read_cphd(cphd, sicd, channel, meta, regrid_tol, drop_flagged, troposphere,
                 domain=domain,
                 start=_opt(m, 'Global.CollectStart' if v03 else 'Global.Timeline.CollectionStart', _start),
                 collector=_opt(m, f'{cpath}.CollectorName'), core_name=_opt(m, f'{cpath}.CoreName'))
+    cnote = None if v03 else capella_moving_beam_note(info['collector'], _capella_version(r), info['mode'])
+    if cnote:
+        import warnings
+        warnings.warn(cnote)
+        notes.append(cnote)
     if not sel:
         return _assemble(S, tx, rcv, srp, f0, df, notes, sicd, meta, info)
     if signal_bytes is None:                    # read through the reader's own chips

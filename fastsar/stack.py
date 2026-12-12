@@ -228,7 +228,8 @@ def _grid_of(out):
 # ---------------------------------------------------------------------------------------------- geometry of a pair
 def geometry(source, channel=0):
     """The collection geometry a stack is planned from, without the phase history: from a CPHD file (its
-    per-pulse parameters alone are read) or a product of form_cphd.
+    per-pulse parameters alone are read, and 16 pulses' samples of a Capella file whose grid is wider than its band:
+    io.band_over_samples) or a product of form_cphd.
 
     -> dict(ant [P, 3] (antenna phase centers, ECEF: the mean of the transmit and receive positions), srp [3] (the
     mid-aperture scene reference point, ECEF), band (first, last frequency, Hz), times [P] (transmit, s from the
@@ -250,6 +251,12 @@ def geometry(source, channel=0):
     if not v03 and str(getattr(m.Global, 'DomainType', 'FX')) == 'TOA':       # the frequencies the reader makes of it
         tg = io._toa_grid(r, channel, K)
         f0, fs, K = tg['f0'], tg['df'], tg['K']
+    elif not v03 and 'FX1' in vb.dtype.names and 'FX2' in vb.dtype.names:
+        # a grid wider than the band whose samples hold it over all of them (Capella, processor 2.45 to 2.58)
+        coll_ = getattr(m, 'CollectionID', None)
+        f0, fs = io.band_over_samples(f0, fs, np.asarray(vb['FX1'], np.float64), np.asarray(vb['FX2'], np.float64), K,
+                                      getattr(coll_, 'CollectorName', None),
+                                      lambda: io._mean_power(r, channel, K, 0, len(tx)))[:2]
     P = len(tx)
     coll = getattr(m, 'CollectionID', None) or getattr(m, 'CollectionInfo', None)
     start = io._opt(m, 'Global.Timeline.CollectionStart') or io._opt(m, 'Global.CollectStart')
