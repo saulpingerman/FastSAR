@@ -442,6 +442,42 @@ def _target_errors(out, truth, half=6):
     return max(err), img.max() / np.median(img)
 
 
+def test_read_ers_gyroless_doppler(ers, tmp_path):
+    """ERS-2 data from February 2000 on (mono-gyro, then zero-gyro piloting) can carry a Doppler centroid more than
+    half a PRF from zero, which doppler='auto' cannot place: the reader warns and notes it; with the Doppler given, or
+    for data of the years with gyroscopes, it does not."""
+    import datetime
+    import warnings
+    late = _ers_scene(str(tmp_path), 'asf', day=datetime.date(2011, 6, 29))
+    with pytest.warns(UserWarning, match='without gyroscopes'):
+        _, meta = io.read_ers(late['dir'], meta=True, pulses=(0, 64))
+    assert meta['start'].startswith('2011-06-29') and any('without gyroscopes' in n for n in meta['notes'])
+    for path, kw in ((late['dir'], dict(doppler=0.0)), (ers['dir'], {})):
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter('always')
+            _, meta = io.read_ers(path, meta=True, pulses=(0, 64), **kw)
+        assert not any('gyroscopes' in str(x.message) for x in w) and not any('gyroscopes' in n for n in meta['notes'])
+
+
+def test_read_ers_chirp_rate(tmp_path, monkeypatch):
+    """The reader compresses with raw.ERS_CHIRP_RATE whatever the leader annotates, notes an annotation that differs,
+    and takes chirp_rate= in its place; a look-alike written with ESA's annotated rate (4.17788e11) reads at it when
+    told to."""
+    import warnings
+    monkeypatch.setattr(raw, 'ERS_CHIRP_RATE', 4.17788e11)
+    e = _ers_scene(str(tmp_path), 'esa')
+    monkeypatch.undo()
+    assert raw.ERS_CHIRP_RATE == pytest.approx(4.18988e11)
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        _, meta = io.read_ers(e['dir'], meta=True, pulses=(0, 64))
+        _, given = io.read_ers(e['dir'], meta=True, pulses=(0, 64), chirp_rate=4.17788e11)
+    note = [n for n in meta['notes'] if 'annotates the chirp' in n]
+    assert note and '4.17788e+11' in note[0] and '4.18988e+11' in note[0] and 'the default' in note[0]
+    assert not any('annotates the chirp' in n for n in given['notes']) and 'chirp 15.51 MHz' in given['notes'][0]
+    assert 'chirp 15.55 MHz' in meta['notes'][0]
+
+
 def test_read_ers(ers):
     """The reader's pulse train holds the missing lines as zero rows, the window start change is noted, the
     transmitter positions follow from the on-board counter and the leader's clock pair to within the counter's

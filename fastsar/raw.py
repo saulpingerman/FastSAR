@@ -371,7 +371,8 @@ ERS_SAMPLING = 18.962468e6          # Hz, complex sampling rate
 ERS_UNIT = 4.0 / ERS_SAMPLING       # s, the unit of the PRI and sampling window start codes (ESA's spec rounds it to 210.94 ns)
 ERS_RANK = 9                        # pulse intervals between a pulse and the window that samples its echo
 ERS_RANGE_DELAY = 6.622e-6          # s, electronic delay of the window (Mohr and Madsen 2001)
-ERS_CHIRP_RATE = 4.17788e11         # Hz/s (15.51 MHz over 37.12 us), ESA's annotation, when the leader gives none
+ERS_CHIRP_RATE = 4.18988e11         # Hz/s: the rate ERS-2's echoes compress best with (15.55 MHz over 37.12 us is
+                                    # 4.189e11), where ESA's leaders annotate 4.17788e11 and ASF's none (io.read_ers)
 
 
 def ers_leader(data):

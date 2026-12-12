@@ -208,13 +208,15 @@ the CPU), `'auto'`. Precision: `'float32'`, `'float16'` (CUDA, JAX),
   A ScanSAR product (WB1, WB2) reads one burst at a time, `burst=` the index of `palsar_bursts(path)`'s list (beam,
   lines, PRF, the lines left out at the burst's start); `meta['burst']` is that entry and `meta['mode']` is
   `'SCANSAR'`. `fastsar.form_scansar` forms the scene.
-- `read_ers(path, meta=False, height=None, band_margin=1.0, block=1024, troposphere='model', reference_range=None, pulses=None, range_delay=None, time_bias=0.0, doppler='auto', orbit=None)`:
+- `read_ers(path, meta=False, height=None, band_margin=1.0, block=1024, troposphere='model', reference_range=None, pulses=None, range_delay=None, time_bias=0.0, doppler='auto', orbit=None, chirp_rate=None)`:
   an ERS-1 or ERS-2 SAR raw product in CEOS format (ESA's `DAT_01.001` and `LEA_01.001`, ASF's `.raw` and `.ldr`
   level 0 frame, or the Canadian station's `.dat` and `.ldr`) as `read_cphd` returns a CPHD; experimental in 0.4.0.
   `orbit=(time, position, velocity)` (seconds of the day of the leader's vectors, ECF m and m/s) takes a precise
   orbit, which the Canadian station's frames need to geolocate within tens of metres; FastSAR has no reader of DEOS
   or PRC orbit files yet, so the caller builds the arrays. `pulses=(first, last + 1)` reads a part; `doppler=` gives the beam
-  center's Doppler frequency where it is more than half a PRF from zero (ERS-2 after 2001).
+  center's Doppler frequency where it is more than half a PRF from zero (ERS-2 from February 2000, when it lost its
+  gyroscopes: `doppler='auto'` warns on such data). `chirp_rate=` (Hz/s) sets the range replica's rate, by default
+  `raw.ERS_CHIRP_RATE` (4.18988e11) whatever the leader annotates.
 - `read_radarsat1(path, meta=False, height=None, band_margin=1.0, block=1024, troposphere='model', reference_range=None, pulses=None, range_delay=None, time_bias=0.0, doppler='auto', orbit=None, chirp='replica', agc=True, rank=None)`:
   a RADARSAT-1 raw signal product in CEOS format (`dat_01.001` and `lea_01.001`, or `.raw` and `.ldr`) of a
   single-beam mode as `read_cphd` returns a CPHD; `chirp='nominal'` ignores the file's replicas, `agc=False` leaves

@@ -416,9 +416,17 @@ the first line's time is the latest that no line's counter contradicts, converte
 pair. A line is stamped when its window is sampled: with the pulse placed one echo delay earlier, the middle of
 the first echo's travel falls on the zero-Doppler time of the first line in ESA's leader to 0.1 ms.
 
+The range replica is a linear FM chirp over the leader's pulse length at 4.18988e11 Hz/s (`chirp_rate=` sets
+another). ESA's leaders annotate 4.17788e11 Hz/s and ASF's leave the chirp out; on seven ERS-2 frames (ESA's of
+1999, ASF's of 2008 to 2011) the isolated points come out 4 to 9% narrower in range and 0.1 to 0.4 dB brighter at
+4.19e11 than at 4.17788e11 (15.55 MHz over 37.12 us is 4.189e11).
+
 The reference points are placed at the beam center, whose Doppler centroid the reader estimates from the echoes
-within half a PRF of zero. That holds for the yaw-steered years. ERS-2 flew with larger centroids after its gyros
-failed in 2001, and for those the caller gives the centroid (`doppler=`). The orbit is the leader's five state
+within half a PRF of zero. That holds for the yaw-steered years. ERS-2 was piloted on one gyroscope from February
+2000 and on none from 2001, and its centroid then often lies a PRF or more from zero: on seven frames of 2008 to
+2011 over Alaska it lay 1.1 to 2.5 kHz from zero, one PRF from the reader's estimate, every time. For such data
+the caller gives the centroid with its ambiguity (`doppler=`); at the wrong ambiguity the image forms some 5.7 km
+along the track from its place and blurred, and `doppler='auto'` on ERS-2 data from February 2000 on warns. The orbit is the leader's five state
 vectors in ESA's and ASF's products, which are a restituted or predicted orbit; `orbit=` takes better ones. CCRS's
 leader holds one vector, at the ascending node 40 minutes before the frame (labelled inertial, but Earth-fixed by
 its speed, without the time interval or hour angle the format provides for): the reader integrates the orbit from

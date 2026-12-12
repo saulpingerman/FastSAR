@@ -732,7 +732,7 @@ def _ceos_d(v, w=22):
 
 
 def write_ers(directory, col, pos, amp, lat, lon, height=0.0, heading=0.0, flavor='esa', prf=1679.9, missing=(), swst_step=None,
-              r_margin=1500.0, troposphere=True, name=None, clock_code=1228527366, corrupt=()):
+              r_margin=1500.0, troposphere=True, name=None, clock_code=1228527366, corrupt=(), day=None):
     """Write an ERS-1/2 SAR raw (CEOS) look-alike of scatterers pos [N, 3] (simulator frame) under the track of the
     collection col (its antenna positions, one per pulse, flown at the PRF nearest `prf` that the PRI code can hold):
     the data file (a descriptor record, then one 11644-byte record per line: 412 bytes of header and prefix with
@@ -756,7 +756,7 @@ def write_ers(directory, col, pos, amp, lat, lon, height=0.0, heading=0.0, flavo
     file (the image format counter skips them). corrupt: indices of pulses whose lines carry random auxiliary bytes
     (two such lines in CCRS's frame of orbit 23528). swst_step: (pulse index, code step): the window start code
     changes there, as when the instrument follows the terrain. troposphere: the echoes carry the standard
-    atmosphere's delay."""
+    atmosphere's delay. day: the date of the lines (datetime.date; default 1999-09-15)."""
     import datetime
     import os
     from . import raw
@@ -798,7 +798,7 @@ def write_ers(directory, col, pos, amp, lat, lon, height=0.0, heading=0.0, flavo
     if swst_step is not None:
         swst[int(swst_step[0]):] += int(swst_step[1])
     tau0 = raw.ERS_RANK * pri + swst * unit - raw.ERS_RANGE_DELAY          # first-sample delay of each line
-    day = datetime.date(1999, 9, 15)
+    day = datetime.date(1999, 9, 15) if day is None else day
     t = 66000.0 + np.arange(P) * pri                                        # the pulses' times
     vel = vel_orbit if ccrs else np.gradient(ant, t, axis=0)
     fake = Collect(fc - 8 * 1e3, 1e3, 16, ant_l, 1.0)                        # raw_echoes takes the carrier from fmin + (K // 2) df
