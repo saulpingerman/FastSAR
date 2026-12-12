@@ -3,25 +3,50 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The date of a version is the day it
 was published on PyPI.
 
-## [Unreleased]
+## [0.4.1] - unreleased
+
+FastSAR 0.4.1 reads the CPHD files of Capella's older processor, versions 2.45 to 2.58, on the frequency grid their
+samples hold. Every release through 0.4.0 imaged these files compressed in range by a sixth about the scene
+reference point, and smeared the returns of their stripmaps and sliding spotlights along the track.
 
 ### Fixed
 
-- Capella's CPHD files of 2021 to 2024 (the older writer: 280-byte per-vector records, seen from processor 2.45 to
-  2.58) state a sample grid as wide as the receiver's sample rate, 6/5 of the band, while their samples hold the band
-  FX1 to FX2 over all of them. Every earlier release read the grid as stated, which compressed the images by a sixth
-  in range about the scene reference point (414 m at 2.6 km across track on a 2023 stripmap, against Capella's SICD)
-  and blurred the points of stripmaps and sliding spotlights. `read_cphd` now measures whether the samples' power
-  ends at the stated band; where it does not, a Capella file is read with the band over all samples, with a warning
-  (`io.band_over_samples`). The quick look, `stack.geometry` and the RGIQE noise measure use the same grid. On three
-  such collections the image now matches Capella's SICD at scale 1.000 (0.833 before), and the brightest returns of a
-  2024 sliding spotlight are 0.35 to 0.65 m long along the track (the vendor's image: 0.35 to 0.85 m), not the 0.5 to
-  8.5 m that 0.3.0's known issues reported for that scene.
+- Older Capella CPHD files (Capella's processor 2.45 to 2.58, whose per-vector records are 280 bytes; in the open
+  archive, collections of 2021 to mid-2024) were imaged compressed in range by 1/6 about the scene reference point
+  in every release through 0.4.0. These files state a sample grid as wide as the receiver's sample rate, 6/5 of the
+  band, with SC0 a tenth of the band below FX1, while their samples hold the band FX1 to FX2 spread over all of
+  them. Read as stated, every scatterer was placed at 5/6 of its range distance from the scene reference point:
+  414 m off at 2.6 km across the track on a 2023 stripmap, against Capella's own SICD of it. On stripmaps and
+  sliding spotlights, whose reference point moves in range, the returns were also smeared along the track.
+  `read_cphd` now measures whether the samples' power ends at the stated band edges (on the samples of 16 to 64
+  pulses, and only for a file whose stated band sits centered in a grid 5% or more wider than it); where it does
+  not, a Capella file is read with the band over all samples (SC0 = FX1, SCSS = (FX2 - FX1) / (K - 1)), with a
+  warning that gives the stated grid and the measured edges (`io.band_over_samples`). `quicklook`, `stack.geometry`
+  and the RGIQE noise measure take the same grid. Against Capella's SICDs of a stripmap, a spotlight and a sliding
+  spotlight, the range scale that matches FastSAR's image to the vendor's is now 1.0000, 1.0002 and 1.0000 (0.8344,
+  0.8346 and 0.8335 before), the remaining offsets are the same across each scene (0.4 m, 1.3 to 1.9 m and 4.0 to
+  4.2 m), and the twelve brightest returns of the 2024 sliding spotlight are 0.35 to 0.65 m long along the track
+  (Capella's image of the same cut: 0.35 to 0.85 m; 0.4.0: 0.35 to 4.6 m). Capella's later files (264-byte
+  records, processor 2.59 on) state SC0 = FX1 and a grid as wide as the band, and are read as before, as are
+  Umbra's and ICEYE's; no collection of the release records is an older Capella file.
+- Correction to the notes of 0.3.0. Its Known issues said that the brightest returns of a Capella sliding
+  spotlight of 2024 over Yerevan "are 0.5 to 8.5 m long along the track in any image formed from the whole
+  aperture", and its Fixed entry on the azimuth band of `process_cphd` called them specular and 0.5 to 5.4 m long.
+  Both described the defect above, not the scene: that collection is an older Capella file (processor 2.56.5), and
+  exact backprojection gave the same lengths because it read the same grid. Read by 0.4.1, its twelve brightest
+  returns are 0.35 to 0.65 m long. The passage of `docs/product-options.md` that explained them as specular is
+  withdrawn.
 
 ### Added
 
-- A warning for Capella stripmaps and sliding spotlights of processor 3.10 to 3.15, whose phase histories do not
-  agree with their own per-vector geometry (`io.capella_moving_beam_note`); they are read as they are.
+- A warning for Capella stripmaps and sliding spotlights (dynamic stripmaps) made by Capella's processor 3.10 to
+  3.15 (`io.capella_moving_beam_note`). The files of these versions examined hold phase histories that do not
+  agree with their own per-vector geometry: on a stripmap of 3.15 each point's envelope walks 38 to 51 m/s against
+  its range history while its phase follows it, and on one of 3.10 the phase wanders by radians, with jumps. No
+  field of the file accounts for either, and their images are smeared along the track. The files are read as they
+  are. Moving beams of 2.59 to 2.67 and of 3.20 focus; those of 3.0 to 3.9 and 3.16 to 3.19 have not been
+  examined. The 2025 Capella stripmap of the release records (processor 3.13.0) is one of these files: its times
+  and its errors against exact backprojection compare formers on the same samples and stand.
 
 ## [0.4.0] - 2026-12-07
 
