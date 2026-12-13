@@ -9,6 +9,8 @@ FastSAR 0.4.1 reads the CPHD files of Capella's older processor, versions 2.45 t
 samples hold. Every release through 0.4.0 imaged these files compressed in range by a sixth about the scene
 reference point, and smeared the returns of their stripmaps and sliding spotlights along the track. It also
 compresses ERS echoes at a corrected chirp rate and warns when ERS-2 data needs its Doppler centroid given.
+`process_cphd` now places a vendor SICD's azimuth band right when only part of a stripmap or sliding spotlight is
+read, and no longer centers a moving beam's band on an antenna boresight that the file states one PRF away.
 Sentinel-1 IW is no longer experimental: its images now have corner-reflector checks on held-out datatakes beside
 their agreement with ESA's SLCs. Sentinel-1 EW stays experimental.
 
