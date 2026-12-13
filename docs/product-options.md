@@ -1166,7 +1166,9 @@ through pulses on which it lies farther than lambda PRF / (4 v) from the boresig
 Doppler band the PRF samples about the beam: those pulses hold no echo of it that is not ambiguous with
 others, and a window over them adds noise and states a band the image does not have. A note that begins with
 `beam center:` says so. The boresight is used only where its own window reaches every point of the area, its
-track is smooth, and the processed spread fits in the PRF's band.
+track is smooth, the processed spread fits in the PRF's band, and the file's antenna block points the beam at the
+file's own scene reference point at its reference pulse (within a quarter of the half band the PRF samples):
+Capella's older files (processor 2.45 to 2.58) do not always, and a note then says that the block is not used.
 `form_cphd` keeps the SRPs, as before.
 
 With the vendor's SICD (`sicd=`) the product has the vendor's azimuth band: `Grid.Col.ImpRespBW` wide at each

@@ -50,6 +50,19 @@ their agreement with ESA's SLCs. Sentinel-1 EW stays experimental.
   against 1.52 m in Capella's image of the same ground. The fit now takes only the columns whose center of aperture
   lies within the pulses read, and the same returns are 1.52 m long, as they are when the whole collection is read. A
   read that holds every column's center of aperture is processed as before.
+- `process_cphd` without a vendor's SICD could center the azimuth band of a stripmap or sliding spotlight on an
+  antenna boresight that the file states wrongly. Since 0.3.0 it takes the boresight from the file's antenna block
+  where the scene reference points move slower than the antenna's footprint. Capella's older files (processor 2.45 to
+  2.58) do not always point that block at their beam: a 2024 stripmap's block points 0.022 in sin(look) ahead of its
+  scene reference points, one PRF in Doppler (it lies on them against the inertial direction of flight, not the
+  Earth-fixed one), and read whole, its scene was lost: the brightest returns of a 2 by 5.2 km cut stood 15 dB over
+  the median, against 31 dB with the reference points as the beam center. The block is now taken only where, at the
+  file's reference pulse, it points within a quarter of the half band the PRF samples of the file's own scene
+  reference point, at which the beam is steered; otherwise the reference points stay the beam center and a note says
+  why. Every Capella file of processor 2.59 on among 725 headers checked agrees within 0.0007 in sin(look) (half bands
+  near 0.01), as does the 2024 sliding spotlight whose band needs the boresight (0.0008); two 2023 stripmaps of
+  processor 2.50 do not (0.0046 and 0.0062), and keep their reference points. With a vendor's SICD the same check
+  decides which beam the note on the band's reach refers to.
 
 - ERS raw data (experimental) is range-compressed at 4.18988e11 Hz/s (`raw.ERS_CHIRP_RATE`), whatever the leader
   annotates; `read_ers(chirp_rate=)` sets another. 0.4.0 used ESA's annotation, 4.17788e11 Hz/s, also for ASF's

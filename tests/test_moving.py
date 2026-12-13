@@ -236,6 +236,42 @@ def test_band_of_a_beam_that_outruns_its_reference_points():
     assert abs(o2['bandwidth'][0] * c2.ares - 1) < 0.02 and not any(n.startswith('beam center:') for n in o2['notes'])
 
 
+def test_an_antenna_block_that_points_elsewhere():
+    """A stripmap whose file states its antenna's boresight one PRF forward of the beam (0.0625 in sin(look), twice
+    the half band the PRF samples), as a 2024 Capella stripmap's block does (0.0222, its half band 0.0106): the
+    echoes are lit about the SRPs. The block is not taken as the beam center, a note says why, and the product is
+    the one of the same collection with a block on its beam, to float32 rounding. Taken (as before this check),
+    the band about the boresight held no echo of the targets. The check: at the reference pulse the block's
+    boresight lies within 0.25 half bands of the reference point (antenna_check), as it does for the block on
+    the beam and for the sliding beam above."""
+    tg = np.array([[0.0, 0.0, 0.0], [6.0, 9.0, 0.0]])
+    kw = dict(antenna=ANT, P=2400, noise=1e-3)
+    c = ms.collection('elsewhere.cphd', tg, block=2 * c_half(), **kw)
+    ms.collection('onbeam.cphd', tg, **kw)
+    half = c_half()
+    for name, off in (('elsewhere.cphd', True), ('onbeam.cphd', False)):
+        col, meta = io.read_cphd(name, meta=True)
+        sine, note = moving.antenna_check(name, meta, col['ant'], None, 0, half)
+        assert (sine is None) == off and (note is not None) == off, (name, note)
+        if off:
+            assert 'is not used' in note and '+0.0625' in note, note
+    o = fastsar.process_cphd('elsewhere.cphd', backend='cpu', extent=EXT, weighting='uniform', autofocus=False)
+    ref = fastsar.process_cphd('onbeam.cphd', backend='cpu', extent=EXT, weighting='uniform', autofocus=False)
+    said = [n for n in o['notes'] if n.startswith('beam center:')]
+    assert len(said) == 1 and "antenna block is not used" in said[0], o['notes']
+    assert not any(n.startswith('beam center:') for n in ref['notes']), ref['notes']
+    e = float(np.sum(np.abs(o['image'] - ref['image']) ** 2) / np.sum(np.abs(ref['image']) ** 2))
+    pk = [abs(o['image'][round(i), round(j)]) / abs(ref['image'][round(i), round(j)])
+          for i, j in ms.to_pixels(ref, ref['meta'], c.tg)]
+    print(f'  energy of the difference {10 * np.log10(max(e, 1e-30)):.1f} dB, peaks {np.round(pk, 4)}')
+    assert e < 1e-8 and np.allclose(pk, 1.0, atol=1e-3), (e, pk)
+
+
+def c_half():
+    """The half band the PRF samples in sin(look) of moving_sim's default collection, lambda PRF / (4 v)."""
+    return 0.03125 / (4 * 0.25)
+
+
 def test_band_of_a_vendor_sicd_on_a_sliding_beam(tmp_path):
     """process_cphd with the vendor's SICD of a sliding spotlight (the beam's footprint at a quarter of the
     platform's speed) that processed a quarter of the band the beam gives: the SICD states ImpRespBW 3.2 cycles/m and
