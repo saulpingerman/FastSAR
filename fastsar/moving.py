@@ -15,7 +15,8 @@ center follows the squint, which under a sliding or drifting beam changes along 
 center frequency is 2 dsin / lambda times the ratio of the platform's speed to the footprint's (1 for a stripmap).
 The beam center is each pulse's SRP, unless the SRPs move so much slower than the antenna's footprint that their
 processed spread takes a pixel through pulses outside the Doppler band the PRF samples about the antenna's beam:
-process_cphd then centers it on the antenna's boresight (plan, _steer).
+process_cphd then centers it on the antenna's boresight (plan, _steer), where the file's antenna block agrees with
+its own reference point (antenna_check).
 Along e2 it is the range band times the horizontal part of the line of sight, (2 B / c) cos(graze), on the carrier
 (2 fc / c) cos(graze), both of which change across the swath.
 
@@ -187,25 +188,51 @@ def band(out):
     return 0.0, min(0.5, 0.5 * float(out['bandwidth'][0]) * float(out['spx']))
 
 
-def antenna_sine(cphd, meta, ant, pulses=None, channel=0):
-    """The sine of the look angle from broadside of the antenna's two-way electrical boresight at each pulse, as
-    form_cphd's weighting takes the SRP's (d . u, d the pulse's direction of flight, u the mean of the transmit and
-    receive boresights), from the antenna block of a CPHD 1.x file (rgiqe.antenna_frames), or None where the
-    file has none or its boresight does not point at the scene. meta: read_cphd's; ant [P, 3]: the positions of
-    the pulses used (local frame), pulses (first, last + 1) of those read (None: all)."""
+TRUST = 0.25      # how far, in half bands the PRF samples, the antenna block's boresight may lie from the file's
+                  # reference point at its reference pulse for it to be taken as the beam center
+
+
+def _boresight(f, w):
+    """The two-way electrical boresight [n, 3] (unit, local frame): the mean of the transmit and receive ones from
+    rgiqe.antenna_frames' f, each mechanical one (X x Y) turned toward the scene directions w [n, 3]."""
+    u = 0.0
+    for k in ('tx', 'rcv'):
+        _, ax, ay, eb, _ = f[k]
+        z = np.cross(ax, ay)
+        z *= np.where(np.einsum('ij,ij->i', z, w) < 0, -1.0, 1.0)[:, None]      # toward the scene, either hand
+        b = eb[:, :1] * ax + eb[:, 1:] * ay + np.sqrt(np.clip(1.0 - (eb ** 2).sum(1), 0.0, 1.0))[:, None] * z
+        u = u + b / np.linalg.norm(b, axis=1, keepdims=True)
+    return u / np.linalg.norm(u, axis=1, keepdims=True)
+
+
+def antenna_check(cphd, meta, ant, pulses=None, channel=0, half=None):
+    """The antenna's two-way boresight as a beam center: (the sine of its look from broadside at each pulse, as
+    form_cphd's weighting takes the SRP's: d . u, d the pulse's direction of flight, u the mean of the transmit and
+    receive electrical boresights; or None, and a note or None). From the antenna block of a CPHD 1.x file
+    (rgiqe.antenna_frames); None where the file has none or its boresight does not point at the scene, and, with
+    `half` (the half band the PRF samples in sin(look), lambda PRF / (4 v)), where at the file's reference pulse
+    (Channel.Parameters.RefVectorIndex, else the middle pulse) the boresight lies more than TRUST half bands from
+    the file's own scene reference point in sin(look), with a note. A beam is steered at its reference point at
+    that pulse, and so is the antenna block of every Capella file of processor 2.59 on in the cache of 725 headers
+    (within 0.0007 in sine, against half bands near 0.01), and of a 2024 sliding spotlight of 2.56.5 (0.0008). The
+    older writer's blocks are not: a 2024 stripmap of 2.57.4 points 0.0222 from its reference point, one PRF in
+    Doppler (its boresight lies on the reference point against the inertial direction of flight, not the
+    Earth-fixed one in which the echoes have their Doppler), stripmaps of 2023 of 2.50.0 0.0046 and 0.0062, and
+    their spotlights up to 0.17, while the vendor focused each at its reference point. meta: read_cphd's; ant
+    [P, 3]: the positions of the pulses used (local frame), pulses (first, last + 1) of those read (None: all)."""
     from . import rgiqe
-    from .io import _open_cphd
+    from .io import _open_cphd, ecf_to_local
     if 'cphd_version' not in meta:                                  # a raw collection's reader: no antenna block
-        return None
+        return None, None
     r = _open_cphd(str(cphd))
     m = r.cphd_meta
     ch = int(meta.get('channel_index', channel))
     try:
         par = rgiqe._parameters(m, meta, ch)
     except (AttributeError, KeyError, IndexError, TypeError, ValueError):    # an antenna block that cannot be read
-        return None
+        return None, None
     if par is None or getattr(m, 'Antenna', None) is None:
-        return None
+        return None, None
     pv = r.read_pvp_array(ch)
     lo, hi = meta.get('pulses', (0, len(meta['tx'])))
     sel = slice(*(pulses if pulses is not None else (0, hi - lo)))
@@ -214,25 +241,50 @@ def antenna_sine(cphd, meta, ant, pulses=None, channel=0):
     t_rcv = np.asarray(meta['rcv_time'], np.float64)[sel] if 'rcv_time' in meta else t_tx
     ant = np.asarray(ant, np.float64)
     if len(fi) != len(ant):
-        return None
+        return None, None
     f = rgiqe.antenna_frames(m, par, pv, fi, t_tx, t_rcv, meta['R'])
     if f is None:
-        return None
+        return None, None
     w = np.asarray(meta['srp_pulses'], np.float64)[sel] - ant
     w /= np.linalg.norm(w, axis=1, keepdims=True)
-    u = 0.0
-    for k in ('tx', 'rcv'):
-        _, ax, ay, eb, _ = f[k]
-        z = np.cross(ax, ay)
-        z *= np.where(np.einsum('ij,ij->i', z, w) < 0, -1.0, 1.0)[:, None]      # toward the scene, either hand
-        b = eb[:, :1] * ax + eb[:, 1:] * ay + np.sqrt(np.clip(1.0 - (eb ** 2).sum(1), 0.0, 1.0))[:, None] * z
-        u = u + b / np.linalg.norm(b, axis=1, keepdims=True)
-    u = u / np.linalg.norm(u, axis=1, keepdims=True)
+    u = _boresight(f, w)
     if not np.all(np.isfinite(u)) or np.median(np.einsum('ij,ij->i', u, w)) < 0.99:
-        return None                                                 # not toward the scene: frames read otherwise
+        return None, None                                           # not toward the scene: frames read otherwise
     d = np.gradient(ant, axis=0)
     d /= np.linalg.norm(d, axis=1, keepdims=True)
-    return np.einsum('ij,ij->i', u, d)
+    sine = np.einsum('ij,ij->i', u, d)
+    if half is None:
+        return sine, None
+    # the block against the file's own geometry at its reference pulse, read or not
+    n = len(pv)
+    k = getattr(par, 'RefVectorIndex', None)
+    k = int(k) if k is not None and 0 <= int(k) < n else n // 2
+    try:
+        q = [max(k - 1, 0), k, min(k + 1, n - 1)]
+        pos = lambda name: ecf_to_local(rgiqe._pvp(pv, name)[q], meta)
+        a3 = 0.5 * (pos('TxPos') + pos('RcvPos'))
+        s3 = pos('SRPPos')
+        t3 = rgiqe._pvp(pv, 'TxTime')[q]
+        r3 = rgiqe._pvp(pv, 'RcvTime')[q] if 'RcvTime' in pv.dtype.names else t3
+        fk = rgiqe.antenna_frames(m, par, pv, np.asarray(q), t3, r3, meta['R'])
+    except (KeyError, IndexError, TypeError, ValueError):
+        return sine, None
+    if fk is None or not np.all(np.isfinite(a3)) or np.linalg.norm(a3[2] - a3[0]) <= 0:
+        return sine, None
+    wk = s3[1] - a3[1]
+    wk /= np.linalg.norm(wk)
+    dk = (a3[2] - a3[0]) / np.linalg.norm(a3[2] - a3[0])
+    off = float((_boresight(fk, np.repeat(wk[None], 3, 0))[1] - wk) @ dk)
+    if abs(off) <= TRUST * half:
+        return sine, None
+    return None, (f"beam center: the SRPs of the pulses; the file's antenna block is not used, since at the reference "
+                  f'pulse ({k}) it points the beam {off:+.4f} in sin(look) from the scene reference point, beyond '
+                  f'{TRUST:.2f} of the {half:.4f} the PRF samples, where the beam is steered')
+
+
+def antenna_sine(cphd, meta, ant, pulses=None, channel=0, half=None):
+    """antenna_check's sine alone: the boresight's sine of look at each pulse, or None (see antenna_check)."""
+    return antenna_check(cphd, meta, ant, pulses, channel, half)[0]
 
 
 def _steer(g, bm, b, opt, lam, dsin=None):
@@ -244,7 +296,9 @@ def _steer(g, bm, b, opt, lam, dsin=None):
     spotlight: 0.09 of the speed a fixed point's look moves at, against the boresight's 0.16) the spread of the
     SRPs takes a pixel through pulses well outside the beam, which add noise and no band. The antenna's track is
     taken only where it reaches every point and is as smooth as the beam model needs, and only for a processed
-    spread the PRF samples (not a vendor's band wider than that). -> (beam model, the boresight's sine [P] or
+    spread the PRF samples (not a vendor's band wider than that), and only where the file's antenna block points the
+    beam at the file's reference point at its reference pulse (antenna_check: a 2024 Capella stripmap's block points
+    it one PRF away, and the band about it held no echo of the scene). -> (beam model, the boresight's sine [P] or
     None, note or None). dsin: the spread it is decided for (default g['dsin'])."""
     ant, dsin = np.asarray(g['ant'], np.float64), float(g['dsin'] if dsin is None else dsin)
     if g.get('grid') is not None or 'cphd_version' not in g['meta']:
@@ -252,9 +306,9 @@ def _steer(g, bm, b, opt, lam, dsin=None):
     half = lam / (4 * np.linalg.norm(np.gradient(ant, axis=0), axis=1).mean())      # lambda PRF / (4 v)
     if dsin / 2 > half:
         return bm, None, None
-    bs = antenna_sine(opt['cphd'], g['meta'], ant, g['pulses'], opt['channel'])
+    bs, why = antenna_check(opt['cphd'], g['meta'], ant, g['pulses'], opt['channel'], half)
     if bs is None:
-        return bm, None, None
+        return bm, None, why
     c, e1, e2 = g['center'], g['e1'], g['e2']
     pts = c + (np.linspace(b[0], b[1], 7)[:, None, None] * e1 + np.linspace(b[2], b[3], 5)[None, :, None] * e2
                ).reshape(-1, 3)
@@ -290,9 +344,13 @@ def _vendor_center(sm, g):
     of aperture, and the pixel y meters along the columns from the scene center point, seen from the antenna at
     that time (Position.ARPPoly, matched to the pulses by its place along the track), has that sine there. A
     Capella sliding spotlight's centers of aperture move with the antenna's footprint, not with its SRPs. ->
-    ([P], a quadratic in the pulse number fitted over the scene's columns, what it was taken from), or (None, None)
-    where the SICD gives no centers of aperture that move along the track (one time for every pixel, as FastSAR's
-    own SICDs state).
+    ([P], a quadratic in the pulse number fitted over the scene's columns whose centers of aperture lie within the
+    pulses read, what it was taken from), or (None, None) where the SICD gives no centers of aperture that move
+    along the track (one time for every pixel, as FastSAR's own SICDs state) or none of them lies within the pulses
+    read. A column whose center of aperture lies outside them says nothing of the band on them: matched to the first
+    or the last pulse, its look from there, kilometers along the track, would tilt the fit (a read of 24,000 of the
+    129,543 pulses of a 13 s Capella stripmap holds 13 of 65 columns evenly spread over its SICD, and the fit over
+    all 65 put the band's center from -0.019 to +0.017 in sine across the read where the vendor's is at zero).
     A range and zero-Doppler grid (Grid.Type RGZERO) whose centers of aperture do not move, while its image
     formation block states a Doppler centroid of zero at the center of aperture (RMA.INCA.DopCentroidCOA with
     DopCentroidPoly zero), is taken at its word on the second: each pixel's band about its zero-Doppler time, the
@@ -313,15 +371,17 @@ def _vendor_center(sm, g):
     P = len(ant)
     d = np.gradient(ant, axis=0)
     d /= np.linalg.norm(d, axis=1, keepdims=True)
-    y = (np.linspace(0, nc - 1, 65) - col0) * cs
-    t = np.polynomial.polynomial.polyval2d(np.zeros_like(y), y, tc)
     flight = d[P // 2]
     along = ant @ flight
-    a_c = io.ecf_to_local(np.stack([np.polynomial.polynomial.polyval(t, c) for c in arp], -1), meta)
-    k = np.interp(a_c @ flight, along, np.arange(P, dtype=np.float64))
     if not np.all(np.diff(along) > 0):
         return None, None
-    if np.ptp(k) < 0.01 * P:
+    # the columns' centers of aperture, densely enough that a read of part of the collection still holds some
+    y = (np.linspace(0, nc - 1, 4097) - col0) * cs
+    t = np.polynomial.polynomial.polyval2d(np.zeros_like(y), y, tc)
+    a_c = io.ecf_to_local(np.stack([np.polynomial.polynomial.polyval(t, c) for c in arp], -1), meta)
+    s = a_c @ flight
+    # one center of aperture: less than a hundredth of the pulses read between the first and the last
+    if np.ptp(s) < 0.01 * P * (along[-1] - along[0]) / max(P - 1, 1):
         try:
             inca = sm.RMA.INCA
             zero = (str(sm.Grid.Type) == 'RGZERO' and bool(inca.DopCentroidCOA)
@@ -331,6 +391,14 @@ def _vendor_center(sm, g):
         # the pulses must reach each column's zero-Doppler time for the band to be there at all
         zero = zero and (cs * (nc - 1) < np.ptp(along))
         return (np.zeros(P), "zero Doppler, which the vendor SICD states for its centers of aperture") if zero else (None, None)
+    # the columns whose center of aperture lies within the pulses read, 65 of them at most, evenly spread (all
+    # columns: the 65 the fit always took)
+    inside = np.flatnonzero((s >= along[0]) & (s <= along[-1]))
+    if not inside.size:
+        return None, None
+    inside = inside[np.unique(np.round(np.linspace(0, inside.size - 1, 65)).astype(int))]
+    y = y[inside]
+    k = np.interp(s[inside], along, np.arange(P, dtype=np.float64))
     x = io.ecf_to_local(scp[None] + y[:, None] * cu[None], meta)
     i0 = np.clip(np.floor(k).astype(int), 0, P - 2)
     f = (k - i0)[:, None]
@@ -338,7 +406,7 @@ def _vendor_center(sm, g):
     u = x - a
     sc = np.einsum('ij,ij->i', u, dd) / (np.linalg.norm(u, axis=1) * np.linalg.norm(dd, axis=1))
     q = np.arange(P, dtype=np.float64) / P
-    return (np.polynomial.polynomial.polyval(q, np.polynomial.polynomial.polyfit(k / P, sc, 2)),
+    return (np.polynomial.polynomial.polyval(q, np.polynomial.polynomial.polyfit(k / P, sc, min(2, len(k) - 1))),
             "the vendor SICD's centers of aperture")
 
 
@@ -384,7 +452,9 @@ def _vendor_band(g, sm, b, opt, lam):
     # how far the band lies from the beam: the antenna's boresight, else the SRPs
     bs = None
     if g.get('grid') is None and 'cphd_version' in g['meta']:
-        bs = antenna_sine(opt['cphd'], g['meta'], ant, g['pulses'], opt['channel'])
+        bs, untrusted = antenna_check(opt['cphd'], g['meta'], ant, g['pulses'], opt['channel'], half)
+        if untrusted and untrusted not in g['notes']:
+            g['notes'].append(untrusted)
     if bs is None:
         w = np.asarray(g['srp'], np.float64) - ant
         bs = np.einsum('ij,ij->i', w, d) / np.linalg.norm(w, axis=1)

@@ -236,6 +236,42 @@ def test_band_of_a_beam_that_outruns_its_reference_points():
     assert abs(o2['bandwidth'][0] * c2.ares - 1) < 0.02 and not any(n.startswith('beam center:') for n in o2['notes'])
 
 
+def test_an_antenna_block_that_points_elsewhere():
+    """A stripmap whose file states its antenna's boresight one PRF forward of the beam (0.0625 in sin(look), twice
+    the half band the PRF samples), as a 2024 Capella stripmap's block does (0.0222, its half band 0.0106): the
+    echoes are lit about the SRPs. The block is not taken as the beam center, a note says why, and the product is
+    the one of the same collection with a block on its beam, to float32 rounding. Taken (as before this check),
+    the band about the boresight held no echo of the targets. The check: at the reference pulse the block's
+    boresight lies within 0.25 half bands of the reference point (antenna_check), as it does for the block on
+    the beam and for the sliding beam above."""
+    tg = np.array([[0.0, 0.0, 0.0], [6.0, 9.0, 0.0]])
+    kw = dict(antenna=ANT, P=2400, noise=1e-3)
+    c = ms.collection('elsewhere.cphd', tg, block=2 * c_half(), **kw)
+    ms.collection('onbeam.cphd', tg, **kw)
+    half = c_half()
+    for name, off in (('elsewhere.cphd', True), ('onbeam.cphd', False)):
+        col, meta = io.read_cphd(name, meta=True)
+        sine, note = moving.antenna_check(name, meta, col['ant'], None, 0, half)
+        assert (sine is None) == off and (note is not None) == off, (name, note)
+        if off:
+            assert 'is not used' in note and '+0.0625' in note, note
+    o = fastsar.process_cphd('elsewhere.cphd', backend='cpu', extent=EXT, weighting='uniform', autofocus=False)
+    ref = fastsar.process_cphd('onbeam.cphd', backend='cpu', extent=EXT, weighting='uniform', autofocus=False)
+    said = [n for n in o['notes'] if n.startswith('beam center:')]
+    assert len(said) == 1 and "antenna block is not used" in said[0], o['notes']
+    assert not any(n.startswith('beam center:') for n in ref['notes']), ref['notes']
+    e = float(np.sum(np.abs(o['image'] - ref['image']) ** 2) / np.sum(np.abs(ref['image']) ** 2))
+    pk = [abs(o['image'][round(i), round(j)]) / abs(ref['image'][round(i), round(j)])
+          for i, j in ms.to_pixels(ref, ref['meta'], c.tg)]
+    print(f'  energy of the difference {10 * np.log10(max(e, 1e-30)):.1f} dB, peaks {np.round(pk, 4)}')
+    assert e < 1e-8 and np.allclose(pk, 1.0, atol=1e-3), (e, pk)
+
+
+def c_half():
+    """The half band the PRF samples in sin(look) of moving_sim's default collection, lambda PRF / (4 v)."""
+    return 0.03125 / (4 * 0.25)
+
+
 def test_band_of_a_vendor_sicd_on_a_sliding_beam(tmp_path):
     """process_cphd with the vendor's SICD of a sliding spotlight (the beam's footprint at a quarter of the
     platform's speed) that processed a quarter of the band the beam gives: the SICD states ImpRespBW 3.2 cycles/m and
@@ -303,6 +339,89 @@ def test_vendor_centers_that_do_not_move():
     assert moving._vendor_center(sicd([[tm, 1e-6]], at_coa=False), g) == (None, None)
     sine, how = moving._vendor_center(sicd([[tm, 4.0 / c.v]]), g)                # centers that move with a sliding beam
     assert how == "the vendor SICD's centers of aperture" and np.ptp(sine) > 0.5 * np.ptp(c.s_srp)
+
+
+def _strip_sicd(c, meta, cols, ss=0.25, coa=None):
+    """A vendor SICD's grid of a simulated stripmap read whole (meta): `cols` columns ss apart along the flight about
+    the mid-aperture SRP, with centers of aperture that move with the beam (one pulse's spacing per pulse, from the
+    middle pulse's time), or `coa` [[t0, dt/dy]] in their place."""
+    from types import SimpleNamespace as NS
+    P = len(c.ant)
+    t = np.asarray(meta['tx_time'], np.float64)
+    arr = lambda v: NS(get_array=lambda: np.asarray(v, np.float64))
+    apc = ms.ecf(c.ant)
+    arp = [np.polynomial.polynomial.polyfit(t, apc[:, k], 3) for k in range(3)]
+    flight = (apc[-1] - apc[0]) / np.linalg.norm(apc[-1] - apc[0])
+    tm = float(t[P // 2])
+    coa = [[tm, 1.0 / c.v]] if coa is None else coa
+    return NS(Grid=NS(Type='RGZERO', TimeCOAPoly=arr(coa), Col=NS(UVectECF=arr(flight), SS=ss)),
+              Position=NS(ARPPoly=NS(X=arr(arp[0]), Y=arr(arp[1]), Z=arr(arp[2]))),
+              GeoData=NS(SCP=NS(ECF=arr(ms.ecf(c.srp[P // 2][None])[0]))),
+              ImageData=NS(SCPPixel=NS(Col=cols // 2), FirstCol=0, NumCols=cols),
+              RMA=NS(INCA=NS(DopCentroidCOA=True, DopCentroidPoly=arr([[0.0]]))))
+
+
+def test_vendor_centers_over_part_of_the_collection():
+    """A vendor SICD of a whole stripmap, squinted 0.1 rad, given with a read of a fifth of its pulses: the band's
+    center on the pulses read is the squint's sine, fitted on the columns whose center of aperture lies within
+    them, to 4e-11 on reads of the middle, the first and the last fifth and of the whole. Over all the SICD's columns
+    (the fit before this correction), those beyond a read were matched to its first or last pulse, and the center
+    was off by -0.037 to +0.037 in sine across the middle fifth and by up to 0.078 on the others, against a processed
+    spread of 0.05. A read that holds no column's center of aperture gives no center (the product's own beam center
+    serves)."""
+    c = ms.collection('part.cphd', TG, P=4000, squint=0.1, noise=1e-3)       # every pulse holds samples
+    _, whole = io.read_cphd('part.cphd', meta=True)
+    sm = _strip_sicd(c, whole, cols=4001)                            # the 1000 m of the whole collection
+    for lo, hi in ((1600, 2400), (0, 800), (3200, 4000), (0, 4000)):
+        col, meta = io.read_cphd('part.cphd', meta=True, pulses=(lo, hi))
+        sine, how = moving._vendor_center(sm, dict(meta=meta, ant=col['ant']))
+        assert how == "the vendor SICD's centers of aperture" and sine.shape == (hi - lo,)
+        assert np.abs(sine - c.s_srp[lo:hi]).max() < 1e-8, (lo, hi, np.abs(sine - c.s_srp[lo:hi]).max(), c.dsin)
+    # columns over the first 300 m alone, a read of the last 400 pulses: none of them is seen there
+    near = _strip_sicd(c, whole, cols=1201, coa=[[float(whole['tx_time'][600]), 1.0 / c.v]])
+    col, meta = io.read_cphd('part.cphd', meta=True, pulses=(3600, 4000))
+    assert moving._vendor_center(near, dict(meta=meta, ant=col['ant'])) == (None, None)
+
+
+def test_band_of_a_vendor_sicd_over_part_of_the_collection(tmp_path):
+    """process_cphd with the vendor's SICD of a whole stripmap and a read of a fifth of its pulses
+    (reader_options=dict(pulses=...)): the product holds the vendor's band, ImpRespBW 0.6 of the beam's, about
+    the vendor's centers of aperture, and the unweighted impulse response is 0.886 of its reciprocal wide. With the
+    band's center fitted over all the SICD's columns (before this correction) the product's band was 0.72 of the
+    vendor's (1.38 cycles/m for 1.92)."""
+    import re
+    from fastsar import _nitf, _sicdxml
+    from fastsar.products import write_sicd
+    c = ms.collection('partband.cphd', np.array([[0.0, 0.0, 0.0], [6.0, 9.0, 0.0]]), P=4000, noise=1e-3)
+    own = fastsar.process_cphd('partband.cphd', backend='cpu', extent=EXT, weighting='uniform', autofocus=False)
+    write_sicd(str(tmp_path / 'v.nitf'), own)
+    xml = _nitf.read(str(tmp_path / 'v.nitf')).xml('SICD')[0]
+    xml = xml.decode() if isinstance(xml, bytes) else xml
+    want = float(0.6 / c.ares)
+    sm = _sicdxml.read(xml)
+    sign = float(np.sign(np.asarray(sm.Grid.Col.UVectECF.get_array()) @ ms.E))   # columns along the flight, or not
+    t0 = float(np.ravel(sm.Grid.TimeCOAPoly.get_array())[0])
+    ss = float(sm.Grid.Col.SS)
+    n = 2 * int(np.ceil(0.5 * c.P * c.dy / ss)) + 1                  # columns over the whole collection
+    coa = (f'<TimeCOAPoly order1="0" order2="1"><Coef exponent1="0" exponent2="0">{t0!r}</Coef>'
+           f'<Coef exponent1="0" exponent2="1">{sign / c.v!r}</Coef></TimeCOAPoly>')
+    xml = re.sub(r'<TimeCOAPoly.*?</TimeCOAPoly>', coa, xml, flags=re.S)
+    xml = re.sub(r'(<Col>(?:(?!</Col>).)*?<ImpRespBW>)[^<]*', lambda m: m.group(1) + repr(want), xml, flags=re.S)
+    col0 = float(sm.ImageData.SCPPixel.Col) + (n - int(sm.ImageData.NumCols)) // 2
+    xml = re.sub(r'(<ImageData>(?:(?!</ImageData>).)*?<NumCols>)[^<]*', lambda m: m.group(1) + str(n), xml, flags=re.S)
+    xml = re.sub(r'(<SCPPixel>(?:(?!</SCPPixel>).)*?<Col>)[^<]*', lambda m: m.group(1) + str(int(col0)), xml,
+                 flags=re.S)
+    sm = _sicdxml.read(xml)
+    assert int(sm.ImageData.NumCols) == n and abs(float(sm.Grid.Col.ImpRespBW) - want) < 1e-9
+    o = fastsar.process_cphd('partband.cphd', backend='cpu', extent=EXT, weighting='uniform', autofocus=False, sicd=sm,
+                             reader_options=dict(pulses=(1600, 2400)))
+    w = [quality.point_target(o['image'], (round(i), round(j)), o['spx'], o['spy'], half=24)['res_az']
+         for i, j in ms.to_pixels(o, o['meta'], c.tg)]
+    print(f"  band {o['bandwidth'][0]:.3f} cycles/m (the vendor's {want:.3f}), width x band "
+          f"{np.round(np.array(w) * o['bandwidth'][0], 3)}")
+    assert abs(o['bandwidth'][0] / want - 1) < 0.02, o['bandwidth']
+    assert np.abs(np.array(w) * want / 0.886 - 1).max() < 0.05, w
+    assert sum("vendor SICD's centers of aperture" in n for n in o['notes']) == 1, o['notes']
 
 
 def test_errors(strip):

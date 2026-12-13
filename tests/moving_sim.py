@@ -78,7 +78,7 @@ def unit(v):
 
 def collection(path, targets, amp=None, *, P=1400, dy=0.25, r0=5e3, graze_deg=30.0, lam0=0.03125, B=300e6, df=1.5e6,
                squint=0.0, slide=1.0, curve=0.0, phase=None, v=100.0, antenna=None, toa=None, toae=None, noise=0.0,
-               seed=0, beam=None, aspect=None, crop=False, toa_stated=None):
+               seed=0, beam=None, aspect=None, crop=False, toa_stated=None, block=None):
     """Register the collection under `path` and return what the tests compare with: a namespace of the antenna and
     SRP positions [P, 3] (simulator frame), the targets, lam (center wavelength), fc, K, f0, df, dsin (the processed
     spread of sin(look) at 0.8 of the sampled band), ares, rres (the unweighted -3 dB to -3 dB reciprocal bands:
@@ -98,7 +98,9 @@ def collection(path, targets, amp=None, *, P=1400, dy=0.25, r0=5e3, graze_deg=30
     crop: each pulse holds the echoes of one period c / (2 df) of slant range about its SRP and nothing of what
     lies beyond (a producer that cut the compressed echo to that window before the transform to frequency); without
     it a target beyond the period is in the samples, where it reads as one inside. toa_stated: (TOA1, TOA2) in
-    seconds, written as the file's delay window whatever the samples hold."""
+    seconds, written as the file's delay window whatever the samples hold. block: the antenna block's boresight
+    written that much further forward in sin(look) than the beam (the echoes and their pattern stay on the beam): a
+    file whose antenna block points elsewhere than its beam."""
     tg = np.atleast_2d(np.asarray(targets, np.float64)) + [0.0, r0 * np.tan(squint), 0.0]
     amp = np.ones(len(tg), np.complex128) if amp is None else np.asarray(amp, np.complex128)
     fc = C / lam0
@@ -165,7 +167,13 @@ def collection(path, targets, amp=None, *, P=1400, dy=0.25, r0=5e3, graze_deg=30
     if antenna is not None:
         rot = np.stack([N, E, U], 1)                                # simulator axes -> ECF
         zero = np.zeros((P, 2))
-        pvp.update(TxACX=xa @ rot.T, TxACY=ya @ rot.T, RcvACX=xa @ rot.T, RcvACY=ya @ rot.T, TxEB=zero, RcvEB=zero)
+        xb, yb = xa, ya
+        if block:                                                   # the block's boresight block further forward
+            rb = np.linalg.norm(bc - ant, axis=1)
+            zbb = unit(bc + np.outer(block * rb / np.sqrt(1.0 - block ** 2), [0.0, 1.0, 0.0]) - ant)
+            xb = unit(d - np.einsum('ij,ij->i', d, zbb)[:, None] * zbb)
+            yb = np.cross(zbb, xb)
+        pvp.update(TxACX=xb @ rot.T, TxACY=yb @ rot.T, RcvACX=xb @ rot.T, RcvACY=yb @ rot.T, TxEB=zero, RcvEB=zero)
         par.Antenna = NS(TxAPCId='APC', TxAPATId='PAT', RcvAPCId='APC', RcvAPATId='PAT')
         gain = XYZ([[0.0, 0.0, -antenna[1]], [0.0, 0.0, 0.0], [-antenna[0], 0.0, 0.0]])
         pat = NS(Identifier='PAT', EB=None, Array=NS(GainPoly=gain, AntGPId=None),
