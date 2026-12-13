@@ -290,9 +290,13 @@ def _vendor_center(sm, g):
     of aperture, and the pixel y meters along the columns from the scene center point, seen from the antenna at
     that time (Position.ARPPoly, matched to the pulses by its place along the track), has that sine there. A
     Capella sliding spotlight's centers of aperture move with the antenna's footprint, not with its SRPs. ->
-    ([P], a quadratic in the pulse number fitted over the scene's columns, what it was taken from), or (None, None)
-    where the SICD gives no centers of aperture that move along the track (one time for every pixel, as FastSAR's
-    own SICDs state).
+    ([P], a quadratic in the pulse number fitted over the scene's columns whose centers of aperture lie within the
+    pulses read, what it was taken from), or (None, None) where the SICD gives no centers of aperture that move
+    along the track (one time for every pixel, as FastSAR's own SICDs state) or none of them lies within the pulses
+    read. A column whose center of aperture lies outside them says nothing of the band on them: matched to the first
+    or the last pulse, its look from there, kilometers along the track, would tilt the fit (a read of 24,000 of the
+    129,543 pulses of a 13 s Capella stripmap holds 13 of 65 columns evenly spread over its SICD, and the fit over
+    all 65 put the band's center from -0.019 to +0.017 in sine across the read where the vendor's is at zero).
     A range and zero-Doppler grid (Grid.Type RGZERO) whose centers of aperture do not move, while its image
     formation block states a Doppler centroid of zero at the center of aperture (RMA.INCA.DopCentroidCOA with
     DopCentroidPoly zero), is taken at its word on the second: each pixel's band about its zero-Doppler time, the
@@ -313,15 +317,17 @@ def _vendor_center(sm, g):
     P = len(ant)
     d = np.gradient(ant, axis=0)
     d /= np.linalg.norm(d, axis=1, keepdims=True)
-    y = (np.linspace(0, nc - 1, 65) - col0) * cs
-    t = np.polynomial.polynomial.polyval2d(np.zeros_like(y), y, tc)
     flight = d[P // 2]
     along = ant @ flight
-    a_c = io.ecf_to_local(np.stack([np.polynomial.polynomial.polyval(t, c) for c in arp], -1), meta)
-    k = np.interp(a_c @ flight, along, np.arange(P, dtype=np.float64))
     if not np.all(np.diff(along) > 0):
         return None, None
-    if np.ptp(k) < 0.01 * P:
+    # the columns' centers of aperture, densely enough that a read of part of the collection still holds some
+    y = (np.linspace(0, nc - 1, 4097) - col0) * cs
+    t = np.polynomial.polynomial.polyval2d(np.zeros_like(y), y, tc)
+    a_c = io.ecf_to_local(np.stack([np.polynomial.polynomial.polyval(t, c) for c in arp], -1), meta)
+    s = a_c @ flight
+    # one center of aperture: less than a hundredth of the pulses read between the first and the last
+    if np.ptp(s) < 0.01 * P * (along[-1] - along[0]) / max(P - 1, 1):
         try:
             inca = sm.RMA.INCA
             zero = (str(sm.Grid.Type) == 'RGZERO' and bool(inca.DopCentroidCOA)
@@ -331,6 +337,14 @@ def _vendor_center(sm, g):
         # the pulses must reach each column's zero-Doppler time for the band to be there at all
         zero = zero and (cs * (nc - 1) < np.ptp(along))
         return (np.zeros(P), "zero Doppler, which the vendor SICD states for its centers of aperture") if zero else (None, None)
+    # the columns whose center of aperture lies within the pulses read, 65 of them at most, evenly spread (all
+    # columns: the 65 the fit always took)
+    inside = np.flatnonzero((s >= along[0]) & (s <= along[-1]))
+    if not inside.size:
+        return None, None
+    inside = inside[np.unique(np.round(np.linspace(0, inside.size - 1, 65)).astype(int))]
+    y = y[inside]
+    k = np.interp(s[inside], along, np.arange(P, dtype=np.float64))
     x = io.ecf_to_local(scp[None] + y[:, None] * cu[None], meta)
     i0 = np.clip(np.floor(k).astype(int), 0, P - 2)
     f = (k - i0)[:, None]
@@ -338,7 +352,7 @@ def _vendor_center(sm, g):
     u = x - a
     sc = np.einsum('ij,ij->i', u, dd) / (np.linalg.norm(u, axis=1) * np.linalg.norm(dd, axis=1))
     q = np.arange(P, dtype=np.float64) / P
-    return (np.polynomial.polynomial.polyval(q, np.polynomial.polynomial.polyfit(k / P, sc, 2)),
+    return (np.polynomial.polynomial.polyval(q, np.polynomial.polynomial.polyfit(k / P, sc, min(2, len(k) - 1))),
             "the vendor SICD's centers of aperture")
 
 

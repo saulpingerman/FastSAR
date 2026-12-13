@@ -39,6 +39,17 @@ their agreement with ESA's SLCs. Sentinel-1 EW stays experimental.
   exact backprojection gave the same lengths because it read the same grid. Read by 0.4.1, its twelve brightest
   returns are 0.35 to 0.65 m long. The passage of `docs/product-options.md` that explained them as specular is
   withdrawn.
+- `process_cphd` with a vendor's SICD (`sicd=`) of a stripmap or sliding spotlight misplaced the vendor's azimuth band
+  when only part of the collection's pulses was read (`reader_options=dict(pulses=...)`). The band's center at each
+  pulse is fitted to the SICD's centers of aperture (`Grid.TimeCOAPoly`) on 65 columns; they were spread over the
+  whole SICD, and a column whose center of aperture lies outside the pulses read was matched to the first or the last
+  pulse, where its look, kilometers along the track, tilted the fit. On a 13 s Capella stripmap of 2024 read over its
+  central 24,000 of 129,543 pulses, the center ran from -0.019 to +0.017 in sine across the read where the vendor's
+  lies at zero; the spread the vendor's band then asked for exceeded the Doppler band the PRF samples, and the product
+  held 0.53 cycles/m of the vendor's 0.76. The product's twelve brightest returns were 2.11 m long along the track,
+  against 1.52 m in Capella's image of the same ground. The fit now takes only the columns whose center of aperture
+  lies within the pulses read, and the same returns are 1.52 m long, as they are when the whole collection is read. A
+  read that holds every column's center of aperture is processed as before.
 
 - ERS raw data (experimental) is range-compressed at 4.18988e11 Hz/s (`raw.ERS_CHIRP_RATE`), whatever the leader
   annotates; `read_ers(chirp_rate=)` sets another. 0.4.0 used ESA's annotation, 4.17788e11 Hz/s, also for ASF's

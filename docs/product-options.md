@@ -1175,8 +1175,11 @@ pixel, about the pixel's center of aperture (`Grid.TimeCOAPoly`: the direction f
 that gives a pixel the vendor's band is narrower than ImpRespBW lambda / 2 by the ratio of the footprint's speed
 to the platform's; `form_cphd` itself takes ImpRespBW lambda / 2 about each SRP, as 0.2.0 did, which a sliding
 spotlight widens at a pixel by the inverse of that ratio. A SICD whose center of aperture does not move along
-the track (one time for every pixel) takes the beam center of the product without a SICD. The vendor's spacing
-is kept where it samples the band at the top of the frequency band, else 0.96 of the reciprocal of that band.
+the track (one time for every pixel) takes the beam center of the product without a SICD. The center is fitted
+on the SICD's columns whose center of aperture lies within the pulses read (`reader_options=dict(pulses=...)`
+reads part of a collection), and a read that holds none of them also takes the product's own beam center. The
+vendor's spacing is kept where it samples the band at the top of the frequency band, else 0.96 of the reciprocal
+of that band.
 A note beginning `azimuth band:` gives the band and its center, and another says where the band reaches pulses
 on which part of the area lies outside the Doppler band the PRF samples about the beam.
 
