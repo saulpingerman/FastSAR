@@ -84,7 +84,8 @@
   keep_image=True, image=None, progress=None, aux_cal=None, aux_ins=None, overlap='select', strip=1024, dem=None,
   aux_pp1=None, nadir=None, noise=False)`: the IW or
   EW bursts of a Sentinel-1 Level-0 product by exact backprojection, on the `'cpu'` or `'cuda'` backend
-  (experimental in 0.4.0; [sentinel1.md](sentinel1.md)). `nadir` overrides the convention of the elevation angle
+  (IW supported since 0.4.1, EW experimental; [sentinel1.md](sentinel1.md)).
+  `nadir` overrides the convention of the elevation angle
   ('geodetic' or 'geocentric'; default AUX_PP1's flag, else the mission's). `grid='ground'`: every complete burst of every subswath on one
   ground plane (`spacing` along and across the track, m), each pixel from the burst and subswath it lies most
   centrally in (`overlap='sum'` adds overlapping bursts coherently); with ESA's `aux_cal` and `aux_ins` products

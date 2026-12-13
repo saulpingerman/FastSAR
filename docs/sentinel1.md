@@ -5,10 +5,11 @@ ESA's Level-0 products: every complete burst of every subswath, by exact backpro
 by the steered beam that saw it. Stripmap and wave products are read as before (`io.read_sentinel1`, one swath
 at a time).
 
-IW and EW are experimental in 0.4.0. The reader, the kernels and the bursts' agreement with ESA's SLCs passed on
-datatakes that played no part in the development; subswath seams at high latitude, geolocation against corner
-reflectors outside the development, and products whose auxiliary files ESA has not published are still open
-([status and known limits](#status-and-known-limits)).
+IW is supported; it left "experimental" in 0.4.1. EW is experimental. In both modes the reader, the kernels and
+the bursts' agreement with ESA's SLCs passed on datatakes that played no part in the development, and on such IW
+datatakes FastSAR's images place surveyed corner reflectors within 0.7 m of their positions along the track
+([accuracy](#accuracy)). EW has no corner-reflector measurement yet, and Sentinel-1A EW seams at high latitude are
+open ([status and known limits](#status-and-known-limits)).
 
 ## What is supported
 
@@ -105,27 +106,70 @@ On the development datatakes (Sentinel-1A, 1C and 1D, IW and EW):
 
 - bursts on ESA's grid agree with ESA's SLCs at a median block coherence of 0.95 to 0.98 in IW and 0.975 to 0.987
   in EW, and at ESA's level along range and azimuth to 0.1 dB with all the calibration inputs;
-- surveyed corner reflectors at Rosamond and Oklahoma: the mean range offset of each pass is within 0.11 m of the
-  survey once the ionosphere's delay is allowed for, and every reflector lies within 0.6 m in azimuth;
+- surveyed corner reflectors at Rosamond and Oklahoma, three IW passes, measured with the code of 0.4.0: the mean
+  slant-range offset of each pass and subswath lies -0.11 to +0.10 m from the survey once the ionosphere's modeled
+  delay is removed (FastSAR's range constant was set on these passes), and the reflectors lie -0.57 to +0.88 m from
+  the survey along the track (the mean of each pass and subswath -0.46 to +0.63 m);
 - the median intensity step across a subswath seam of a beta-nought mosaic is within 0.3 dB on four IW datatakes
   and up to 0.5 dB on three EW datatakes, unweighted, and less under ESA's windows; with the noise floor
   subtracted, 19 of the 22 seams are within 0.2 dB, and ESA's own SLCs step by similar amounts where two
   subswaths image the same ground.
 
-Before the release, three draws of eight datatakes each that played no part in the development were formed and
-compared with ESA's SLCs (Sentinel-1A, 1C and 1D; IW and EW; corner-reflector sites in Alaska, Oklahoma and
-California, and land in Greenland, Canada, Svalbard, Japan and California). On all 24:
+Correction (2026-12-13): the 0.4.0 version of this page said that on these passes every reflector lay within 0.6 m
+in azimuth and that the mean range offset of each pass was within 0.11 m once the ionosphere is allowed for.
+Measured again with the code of 0.4.0, it is the mean of each pass and subswath that lies within 0.63 m along the
+track (-0.46 to +0.63 m); single reflectors lie up to 0.88 m off. The range figure holds on these passes, but they
+are the ones the range constant was set on; on the held-out passes below the means lie -0.13 to +0.26 m.
+
+### Held-out datatakes
+
+Before the release of 0.4.0, three draws of eight datatakes each that played no part in the development were formed
+and compared with ESA's SLCs (Sentinel-1A, 1C and 1D; 15 IW and 9 EW; corner-reflector sites in Alaska, Oklahoma
+and California, and land in Greenland, Canada, Svalbard, Japan and California). The Sentinel-1 code of 0.4.1 is
+that of 0.4.0. On all 24:
 
 - every burst of ESA's SLCs inside the Level-0 product was found, its timing within 0.031 ms;
 - the CPU and CUDA kernels agree with a float64 backprojection to -60.5 to -65.4 dB;
 - the first draw found an error in the internal delay estimate (up to 3.9 ns, which put one datatake's images
   1.1 m of range off ESA's SLCs) and the second an elevation angle counted from the wrong nadir for early
-  Sentinel-1C files; both are fixed in 0.4.0 (see the changelog).
+  Sentinel-1C files; both are fixed in 0.4.0 (see the changelog). On the 16 datatakes of the last two draws,
+  formed after the first fix, FastSAR's estimate of the internal delay is ESA's annotated delay to 0.07 ns.
 
-On the last draw, at the code of the release: bursts agree with ESA's SLCs at a median block coherence of 0.946 to
-0.985 on the seven datatakes whose auxiliary files are published, FastSAR's estimate of the internal delay is ESA's
-annotated delay to 0.07 ns on all eight, and six of seven datatakes keep every seam within 0.5 dB with the noise
-floor subtracted (the seventh: [below](#status-and-known-limits)).
+IW, on the ten datatakes of the last two draws:
+
+- bursts agree with ESA's SLCs at a median block coherence of 0.955 to 0.981 on seven, and of 0.946 to 0.980 on
+  the three whose manifests name an AUX_INS that ESA has not published, formed with its regeneration
+  ([calibration inputs](#calibration-inputs));
+- every subswath seam of the beta-nought mosaic steps by 0.32 dB or less (the median step, noise floor
+  subtracted), and by up to 0.48 dB on the three with the regenerated AUX_INS, the largest where ESA's own SLC
+  steps by 0.48 dB too; burst seams step by 0.07 to 0.15 dB.
+
+IW against surveyed corner reflectors, on all three draws, measured with the code of 0.4.0:
+
+- nine datatakes at Rosamond (California) and Oklahoma, Sentinel-1A, 1C and 1D, ascending and descending (113
+  reflector images in 15 subswaths): every reflector lies within 0.7 m of its surveyed position along the track
+  (-0.66 to +0.59 m), where ESA's SLCs of the same datatakes place them 0.2 to 5.5 m off. The mean slant-range
+  offset of each pass and subswath is +0.10 to +0.61 m, and -0.13 to +0.26 m once the ionosphere's modeled delay
+  (0.11 to 0.36 m on these passes; FastSAR does not correct it) is removed. FastSAR's 3 dB widths are 0.8 to 2.4%
+  narrower than ESA's along the track and within 1.6% of them across it, and its peak sidelobe ratios lie within
+  1.4 dB of ESA's.
+- The check set before the draws (mean offsets within 1.0 m along the track and 0.75 m in slant range, widths
+  within 5% and peak sidelobe ratios within 1.5 dB of ESA's) passed on eight of the nine. On the ninth, a
+  Sentinel-1D pass over Rosamond of May 2026, the mean width along the track in IW1 came out 0.88 of ESA's because
+  of one reflector beyond the last valid sample of ESA's burst, where ESA's own image is degraded: ESA's width there
+  is 39 m against 22 m at the other six reflectors, while FastSAR's is 21.3 to 21.7 m at all seven.
+- On three Sentinel-1C descending datatakes ESA's SLC does not reach the Rosamond array, so they have no reflector
+  measurement.
+
+EW, on the six datatakes of the last two draws:
+
+- bursts agree with ESA's SLCs at a median block coherence of 0.969 to 0.985;
+- on the last draw, formed with the code of 0.4.0, two of the three datatakes keep every seam within 0.5 dB with the
+  noise floor subtracted (the third: [below](#status-and-known-limits));
+- no corner reflector has been measured: at the Alaska array, the only reflector site of the EW draws, no
+  reflector stood out from its surroundings by the 25 dB the check asks for in any EW image (12 to 17 dB).
+
+### Wall times
 
 Wall times of `form_sentinel1` on a whole datatake, beta nought with the AUX files, a DEM and the noise floor
 (`noise=True`), the first datatake of a process left out:
@@ -140,17 +184,19 @@ An IW datatake of 34 bursts is 1.3 gigapixels at 10 by 4 m; on the workstation G
 
 ## Status and known limits
 
-- **Experimental.** The checks above passed but for the points below; the API may still change.
+- **IW is supported; EW is experimental.** EW passed the checks above but for the next two points, and its behavior
+  may still change.
 - Subswath seams at high latitude. On the last draw a Sentinel-1A EW datatake at 79 degrees north steps by +0.57 dB
   between EW4 and EW5 (ESA's own SLC +0.71 dB there). ESA reads Sentinel-1A's elevation patterns at the angle
   counted from the Earth's center, and FastSAR follows it; at high latitude that angle departs from the antenna's
   own, and Sentinel-1A EW mosaics, FastSAR's and ESA's, step by up to about 0.6 dB. `nadir='geodetic'` brought one
   such datatake's seams within 0.2 dB, against ESA's convention for Sentinel-1A; which is right is open.
-- Corner reflectors outside the development have not been measured: JPL's reflector server could not be reached
-  during any of the three draws. Geolocation rests on the development passes (above).
+- No EW corner reflector has been measured ([above](#held-out-datatakes)). EW geolocation rests on the reader and
+  former it shares with IW and on its agreement with ESA's SLCs.
 - Products whose manifest names an auxiliary file ESA has not published: pass the published regeneration
   ([above](#calibration-inputs)); this was checked on three datatakes, outside the registered checks.
 - No `jax` or `tpu` path: IW and EW form on `cpu` and `cuda` only (a TPU can run `fastsar.backproject(...,
   beam=)` on one burst's points, 321 to 353 s per IW burst on a v6e).
-- Ionosphere and solid-earth tides are not corrected; the troposphere model is on for the ground image and off on
-  ESA's SLC grid, as ESA's SLCs keep it.
+- Ionosphere and solid-earth tides are not corrected (the ionosphere added 0.11 to 0.36 m of slant range at the
+  held-out reflector passes); the troposphere model is on for the ground image and off on ESA's SLC grid, as ESA's
+  SLCs keep it.

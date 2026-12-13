@@ -9,6 +9,8 @@ FastSAR 0.4.1 reads the CPHD files of Capella's older processor, versions 2.45 t
 samples hold. Every release through 0.4.0 imaged these files compressed in range by a sixth about the scene
 reference point, and smeared the returns of their stripmaps and sliding spotlights along the track. It also
 compresses ERS echoes at a corrected chirp rate and warns when ERS-2 data needs its Doppler centroid given.
+Sentinel-1 IW is no longer experimental: its images now have corner-reflector checks on held-out datatakes beside
+their agreement with ESA's SLCs. Sentinel-1 EW stays experimental.
 
 ### Fixed
 
@@ -60,6 +62,31 @@ compresses ERS echoes at a corrected chirp rate and warns when ERS-2 data needs 
   are. Moving beams of 2.59 to 2.67 and of 3.20 focus; those of 3.0 to 3.9 and 3.16 to 3.19 have not been
   examined. The 2025 Capella stripmap of the release records (processor 3.13.0) is one of these files: its times
   and its errors against exact backprojection compare formers on the same samples and stand.
+
+### Changed
+
+- Sentinel-1 IW (`form_sentinel1`) is no longer experimental; EW stays experimental
+  ([docs/sentinel1.md](docs/sentinel1.md#accuracy)). The Sentinel-1 code is 0.4.0's. 0.4.0's release checks formed
+  15 IW datatakes held out from the development and compared them with ESA's SLCs, but could not measure them
+  against surveyed corner reflectors, since JPL's reflector server could not be reached. That
+  measurement is now made on the nine held-out IW datatakes at reflector sites (Rosamond, California, and
+  Oklahoma; Sentinel-1A, 1C and 1D, ascending and descending), with the code of 0.4.0: every reflector lies within
+  0.7 m of its surveyed position along the track (-0.66 to +0.59 m), where ESA's SLCs of the same datatakes place
+  them 0.2 to 5.5 m off, and the mean slant-range offset of each pass and subswath is -0.13 to +0.26 m once the
+  ionosphere's modeled delay is removed (0.11 to 0.36 m on these passes; FastSAR does not correct it). The check
+  set before the draws passed on eight of the nine. On the ninth FastSAR's mean width along the track came out 0.88
+  of ESA's because one reflector lay beyond the last valid sample of ESA's burst, where ESA's own image is degraded
+  (39 m wide along the track there, against 22 m at the other six); FastSAR's widths were 21.3 to 21.7 m at all
+  seven reflectors. On the ten IW datatakes formed after 0.4.0's internal-delay fix, bursts agree with ESA's SLCs
+  at a median block coherence of 0.946 to 0.981 and every subswath seam is within 0.5 dB. EW has no reflector
+  measurement (at the Alaska array no reflector stood 25 dB above its surroundings in any EW image), and
+  Sentinel-1A EW mosaics at high latitude step by up to about 0.6 dB at a seam, as ESA's do.
+- Correction to the notes of 0.4.0. Its Known issues, and `docs/sentinel1.md`, said that on the development passes
+  the mean range offset of each pass was within 0.11 m once the ionosphere's delay is allowed for and every
+  reflector within 0.6 m along the track. Measured again with the code of 0.4.0, it is the mean of each pass and
+  subswath that lies within 0.63 m along the track (-0.46 to +0.63 m); single reflectors lie -0.57 to +0.88 m from
+  the survey. The range means are -0.11 to +0.10 m on those passes, which set the range constant, and -0.13 to
+  +0.26 m on the held-out passes above.
 
 ## [0.4.0] - 2026-12-07
 
