@@ -14,6 +14,10 @@ read, and no longer centers a moving beam's band on an antenna boresight that th
 Sentinel-1 IW is no longer experimental: its images now have corner-reflector checks on held-out datatakes beside
 their agreement with ESA's SLCs. Sentinel-1 EW stays experimental.
 
+The README and the docs carry the 0.4.1 release records: the three Umbra collections and the five Capella
+collections on the six devices, re-recorded at the tag. Every image is bit for bit that of the 0.4.0 records, and
+the times are 0.4.0's within the differences between instances.
+
 ### Fixed
 
 - Older Capella CPHD files (Capella's processor 2.45 to 2.58, whose per-vector records are 280 bytes; in the open
