@@ -3,7 +3,7 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The date of a version is the day it
 was published on PyPI.
 
-## [0.4.1] - unreleased
+## [0.4.1] - 2026-12-14
 
 FastSAR 0.4.1 reads the CPHD files of Capella's older processor, versions 2.45 to 2.58, on the frequency grid their
 samples hold. Every release through 0.4.0 imaged these files compressed in range by a sixth about the scene
