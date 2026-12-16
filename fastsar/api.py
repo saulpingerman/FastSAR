@@ -351,7 +351,6 @@ class ImageFormer:
                  precision='float32', window=True, T='auto', levels=None, pmax=0.4, target_db=-40.0, aperture_weight=None,
                  ref=None, range_gate='auto', padded=None):
         from . import ffbp2
-        import warnings
         if padded is not None and not self._mosaic:
             _warnings.deprecated('ImageFormer(padded=): it is internal to patches.form_mosaic, whose plans it needs')
         self.ant = _check_positions(ant)
@@ -372,13 +371,13 @@ class ImageFormer:
             if self.backend == 'cuda' and precision == 'float16':
                 T, err = 32, ffbp2.final_phase_error(self.ant, fmax, nx, ny, spx, spy, e1, e2, 32)
                 if err > target_db:
-                    warnings.warn(f'cuda float16 needs T=32, predicted error {err:.1f} dB misses target {target_db:.1f} dB; '
-                                  "use precision='float32' for this geometry", _warnings.FastSARWarning)
+                    _warnings.warn(f'cuda float16 needs T=32, predicted error {err:.1f} dB misses target {target_db:.1f} dB; '
+                                   "use precision='float32' for this geometry")
             else:
                 T, err = ffbp2.choose_T(self.ant, fmax, nx, ny, spx, spy, e1, e2, target_db)
                 if err > target_db:
-                    warnings.warn(f'predicted error {err:.1f} dB at T={T} misses target {target_db:.1f} dB '
-                                  '(short range for this pixel size)', _warnings.FastSARWarning)
+                    _warnings.warn(f'predicted error {err:.1f} dB at T={T} misses target {target_db:.1f} dB '
+                                   '(short range for this pixel size)')
                 if self.backend == 'cpu' and T == 32 and platform.machine() in ('arm64', 'aarch64'):
                     # NEON's four lanes make the 32-pixel tile's final stage the slower one; 16 is also more accurate
                     T, err = 16, ffbp2.final_phase_error(self.ant, fmax, nx, ny, spx, spy, e1, e2, 16)

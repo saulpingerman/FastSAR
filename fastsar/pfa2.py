@@ -313,11 +313,10 @@ def geometry(col, nx, ny, spx, spy, taps=16, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0
     # aligned grid gave -27 dB, release 0.1.7); the vendors' image grids are aligned, other callers are warned
     tmid = float(t[P // 2])
     if abs(tmid) > np.tan(np.radians(2.0)):
-        import warnings
-        warnings.warn(f"polar format: the grid's range axis e2 is {abs(np.degrees(np.arctan(tmid))):.1f} degrees from the "
-                      f"mid-aperture line of sight in the image plane; the polar raster is taken about e2 and the image degrades "
-                      f"quickly with this angle. Rotate the grid so that e2 points along the line of sight (the vendors' image "
-                      f"grids do), or use algorithm='ffbp' or 'bp'", _warnings.FastSARWarning, stacklevel=3)
+        _warnings.warn(f"polar format: the grid's range axis e2 is {abs(np.degrees(np.arctan(tmid))):.1f} degrees from the "
+                       f"mid-aperture line of sight in the image plane; the polar raster is taken about e2 and the image degrades "
+                       f"quickly with this angle. Rotate the grid so that e2 points along the line of sight (the vendors' image "
+                       f"grids do), or use algorithm='ffbp' or 'bp'")
     p = np.arange(P)
     m = taps // 2
     rev = t[-1] < t[0]                              # pulses are taken in the order of increasing t
@@ -360,9 +359,8 @@ def geometry(col, nx, ny, spx, spy, taps=16, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0
         raise ValueError(f"support must be 'union' or 'inscribed', not {support!r}")
     nkr = int((kr_max - kr_min) / dkr) + 1
     if nkr > nfy:                                             # a band wider than the grid resolves: its center is kept
-        import warnings
-        warnings.warn(f'polar format: the range band ({nkr} samples) exceeds the {nfy}-sample raster of the grid; the central '
-                      f'{nfy} are kept, so the range resolution is limited by the pixel spacing', _warnings.FastSARWarning, stacklevel=3)
+        _warnings.warn(f'polar format: the range band ({nkr} samples) exceeds the {nfy}-sample raster of the grid; the central '
+                       f'{nfy} are kept, so the range resolution is limited by the pixel spacing')
         kr_min += ((nkr - nfy) // 2) * dkr
         nkr = nfy
         kr_max = kr_min + (nkr - 1) * dkr
@@ -372,10 +370,9 @@ def geometry(col, nx, ny, spx, spy, taps=16, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0
     ka_lo, ka_hi = kref * ta, kref * tb
     nka = int((ka_hi - ka_lo) / dka) + 1
     if nka > nfx:                                             # the aperture's azimuth band wider than the grid resolves
-        import warnings
-        warnings.warn(f'polar format: the azimuth band of the aperture ({nka} samples) exceeds the {nfx}-sample raster of '
-                      f'the grid; the central {nfx} are kept, so the azimuth resolution is limited by the pixel spacing '
-                      '(a finer spacing or a shorter aperture keeps the whole band)', _warnings.FastSARWarning, stacklevel=3)
+        _warnings.warn(f'polar format: the azimuth band of the aperture ({nka} samples) exceeds the {nfx}-sample raster of '
+                       f'the grid; the central {nfx} are kept, so the azimuth resolution is limited by the pixel spacing '
+                       '(a finer spacing or a shorter aperture keeps the whole band)')
         ka_lo += ((nka - nfx) // 2) * dka
         nka = nfx
     scale = C / (4.0 * math.pi * ur_r * col.df)

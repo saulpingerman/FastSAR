@@ -73,7 +73,6 @@ Formation onto the surface itself is the exact kernel's work: fastsar.backprojec
 """
 import math
 import os
-import warnings
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -81,7 +80,7 @@ import scipy.fft as sfft
 
 from . import _xp, planes
 from . import autofocus as af
-from ._warnings import FastSARWarning
+from ._warnings import FastSARWarning, warn as _warnings_warn
 
 C = 299792458.0
 
@@ -415,7 +414,7 @@ def focus(out, dem, *, order=None, block=None, post=None, tol=0.05, check=True):
         msg = (f"the DEM's median height over the image is {info['offset']:+.0f} m from the image plane (the scene "
                f"height the collection states), with a relief of {info['relief']:.0f} m: check the geoid offset "
                '(as_dem(geoid=): ellipsoid height = geoid height + undulation), the tile and the units')
-        warnings.warn(msg, TerrainWarning, stacklevel=2)
+        _warnings_warn(msg, TerrainWarning)
         notes.append('terrain: ' + msg)
     if hm['outside'] > 0:
         notes.append(f"terrain: {100 * hm['outside']:.1f}% of the image is outside the DEM and is left as it is")
