@@ -377,10 +377,11 @@ def test_slant_products_beyond_the_period(short_period, backend, request):
 # ------------------------------------------------------------------------- (d) backend='auto' on a TOA file
 
 def test_auto_backend_counts_the_cut_of_a_toa_file(swath, monkeypatch, request):
-    """The quick look's backend='auto' and form_image's for polar format go by the frequency samples of the cut, and
-    a TOA file's cut is the FX file's: the same backend, the same note on a TPU host, the same picture. (The
-    host's read of a TOA file transforms the whole vectors of the cut's pulses; the thresholds were measured on FX
-    files.)"""
+    """The quick look's backend='auto' goes by the work of the cut: an FX file's pulses by the samples it keeps, a
+    TOA file's pulses by the samples of their whole vectors, which its read converts and transforms (0.5.0; until
+    then the FX file's count, which kept a TOA quick look on the host of a GPU machine where the GPU forms it
+    faster). The cut itself and the picture are the FX file's. form_image's polar format goes by the history it is
+    given."""
     from fastsar import api
     request.getfixturevalue('jax_cpu')
     s = swath
@@ -395,11 +396,14 @@ def test_auto_backend_counts_the_cut_of_a_toa_file(swath, monkeypatch, request):
         mp.setattr(api, 'available_backends', lambda: ['tpu', 'cpu'])
         mp.setattr(quick, 'AUTO_CUDA_SAMPLES', 10 ** 15)
         mp.setattr(quick, 'AUTO_CUDA_FIRST_SAMPLES', 10 ** 15)
-        for path in (s['fx'], s['toa']):
+        whole = (a['cut']['pulses'][1] - a['cut']['pulses'][0]) * int(
+            io._open_cphd(s['toa']).cphd_meta.Data.Channels[0].NumSamples)
+        assert whole > count
+        for path, n in ((s['fx'], count), (s['toa'], whole)):
             out = fastsar.quicklook(path, size=128)
-            said = [n for n in out['notes'] if "backend 'auto': formed on the host's cores" in n]
+            said = [n_ for n_ in out['notes'] if "backend 'auto': formed on the host's cores" in n_]
             assert out['backend'] == 'cpu' and len(said) == 1, out['notes']
-            assert f'a cut of {count:.3g} samples' in said[0], said
+            assert f'a cut of {n:.3g} samples' in said[0], said
         took = []
         real = quick._pfa
         mp.setattr(quick, '_pfa', lambda *a_, **k: took.append(k['backend']) or real(*a_, **k))
