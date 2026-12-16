@@ -222,8 +222,8 @@ def test_errors(spot, monkeypatch):
     monkeypatch.setattr(_mem, 'host_available', lambda: 1e3)
     with pytest.raises(MemoryError, match='extent'):
         fastsar.form_cphd('spot.cphd', backend='cpu')
-    # troposphere=True on a file without a delay: read, with a note
-    _, meta = io.read_cphd('spot.cphd', meta=True, troposphere=True)
+    # troposphere='file' on a file without a delay: read, with a note
+    _, meta = io.read_cphd('spot.cphd', meta=True, troposphere='file')
     assert any('troposphere' in n for n in meta['notes']), meta['notes']
 
 
