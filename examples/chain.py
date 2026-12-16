@@ -2,7 +2,8 @@
 PNG quicklook of it.
 
     python examples/chain.py scene_CPHD.cphd out [--sicd scene_SICD.ntf] [--dem dem.tif --geoid 31.5] [--autofocus]
-    python examples/chain.py --simulate out          # writes a small simulated collection to out_sim.cphd first
+    python examples/chain.py --simulate out          # writes a small simulated collection to out_sim_CPHD.cphd
+                                                     # first (examples/_simulate.py)
 
 Writes out.nitf (SICD), out_db.tif and out_db.png. --looks sets the multilooking (along track, across track) before
 detection; --dem a DEM GeoTIFF for terrain correction, with --geoid the geoid's height above the ellipsoid at the
@@ -13,20 +14,7 @@ import argparse, time
 import numpy as np
 
 import fastsar
-from fastsar import products, sim
-
-
-def simulate(path):
-    """A 100 m spotlight scene at 6 km (0.5 m resolution): a 3 x 3 grid of point targets over weak clutter."""
-    rng = np.random.default_rng(0)
-    col = sim.make_collect(res=0.5, scene=100.0, r0=6e3, graze_deg=35.0)
-    g = np.linspace(-30.0, 30.0, 3)
-    pts = np.stack([*np.meshgrid(g, g), np.zeros((3, 3))], -1).reshape(-1, 3)
-    cl = np.concatenate([rng.uniform(-45, 45, (3000, 2)), np.zeros((3000, 1))], 1)
-    pos = np.concatenate([pts, cl])
-    amp = np.concatenate([np.full(9, 30.0), 0.5 * (rng.standard_normal(3000) + 1j * rng.standard_normal(3000))])
-    S = sum(sim.simulate_brute(col, pos[i:i + 50], amp[i:i + 50]) for i in range(0, len(pos), 50))
-    sim.write_cphd(path, col, S.astype(np.complex64), lat=40.7934, lon=-77.86, height=351.0, heading=30.0)
+from fastsar import products
 
 
 def main():
@@ -38,8 +26,10 @@ def main():
     ap.add_argument('--looks', type=int, nargs=2, default=(2, 2)); ap.add_argument('--spacing', type=float)
     a = ap.parse_args()
     if a.simulate:
-        a.cphd = a.out + '_sim.cphd'
-        simulate(a.cphd)
+        import _simulate
+        a.cphd = _simulate.spotlight(a.out + '_sim_CPHD.cphd')
+    elif not a.cphd:
+        ap.error('give a CPHD file, or --simulate')
     t = time.perf_counter()
     out = fastsar.form_cphd(a.cphd, sicd=a.sicd, backend=a.backend, autofocus=a.autofocus)
     img = out['image']
