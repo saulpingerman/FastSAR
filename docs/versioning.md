@@ -1,8 +1,8 @@
 # Versioning, deprecation and experimental features
 
 This policy takes force with FastSAR 1.0.0. FastSAR 0.5.0 is the candidate for 1.0's public API and already
-follows the deprecation rule below: every change it makes to a public name keeps the earlier call working, with a
-warning, through the rest of 0.x, and 1.0.0 removes those shims. [Migrating from 0.4 to 0.5](migrating.md) lists
+deprecates as the rule below does: every change it makes to a public name keeps the earlier call working, with a
+warning, through the rest of 0.x, and 1.0.0, the first major release, removes those shims. [Migrating from 0.4 to 0.5](migrating.md) lists
 them, with the line to write instead of each.
 
 ## Versions
@@ -50,7 +50,7 @@ behaviour available through an argument.
 Anything public that is to be removed or changed incompatibly is first deprecated in a minor release. It keeps
 working and warns with `fastsar.FastSARDeprecationWarning`, which names its replacement and the release that removes
 it, and it is listed under Deprecated in the changelog and in [api.md](api.md#deprecated). It warns through at least
-one minor release and is removed only in a major release.
+two minor releases (the one that deprecates it and the next) and is removed only in a major release after them.
 
 `FastSARDeprecationWarning` is a `DeprecationWarning` raised at the line of the caller's code. Python's default
 filters therefore show it in a script, at a notebook's prompt and under pytest, and hide it when the call comes from
