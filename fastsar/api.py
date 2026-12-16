@@ -745,7 +745,7 @@ class ImageFormer:
     def memory(self):
         """What full speed needs on this former's device and what is free: dict(backend, needed, available,
         full_speed, parts) in bytes (fastsar.memory)."""
-        isz = 4 if self.backend == 'cuda' and self.precision == 'float16' else 8
+        isz = 4 if self.backend in ('cuda', 'jax') and self.precision == 'float16' else 8
         need, parts = _mem.full_speed(self._plan, self._Kf, self.backend, isz)
         avail = _mem.device_available(self.backend)
         return dict(backend=self.backend, needed=need, available=avail, full_speed=need <= avail, parts=parts)
@@ -764,7 +764,10 @@ class ImageFormer:
             return False
         if os.environ.get('FASTSAR_JAX_STREAM') == '1':
             return True
-        return _mem.full_speed(self._plan, self._Kf, 'jax')[0] > _mem.device_available('jax')
+        return self._full_speed() > _mem.device_available('jax')
+
+    def _full_speed(self):
+        return _mem.full_speed(self._plan, self._Kf, 'jax', 4 if self.precision == 'float16' else 8)[0]
 
     def _raw(self, S):
         """A host history as given, checked for its shape and type (its samples are checked as they are read)."""
@@ -910,7 +913,7 @@ class ImageFormer:
                 _mem._warn(f'jax: for lack of device memory FastSAR streams the {_mem._gb(8.0 * S.shape[0] * S.shape[1])} '
                            f'phase history from host memory through the first level (blocks of {lay["R"]} pulses, '
                            f'{passes} pass{"es" if passes > 1 else ""} over the history)' + (f': {why}' if why else '')
-                           + f'; full speed needs about {_mem._gb(_mem.full_speed(self._plan, self._Kf, "jax")[0])} of '
+                           + f'; full speed needs about {_mem._gb(self._full_speed())} of '
                            f'device memory, {_mem._gb(max(avail, 0))} is free')
             self._streamed = dict(R=lay['R'], m=lay['m'], blocks=lay['blocks'], children=n, chunk=cb,
                                   passes=-(-self._plan['levels'][0]['C'] // n))

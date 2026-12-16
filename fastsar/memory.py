@@ -283,12 +283,22 @@ JAX_STREAM_SAMPLES = 1 << 26     # samples (pulses by range samples) a streamed 
                                  # time: the in-memory program's own pulse blocks (ffbp2.make_ffbp's budget)
 
 
-def jax_child_bytes(plan, K):
-    """Device bytes of one first-level child on the jax backend's program (one_tile) beside the history's planes:
-    its range-filtered pulses and output pulses, a pulse block's rotation and filtering (JAX_STREAM_SAMPLES samples
-    at about 24 bytes), and one child through the later levels."""
+JAX_HEADROOM = 0.75       # the share of the jax device's free memory the in-memory program's buffers may take: XLA's
+                          # allocator grows its pool in regions, and on a GPU a program whose buffers took 0.73 and 0.77
+                          # of JAX's limit ran out of memory where one with 0.56 did not (Capella spotlights of 17 and
+                          # 25 GB of planes, docs/performance.md)
+
+
+def jax_child_bytes(plan, K, isz=8):
+    """Device bytes of the jax backend's in-memory program (one_tile) beside the history's planes, isz bytes per
+    complex sample of its element-wise type: XLA schedules the rotations of a first-level child's pulse blocks
+    together, so the program holds about the rotated history: 1.1 times the planes, and about 20 bytes a sample of
+    one pulse block (JAX_STREAM_SAMPLES samples, 1.3 GB), from XLA's own count of the compiled program's temporaries on
+    a GPU (16.6 GB for the 16.9 GB of float32 planes of an 88,133-pulse spotlight, 20.7 GB for the 24.9 GB of a
+    242,865-pulse one, 10.1 and 11.0 GB at float16; 4.5 and 3.2 GB for the first 20,000 pulses); and one child through
+    the later levels."""
     lv = plan['levels'][0]
-    return 8.0 * lv['Ko'] * (2 * lv['P'] + lv['Po']) + 24.0 * min(JAX_STREAM_SAMPLES, lv['P'] * K) + 3.0 * cuda_rest(plan, 8)
+    return 1.1 * isz * lv['P'] * K + 20.0 * min(JAX_STREAM_SAMPLES, lv['P'] * K) + 3.0 * cuda_rest(plan, 8)
 
 
 def jax_stream_bytes(plan, K, lay, n, cb, isz=4, wsz=4):
@@ -320,10 +330,11 @@ def full_speed(plan, K, backend, isz=8):
         hist, groups = tpu_history_bytes(plan, K) + TPU_FIXED, min(TPU_GROUP, lv['C']) * child_bytes(plan, backend)
         return (hist + groups) / 0.95, dict(history=hist, first_level=groups, image=image)
     if backend == 'jax':
-        # the history's two float32 planes as they are uploaded (float16 planes are converted on the device) and one
-        # first-level child at a time; with less, the jax former streams the history from host memory
-        hist, child = 8.0 * lv['P'] * K, jax_child_bytes(plan, K)
-        return hist + child + 2 * image, dict(history=hist, first_level=child, image=2 * image)
+        # the history's planes (uploaded as float32, a float16 pair converted on the device) and one first-level child
+        # at a time, within JAX_HEADROOM of the free memory; with less, the jax former streams the history from host
+        hist, child = float(isz) * lv['P'] * K, jax_child_bytes(plan, K, isz)
+        total = max(8.0 * lv['P'] * K, hist + child) + 2 * image
+        return total / JAX_HEADROOM, dict(history=hist, first_level=child, image=2 * image)
     if backend == 'cuda':
         hist, groups = float(isz) * lv['P'] * K, min(CUDA_GROUP, lv['C']) * cuda_child(lv, isz, False)
         rest = float(cuda_rest(plan, isz)) if len(plan['levels']) > 1 else 0.0
