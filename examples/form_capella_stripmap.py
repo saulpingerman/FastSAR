@@ -2,6 +2,8 @@
 vendor's SICD (a range / zero-Doppler grid) and compare the two amplitude images.
 
     python examples/form_capella_stripmap.py scene_CPHD.cphd scene_SICD.ntf out [--size 512] [--backend cpu]
+    python examples/form_capella_stripmap.py --simulate out    # a small simulated stripmap and its SICD
+                                                               # (examples/_simulate.py), a 128-pixel crop
 
 The scene reference point of a stripmap CPHD moves with the beam; read_cphd re-references the phase history to the
 mid-aperture point, and each pulse's own point gives the beam center. The beam's extent along track is the azimuth
@@ -19,10 +21,17 @@ C = 299792458.0
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('cphd'); ap.add_argument('sicd'); ap.add_argument('out')
+    ap.add_argument('cphd', nargs='?'); ap.add_argument('sicd', nargs='?'); ap.add_argument('out')
     ap.add_argument('--size', type=int, default=512); ap.add_argument('--backend', default='cpu')
-    ap.add_argument('--spacing', type=float, default=0.35)
+    ap.add_argument('--spacing', type=float, default=0.35); ap.add_argument('--simulate', action='store_true')
     a = ap.parse_args()
+    if a.simulate:
+        import _simulate
+        a.cphd = _simulate.stripmap(a.out + '_sim_CPHD.cphd')
+        a.sicd = _simulate.vendor_sicd(a.cphd, a.out + '_sim_SICD.nitf', plane='ground')
+        a.size = min(a.size, 128)
+    elif not (a.cphd and a.sicd):
+        ap.error('give the CPHD and SICD files, or --simulate')
     col, meta = io.read_cphd(a.cphd, meta=True)
     S, ant, f0, df = col['S'], col['ant'], col['fmin'], col['df']
     P, K = S.shape

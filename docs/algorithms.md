@@ -61,9 +61,9 @@ reference at 4 km (`tests/test_accuracy.py`) the error falls by 12 dB per doubli
 runs the stages of the quick look below (each pulse gated to the scene's range bins and read at the raster's range
 wavenumbers, each range wavenumber gated to the scene's azimuth extent and read at the raster's azimuth
 wavenumbers at the pulses' own spacing, with no separate pulse resampling): in C++ on the `cpu` backend, in CUDA
-kernels on `cuda`, in compiled float32 programs on `jax` and `tpu`. `FASTSAR_PFA_PROGRAM=jax` takes the JAX program
-of `fastsar.pfa2` on every backend, the polar format of 0.3.0, which resamples the pulses, then the two axes by
-chirp-z transforms. The stages give the program's image at the program's scale, and are the closer of the two to
+kernels on `cuda`, in compiled float32 programs on `jax` and `tpu`. `FASTSAR_PFA_PROGRAM=jax` (deprecated, removed in
+1.0.0) takes the JAX program of 0.3.0's polar format on every backend, which resamples the pulses, then the two axes
+by chirp-z transforms. The stages give the program's image at the program's scale, and are the closer of the two to
 exact backprojection ([performance.md](performance.md#polar-format-by-stages)); on a ground-plane grid, where a
 meter of range is not a meter along the range axis, the program's image carries a phase that backprojection's does
 not, and the stages' image has backprojection's phase.

@@ -12,7 +12,8 @@ module fixtures included) is compared with `--max-rss-gb` (default: $FASTSAR_TES
 fails if it is above. A thread samples the memory five times a second and stops the process if it reaches 1.5
 times the limit, so that a runaway test cannot exhaust a shared machine (under pytest-xdist the worker is replaced
 and the test reported as crashed). `--max-rss-gb 0` turns both off. The terminal summary lists the peak of each
-module.
+module. macOS has no /proc: the peak there is the process's since it started (getrusage), which cannot be reset, so a
+test is charged with it only when the test raised it, and the watch reads that peak, not the current memory.
 
 Isolation. The former runner gave each script its own process. The modules now share one, so each undoes what it
 changes: environment variables and patched functions through monkeypatch, the stand-in CPHD reader of
@@ -182,11 +183,13 @@ def _hwm():
 
 
 def _reset_hwm():
+    """Resets the peak resident memory of this process; False where it cannot be reset (no /proc: macOS)."""
     try:
         with open('/proc/self/clear_refs', 'w') as fh:       # 5: reset the peak resident set size (Linux 4.0)
             fh.write('5')
+        return True
     except OSError:
-        pass
+        return False
 
 
 class _Watchdog:
@@ -195,7 +198,8 @@ class _Watchdog:
 
     def __init__(self, kill, config):
         self.kill, self.config, self.peak, self.test = kill, config, 0, None
-        if _proc_rss(os.getpid()) is not None:
+        self.proc = _proc_rss(os.getpid()) is not None
+        if self.proc or sys.platform == 'darwin':           # macOS: the peak (getrusage), children not counted
             threading.Thread(target=self._run, daemon=True, name='fastsar-rss').start()
 
     def reset(self, test):
@@ -204,7 +208,7 @@ class _Watchdog:
     def _run(self):
         ev = threading.Event()
         while not ev.wait(0.2):
-            r = _proc_rss(os.getpid()) or 0
+            r = (_proc_rss(os.getpid()) or 0) if self.proc else _hwm()
             self.peak = max(self.peak, r)
             if r >= self.kill:
                 try:                                    # past pytest's capture of the test's output
@@ -219,7 +223,8 @@ class _Watchdog:
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_protocol(item, nextitem):
-    _reset_hwm()
+    # where the peak cannot be reset, the peak before the test: the test's own peak is known only if it set a new one
+    item._fastsar_hwm0 = None if _reset_hwm() else _hwm()
     w = item.config._fastsar_watch
     if w is not None:
         w.reset(item.nodeid)
@@ -234,6 +239,8 @@ def pytest_runtest_makereport(item, call):
         return
     w = item.config._fastsar_watch
     peak = max(_hwm(), w.peak if w is not None else 0)
+    if getattr(item, '_fastsar_hwm0', None) is not None and peak <= item._fastsar_hwm0:
+        peak = 0                                            # set by an earlier test; this one's is below it
     rep.user_properties.append(('peak_rss_bytes', peak))
     cap = item.config._fastsar_cap
     if cap and peak > cap and rep.passed:
