@@ -386,23 +386,34 @@ threads of the same machine while other jobs ran; 0.4.x took 15 minutes on the C
 on 16 CPU threads. The backends agree to -80 dB. JAX compiles a handful of programs per scene (one per beam's
 profile shape and one per padded pulse count), however many bursts it has.
 
-Accuracy. Against surveyed corner reflectors at Rosamond (JPL's array; ten 2.4 m trihedrals facing descending
-passes) in three WB1 scenes of 2007, 2008 and 2010, imaged at 5 m with one range look: along the track -5.2, -3.4
-and about -0.4 m in the median, across the track +9.0, +6.9 and about +9.7 m farther from the radar (beams 2, 2
-and 1; the spread between reflectors 0.7 m). In slant range that is 3.4 to 4.4 m, of which the L-band ionosphere
-of each date (CODE's global maps) accounts for 2.9 to 3.2 m: FastSAR does not model the ionosphere, so a PALSAR
-image lies about 3 m of slant range (7 to 10 m of ground range) too far from the radar, and within about 1 m once
-the ionosphere is removed. Against the terrain (512-pixel tiles of the mosaic formed on the DEM, correlated with
-an image simulated from the DEM) the 2008 scene lies -0.9 m along the track and +13 m across it in the median of
-130 tiles: +28, +17, +10, +8 and 0 m in beams 1 to 5 against a reference that shades each pixel by its local
-incidence, and +17, +6.5, +7.0, +6.1 and -1.5 m against one that models layover and foreshortening (beams 2 to 4
-then match the ionosphere within 1 m; the steep near-range relief of beam 1 still biases the reference). The two
+Accuracy. Against surveyed corner reflectors at Rosamond (JPL's array; the ten 2.4 m trihedrals that face
+descending passes) in three WB1 scenes of 2007, 2008 and 2010, imaged at 5 m with one range look: along the track
++3.8, -1.1 and -1.6 m in the median (the 2007 scene's reflectors stand only 8 to 12 dB over their surroundings),
+across the track +9.8, +8.5 and +6.6 m farther from the radar (beams 1, 2 and 2; the spread between reflectors 0.6
+to 1.4 m). In slant range that is 3.2 to 4.2 m, of which the L-band ionosphere of each date (CODE's global maps)
+accounts for 2.9 to 3.2 m: FastSAR does not model the ionosphere, so a PALSAR image lies about 3 m of slant range
+(7 to 10 m of ground range) too far from the radar, and within 1.2 m once the ionosphere is removed. Until 0.5.0
+the reader timed each echo one pulse interval early, which put PALSAR images about 3 m behind their place along
+the track (`io.read_palsar` below). Against the terrain (512-pixel tiles of the mosaic formed on the DEM, correlated
+with an image simulated from the DEM) the 2008 scene lies +2.1 m along the track and +12.5 m across it in the
+median of 130 tiles: +28, +16, +9, +7 and 0 m in beams 1 to 5 against a reference that shades each pixel by its
+local incidence, and +17, +6.5, +6.7, +5.9 and -1.8 m against one that models layover and foreshortening (beams 2
+to 4 then match the ionosphere within 1 m; the steep near-range relief of beam 1 still biases the reference). The two
 WB1 scenes held out for 0.4.0 lie +1.0 and 0.0 m along and +9.3 and +11.5 m across the track (+17.3 and +23.2 m in
 the nearest beam) from the shaded terrain. FastSAR's PALSAR ScanSAR mosaics therefore lie within 15 m along and 35 m
 across the track of the terrain in the median of each beam at 50 m pixels, and within 10 m of surveyed reflectors.
-Against JAXA's level 1.5 images (zero height) they lie 41 m west and 25 to 30 m south in the median, the
+Against JAXA's level 1.5 images (zero height) they lie 41 m west and 25 to 31 m south in the median, the
 along-track part running from +75 m to -25 m across the 2008 swath; JAXA gives 70 m rms for the geometric accuracy
 of its ScanSAR products. The azimuth pattern model fits the looks to 0.2 to 0.6 dB in every beam.
+
+WB2. The 28 MHz ScanSAR mode reads and forms the same way (five beams in bursts of 480 to 698 lines, sampled at
+32 MHz). Two WB2 scenes were checked: ALPSRS218884000 (2010, mostly sea off southern Peru) and ALPSRS055654050
+(2007, the Altiplano). On the land scene the mosaic formed on the DEM lies -11 m east and +7 m north of the terrain
+in the median of 116 tiles (every beam within 30 m). JAXA's level 1.5 images of both scenes agree with the mosaics
+in content (151 and 189 tiles correlate) but lie 390 to 560 m along the track from them and from the terrain,
+growing from the nearest beam to the farthest the same way on both scenes: far beyond the 70 m rms JAXA gives for
+its ScanSAR products, so their geocoding, not FastSAR's, is off. The mosaics' along-track banding over sea is 0.1
+dB rms (the pattern normalization's noise), as with WB1.
 
 ## ERS-1 and ERS-2 raw (CEOS)
 
