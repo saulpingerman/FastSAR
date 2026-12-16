@@ -688,7 +688,8 @@ class ImageFormer:
         import jax
         from . import ffbp2
         runtime_error = _jax_runtime_error()
-        while True:
+        why = None              # the jax backend's reason to stream after all (outside the handlers: an exception's
+        while True:             # frames hold the device arrays of the failed attempt)
             if staged is not None and staged.fn is self._fn:
                 hre, him, scale = staged.hre, staged.him, staged.scale
                 staged = None
@@ -696,10 +697,11 @@ class ImageFormer:
                 staged = None
                 try:
                     hre, him, scale = self._upload(S)
-                except MemoryError as e:
+                except MemoryError:
                     if not self._can_stream():
                         raise
-                    return self._stream(S, raw=False, why='the upload of its planes ran out of device memory')
+                    why = 'the upload of its planes ran out of device memory'
+                    break
             try:
                 # dispatch is asynchronous: a device that runs out of memory may say so only when the result is read
                 re, im = jax.block_until_ready(self._fn(hre, him, self._arrs))
@@ -722,8 +724,8 @@ class ImageFormer:
                 ng = self._fn.stages['ng']          # the group the program runs (a divisor of the children)
                 if ng <= 1 and self._can_stream():
                     # the jax backend: the history from host memory instead, block by block through the first level
-                    del hre, him
-                    return self._stream(S, raw=False, why='the formation ran out of device memory')
+                    why = 'the formation ran out of device memory'
+                    break
                 if ng <= 1:
                     need = _mem.tpu_history_bytes(self._plan, self._Kf) + _mem.child_bytes(self._plan, 'tpu')
                     raise MemoryError(f'{self.backend}: the phase history ({_mem._gb(8.0 * self.P * self._Kf)} as float32 '
@@ -735,6 +737,9 @@ class ImageFormer:
                 _mem._warn(f'{self.backend}: out of device memory; retrying with first-level groups of '
                            f'{_mem._nchildren(self._fn.stages["ng"])} (slower); full speed needs about '
                            f'{_mem._gb(_mem.full_speed(self._plan, self._Kf, "tpu")[0])}')
+        if why is not None:
+            hre = him = None
+            return self._stream(S, raw=False, why=why)
         return ((np.asarray(re) + 1j * np.asarray(im)) * scale).astype(np.complex64)
 
     def memory(self):
