@@ -182,7 +182,7 @@ def test_small_gpu_gives_the_same_image(monkeypatch):
     rd = (cp.asarray(ramp), cp.asarray(ramp.conj()))
     cases = (dict(), dict(joint=False), dict(axes=(0,)), dict(oversample=3, axes=(1, 0, 1, 0)), dict(axes=(1,)))
     refs = [weighting.sva(x, **kw) for kw in cases]
-    ramped = _xp.host(weighting.sva(cp.asarray(x), inplace=True, _cuda=(rd,)))
+    ramped = _xp.host(weighting._sva(cp.asarray(x), inplace=True, _cuda=(rd,)))
     assert np.abs(ramped - weighting.sva(x * ramp) * ramp.conj()).max() <= 1e-5 * np.abs(x).max()
     monkeypatch.setenv('FASTSAR_CUDA_BLOCK_MB', '0.05')             # slabs of one to seven rows
     for kw, ref in zip(cases, refs):
@@ -191,11 +191,11 @@ def test_small_gpu_gives_the_same_image(monkeypatch):
         assert y is not w and np.array_equal(_xp.host(y), ref) and np.array_equal(_xp.host(w), x), kw
         assert weighting.sva(w, inplace=True, **kw) is w and np.array_equal(_xp.host(w), ref), kw
         h = x.copy()
-        assert weighting.sva(h, inplace=True, _cuda=(), **kw) is h and np.array_equal(h, ref), kw
+        assert weighting._sva(h, inplace=True, _cuda=(), **kw) is h and np.array_equal(h, ref), kw
     for put in (cp.asarray, np.array):
-        y = weighting.sva(put(x), inplace=True, _cuda=(rd,))
+        y = weighting._sva(put(x), inplace=True, _cuda=(rd,))
         assert np.array_equal(_xp.host(y), ramped)
-    y = weighting.sva(x.copy(), inplace=True, _cuda=((rd[0], None),))
+    y = weighting._sva(x.copy(), inplace=True, _cuda=((rd[0], None),))
     assert np.array_equal(y, _xp.host(weighting.sva(cp.asarray(x) * rd[0])))
 
 
@@ -217,11 +217,11 @@ def test_sva_jax_image_on_the_host(monkeypatch):
                 monkeypatch.setenv('FASTSAR_JAX_BLOCK_MB', mb)
             for src in (np.array, jnp.asarray):
                 for where in ('host', 'device'):
-                    got = weighting.sva(src(x), 2, axes=axes, _jax=(None, None, where))
+                    got = weighting._sva(src(x), 2, axes=axes, _jax=(None, None, where))
                     assert _xp.kind(got) == ('numpy' if where == 'host' else 'jax')
                     assert _same_sva(_xp.host(got), ref, x)
-                    got = _xp.host(weighting.sva(src(x), 2, axes=axes, _jax=(r, r.conj(), where)))
+                    got = _xp.host(weighting._sva(src(x), 2, axes=axes, _jax=(r, r.conj(), where)))
                     assert not got[x == 0].any() and np.abs(got - ramped).max() < 1e-5
     monkeypatch.setenv('FASTSAR_JAX_BLOCK_MB', '0.001')
     with pytest.raises(MemoryError, match='apodization on the JAX device'):
-        weighting.sva(x.copy(), 2, _jax=(None, None, 'host'))
+        weighting._sva(x.copy(), 2, _jax=(None, None, 'host'))

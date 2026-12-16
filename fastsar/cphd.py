@@ -38,6 +38,7 @@ form_image take the samples as periodic.
 import numpy as np
 
 from . import io
+from . import _warnings
 
 C = 299792458.0
 
@@ -48,7 +49,7 @@ def _taylor(n):
 
 
 def _sicd_meta(sicd):
-    """The vendor SICD's metadata (fastsar._sicdxml.SICD) from a path (NITF, or .xml: the metadata alone, as ICEYE
+    """The vendor SICD's metadata (io.SICDMetadata) from a path (NITF, or .xml: the metadata alone, as ICEYE
     publishes it beside the image), XML, or a metadata object; None for None."""
     if sicd is None:
         return None
@@ -181,8 +182,8 @@ def _range_window(img, wcen, width, ant, origin, nx, ny, spx, spy, e1, e2, cente
 
 def form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spacing=None, channel=0, patch=1024,
               azimuth_fraction=0.8, extent=None, height=None, precision='float32', target_db=-40.0, info=None,
-              autofocus=False, troposphere=None, reader_options=None, axes='track', aperture='auto',
-              azimuth_window=None, band=None, grid=None, shift=None, range_gate='auto', _plan=None):
+              autofocus=False, troposphere='auto', reader_options=None, axes='track', aperture='auto',
+              azimuth_window=None, band=None, grid=None, shift=None, range_gate='auto'):
     """Form the image of a CPHD collection (see the module docstring).
 
     cphd: path. sicd: the vendor's SICD (path, .xml metadata, or SICD metadata) for the footprint, spacing and
@@ -193,10 +194,11 @@ def form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spac
     CPHD's image area reference point; a scatterer at another height appears displaced in range). patch:
     mosaic patch size in pixels. info: a list that receives one dict per mosaic patch. autofocus: phase gradient
     autofocus (fastsar.autofocus.autofocus, two rounds; spotlight only), which forms the image three times.
-    troposphere: remove the per-pulse troposphere delay the file gives (io.read_cphd; default: when nonzero, and for
-    an ICEYE file, which gives none, the standard atmosphere's; a raw collection's readers remove the standard
-    atmosphere's by default, None keeps it); 'model' removes a standard-atmosphere delay instead; False keeps the
-    delay.
+    troposphere: the troposphere's delay removed from the echoes (io.read_cphd): 'auto' (default) the delay a CPHD
+        file gives per pulse (none where it gives none, but a standard atmosphere's for an ICEYE file, which gives
+        none while ICEYE's images include it) and a standard atmosphere's for raw data; 'file' the file's
+        (with a note where it gives none); 'model' a standard atmosphere's (io.troposphere_delay), for files that
+        give none (ICEYE); False none. (None, which meant 'auto', is deprecated.)
     reader_options: a dict of further keyword arguments for the reader of this file type (io.read_collection), such as
         pulses=(first, last) or polarization for the raw-data readers, or ref_freq for a CPHD 0.3 file with
         RefFreqIndex set (io.read_cphd).
@@ -235,6 +237,15 @@ def form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spac
     source (the file) and form_options (the arguments that form it again)). Pixel (i, j) lies at
     origin + i spx e1 + j spy e2 in the local frame (io.local_to_ecf for ECF; products.geolocate for latitude and
     longitude)."""
+    return _form_cphd(**locals())
+
+
+def _form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spacing=None, channel=0, patch=1024,
+               azimuth_fraction=0.8, extent=None, height=None, precision='float32', target_db=-40.0, info=None,
+               autofocus=False, troposphere='auto', reader_options=None, axes='track', aperture='auto',
+               azimuth_window=None, band=None, grid=None, shift=None, range_gate='auto', _plan=None):
+    """form_cphd's work. _plan: a caller's own grid (process_cphd, stack.process_stack): a function of the
+    collection's geometry returning a dict of the grid's settings, or None."""
     from .api import ImageFormer, _backend
     from . import patches
     if mode not in ('auto', 'spotlight', 'moving'):
@@ -253,9 +264,11 @@ def form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spac
             raise ValueError(f'{n} must be one or two positive lengths in meters, got {v!r}')
     if extent is not None and np.size(extent) != 2:
         raise ValueError(f'extent must be (along track, across track) in meters, got {extent!r}')
-    kw = dict(channel=channel, meta=True, height=height)
-    if troposphere is not None:                   # else each reader's default: the file's delay (CPHD), the model (raw)
-        kw['troposphere'] = troposphere
+    troposphere = _warnings.troposphere(troposphere, 'auto', 'form_cphd')
+    if troposphere not in ('auto', 'file', 'model', False):
+        raise ValueError(f"troposphere must be 'auto', 'file', 'model' or False, not {troposphere!r}")
+    # 'auto': each reader's own: the file's delay (CPHD), the standard atmosphere's (raw data)
+    kw = dict(channel=channel, meta=True, height=height, troposphere=troposphere)
     kw.update(reader_options or {})
     if band is not None and (np.ndim(band) not in (1, 2) or np.shape(band)[-1] != 2 or not np.all(np.isfinite(band))
                              or np.min(band) <= 0 or np.any(np.diff(np.asarray(band, np.float64), axis=-1) <= 0)):

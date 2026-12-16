@@ -357,7 +357,7 @@ from September 2026 (products processed in August 2026 carry -53.24 m for A; the
 the file has them. The L0B's own orbit is a forecast (`orbitType` FOE), 10 m off radially on a September 2026 pass,
 which moves an image 14 m in ground range; `read_nisar(orbit=)` takes JPL's medium or precise orbit from an RSLC or
 GCOV product of the pass instead (or state vectors given). The standard atmosphere's delay is removed by default
-(`troposphere='model'`; JPL's processor applies a dry troposphere model); `troposphere=None` keeps it.
+(`troposphere='model'`; JPL's processor applies a dry troposphere model); `troposphere=False` keeps it.
 
 Checked against the surveyed corner reflectors of JPL's Rosamond calibration site (eleven 2.4 m trihedrals facing
 the pass) on NISAR's descending track 13 of 2026-09-19, each reflector imaged by exact backprojection on a 1 m
@@ -569,7 +569,7 @@ calibration found against surveyed corner reflectors (`sentinel1.echo_delay_corr
 [sentinel1.md](sentinel1.md)). The packets' position records agree with ESA's precise orbit to 1.4 m on a 2014 San
 Francisco stripmap datatake; `read_sentinel1(orbit=)` takes an ESA orbit file (AUX_POEORB or
 AUX_RESORB, `sentinel1.orbit_from_file`) or state vectors instead. The standard atmosphere's delay is removed by
-default (`troposphere=None` keeps it, as ESA's products do).
+default (`troposphere=False` keeps it, as ESA's products do).
 
 Checked against ESA's SLC of the same datatake in the SLC's own coordinates (each SLC pixel's zero-Doppler time and
 slant range mapped to a ground point through ESA's annotation, our image formed on those points by exact

@@ -11,12 +11,19 @@ from dataclasses import dataclass
 
 import numpy as np
 from . import _deps
+from . import _warnings
+
+__all__ = ['Collect', 'make_collect', 'simulate', 'simulate_brute', 'add_noise', 'enu_axes', 'to_ecf', 'from_ecf',
+           'beam_gain', 'write_cphd', 'write_nisar', 'write_palsar', 'write_palsar_scansar', 'write_ers',
+           'write_radarsat1', 'write_sentinel1', 'write_sentinel1_tops']
 
 C = 299792458.0
 
 
 @dataclass
 class Collect:
+    """A simulated spotlight collection (make_collect builds one): the frequency grid fmin + k df, k < K, the antenna
+    positions ant [P, 3] (m) and the nominal resolution res (m)."""
     fmin: float          # Hz, frequency of sample k=0
     df: float            # Hz, frequency step
     K: int               # frequency samples per pulse
@@ -42,7 +49,8 @@ def _even(n):
     return n + (n % 2)
 
 
-def make_collect(res=0.3, scene=150.0, r0=10e3, graze_deg=30.0, fc=9.6e9,
+@_warnings.positional_options('res', 'scene', 'r0', 'graze_deg', 'fc', 'margin', 'offset')
+def make_collect(*, res=0.3, scene=150.0, r0=10e3, graze_deg=30.0, fc=9.6e9,
                  margin=1.25, offset=(0.0, 0.0, 0.0)):
     """Broadside linear-track spotlight collect looking along +x.
 
@@ -105,6 +113,8 @@ def simulate_brute(col, pos, amp):
 
 
 def add_noise(S, sigma, rng):
+    """S plus circular complex white Gaussian noise of standard deviation sigma per sample (sigma^2 / 2 per real
+    channel), drawn from rng (numpy.random.Generator)."""
     n = rng.standard_normal(S.shape) + 1j * rng.standard_normal(S.shape)
     return S + (sigma / np.sqrt(2.0)) * n
 
@@ -193,7 +203,9 @@ def beam_gain(col, pos, beam):
     return 10.0 ** (0.1 * g) * (np.linalg.norm(ant, axis=1)[:, None] / r) ** 2
 
 
-def write_cphd(path, col, S, lat, lon, height=0.0, heading=0.0, speed=200.0, srp=None, scene=None, pol='VV',
+@_warnings.positional_options('speed', 'srp', 'scene', 'pol', 'start', 'tropo', 'pt_ref', 'pn_ref', 'beam',
+                              'boresight', 'domain', 'sample_format', 'sgn', 'toa_samples', 'toa_osr')
+def write_cphd(path, col, S, lat, lon, height=0.0, heading=0.0, *, speed=200.0, srp=None, scene=None, pol='VV',
                start='2026-01-01T00:00:00.000000Z', tropo=0.0, pt_ref=None, pn_ref=None, beam=None,
                boresight=(0.0, 0.0), domain='FX', sample_format='CF8', sgn=-1, toa_samples=None, toa_osr=1.25):
     """Write a simulated phase history S [Np, K] (this module's convention: compensated to the scene center, phase
@@ -368,7 +380,9 @@ def raw_echoes(col, pos, amp, fs, chirp, r_near, n, lat, lon, height=0.0, headin
     return out
 
 
-def write_nisar(path, col, pos, amp, lat, lon, height=0.0, heading=0.0, speed=7500.0, bandwidth=None, fs=None,
+@_warnings.positional_options('speed', 'bandwidth', 'fs', 'chirp_duration', 'r_margin', 'pol', 'frequency', 'epoch',
+                              'range_delay', 'dither', 'troposphere')
+def write_nisar(path, col, pos, amp, lat, lon, height=0.0, heading=0.0, *, speed=7500.0, bandwidth=None, fs=None,
                 chirp_duration=10e-6, r_margin=200.0, pol='HH', frequency='A', epoch='2026-01-01T00:00:00', range_delay=None,
                 dither=0.0, troposphere=True):
     """Write a NISAR L0B RRSD look-alike (HDF5) of scatterers pos [N, 3] (simulator frame) with amplitudes amp:
@@ -455,8 +469,9 @@ def write_nisar(path, col, pos, amp, lat, lon, height=0.0, heading=0.0, speed=75
     return dict(fs=fs, chirp=chirp, r_near=r_near, n=n, tx=ant, times=t)
 
 
-
-def write_palsar(directory, col, pos, amp, lat, lon, height=0.0, heading=0.0, speed=7500.0, bandwidth=None, fs=None,
+@_warnings.positional_options('speed', 'bandwidth', 'fs', 'chirp_duration', 'r_margin', 'pol', 'scene_id',
+                              'troposphere')
+def write_palsar(directory, col, pos, amp, lat, lon, height=0.0, heading=0.0, *, speed=7500.0, bandwidth=None, fs=None,
                  chirp_duration=27e-6, r_margin=200.0, pol='HH', scene_id='SIMULATED', troposphere=True):
     """Write an ALOS PALSAR level 1.0 look-alike (CEOS: LED- leader and IMG- image files in the directory) of
     scatterers pos [N, 3] (simulator frame): the raw echoes of a linear FM chirp (bandwidth default the
@@ -549,8 +564,10 @@ def write_palsar(directory, col, pos, amp, lat, lon, height=0.0, heading=0.0, sp
     return dict(fs=fs, chirp=chirp, r_near=r_near, n=n, tx=ant, times=t, sv_time=ts)
 
 
-
-def write_palsar_scansar(directory, pos, amp, lat, lon, height=0.0, heading=0.0, beams=None, cycles=12, speed=7500.0,
+@_warnings.positional_options('beams', 'cycles', 'speed', 'altitude', 'ground_range', 'bandwidth', 'fs',
+                              'chirp_duration', 'wavelength', 'antenna_length', 'pol', 'scene_id', 'troposphere',
+                              'junk')
+def write_palsar_scansar(directory, pos, amp, lat, lon, height=0.0, heading=0.0, *, beams=None, cycles=12, speed=7500.0,
                          altitude=100e3, ground_range=100e3, bandwidth=14e6, fs=16e6, chirp_duration=27e-6, wavelength=0.2360571,
                          antenna_length=8.9, pol='HH', scene_id='SIMSCANSAR', troposphere=True, junk=True):
     """Write an ALOS PALSAR ScanSAR (WB1) level 1.0 look-alike (CEOS: LED- leader and IMG- image files in the
@@ -731,7 +748,9 @@ def _ceos_d(v, w=22):
     return f'{v / 10.0 ** e:.15f}D{e:+03d}'.rjust(w)
 
 
-def write_ers(directory, col, pos, amp, lat, lon, height=0.0, heading=0.0, flavor='esa', prf=1679.9, missing=(), swst_step=None,
+@_warnings.positional_options('flavor', 'prf', 'missing', 'swst_step', 'r_margin', 'troposphere', 'name',
+                              'clock_code', 'corrupt', 'day')
+def write_ers(directory, col, pos, amp, lat, lon, height=0.0, heading=0.0, *, flavor='esa', prf=1679.9, missing=(), swst_step=None,
               r_margin=1500.0, troposphere=True, name=None, clock_code=1228527366, corrupt=(), day=None):
     """Write an ERS-1/2 SAR raw (CEOS) look-alike of scatterers pos [N, 3] (simulator frame) under the track of the
     collection col (its antenna positions, one per pulse, flown at the PRF nearest `prf` that the PRI code can hold):
@@ -889,7 +908,9 @@ def write_ers(directory, col, pos, amp, lat, lon, height=0.0, heading=0.0, flavo
                 leader=os.path.join(directory, led_name))
 
 
-def write_radarsat1(directory, col, pos, amp, lat, lon, height=0.0, heading=0.0, beam=17, prf=1257.0, samples=6000, missing=(),
+@_warnings.positional_options('beam', 'prf', 'samples', 'missing', 'agc', 'start_step', 'beams', 'r_margin',
+                              'troposphere', 'replica_first', 'dense_orbit')
+def write_radarsat1(directory, col, pos, amp, lat, lon, height=0.0, heading=0.0, *, beam=17, prf=1257.0, samples=6000, missing=(),
                     agc=(8, None), start_step=None, beams=1, r_margin=1500.0, troposphere=True, replica_first=6, dense_orbit=True):
     """Write a RADARSAT-1 raw signal product look-alike (CEOS, as the Canadian processing facility's RAW product:
     dat_01.001 and lea_01.001 in the directory) of scatterers pos [N, 3] (simulator frame) under the track of the
@@ -1006,7 +1027,10 @@ def write_radarsat1(directory, col, pos, amp, lat, lon, height=0.0, heading=0.0,
                 rate=rate, attenuation=att)
 
 
-def write_sentinel1(path, col, pos, amp, lat, lon, height=0.0, heading=0.0, speed=7500.0, bandwidth=None, range_decimation=0,
+@_warnings.positional_options('speed', 'bandwidth', 'range_decimation', 'chirp_duration', 'r_margin', 'rank', 'pol',
+                              'swath', 'gps_start', 'internal_delay', 'cal_packets', 'troposphere', 'bursts', 'aba',
+                              'gain')
+def write_sentinel1(path, col, pos, amp, lat, lon, height=0.0, heading=0.0, *, speed=7500.0, bandwidth=None, range_decimation=0,
                     chirp_duration=20e-6, r_margin=200.0, rank=None, pol='HH', swath=1, gps_start=1.4e9, internal_delay=433e-9,
                     cal_packets=4, troposphere=True, bursts=None, aba=None, gain=None):
     """Write a Sentinel-1 Level-0 measurement file look-alike of scatterers pos [N, 3] (simulator frame): one
@@ -1130,7 +1154,9 @@ def write_sentinel1(path, col, pos, amp, lat, lon, height=0.0, heading=0.0, spee
     return dict(fs=fs, chirp=chirp, n=n, tx=ant, times=t - rank * pri, tau0=tau0, rank=rank, pri=pri)
 
 
-def write_sentinel1_tops(path, pos, amp, lat, lon, height=0.0, heading=0.0, r0=850e3, graze_deg=48.0, speed=7500.0, prf=1450.0,
+@_warnings.positional_options('r0', 'graze_deg', 'speed', 'prf', 'bandwidth', 'bursts', 'gap', 'steering_rate_deg',
+                              'antenna_length')
+def write_sentinel1_tops(path, pos, amp, lat, lon, height=0.0, heading=0.0, *, r0=850e3, graze_deg=48.0, speed=7500.0, prf=1450.0,
                          bandwidth=40e6, bursts=((11, 400),), gap=0, steering_rate_deg=1.0, antenna_length=12.3, **kw):
     """An IW (TOPS) Level-0 look-alike of scatterers pos [N, 3] (simulator frame): a straight track at `speed` m/s
     whose mid point lies at slant range r0 and grazing angle graze_deg from the scene center, pulses at the PRF, and

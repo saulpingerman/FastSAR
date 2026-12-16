@@ -42,6 +42,7 @@ import scipy.fft as _sfft
 
 from . import _xp
 from .sim import C
+from . import _warnings
 
 __all__ = ['pga', 'pulse_bins', 'deramp_phase', 'autofocus', 'quadratic', 'spatially_variant', 'image_autofocus']
 
@@ -53,7 +54,9 @@ def _detrend(phi, x, w=None):
     return phi - A @ np.linalg.lstsq(A * s[:, None], phi * s, rcond=None)[0]
 
 
-def pga(img, iterations=20, tol=0.005, method='ml', win_db=10.0, min_win=8, win_scale=1.5, shrink=0.7, lines=0.3, band_db=30.0):
+@_warnings.positional_options('iterations', 'tol', 'method', 'win_db', 'min_win', 'win_scale', 'shrink', 'lines',
+                              'band_db')
+def pga(img, *, iterations=20, tol=0.005, method='ml', win_db=10.0, min_win=8, win_scale=1.5, shrink=0.7, lines=0.3, band_db=30.0):
     """Phase gradient autofocus along axis 0 (azimuth) of a complex image [nx, ny] in the polar-format convention
     (a backprojection image deramped first; see deramp_phase).
 
@@ -121,7 +124,8 @@ def deramp_phase(ant, fmin, df, K, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0
     return 4 * np.pi * (float(fmin) + (int(K) // 2) * float(df)) / C * (np.linalg.norm(x - a, axis=-1) - r + x @ a / r)
 
 
-def autofocus(S, ant, fmin, df, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), rounds=2, pga_kwargs=None,
+@_warnings.positional_options('rounds', 'pga_kwargs')
+def autofocus(S, ant, fmin, df, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), *, rounds=2, pga_kwargs=None,
               **form_kwargs):
     """Autofocus a phase history: form the image (factorized backprojection), deramp it, run pga, map its estimate
     onto pulses, multiply S by exp(-j phi_p) and re-form; `rounds` times, each adding to phi_p. form_kwargs go to

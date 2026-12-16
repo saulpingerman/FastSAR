@@ -12,6 +12,9 @@ import pytest
 import fastsar
 from fastsar import sim
 
+# FASTSAR_PFA_PROGRAM=jax, which these tests cover until 1.0.0 removes it, is deprecated
+pytestmark = pytest.mark.filterwarnings('ignore::fastsar.FastSARDeprecationWarning')
+
 GRID = dict(nx=128, ny=128, spx=0.5, spy=0.5, e1=(0.0, 1.0, 0.0), e2=(1.0, 0.0, 0.0))
 
 

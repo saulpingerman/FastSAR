@@ -38,6 +38,9 @@ import time
 import numpy as np
 
 from . import io
+from . import _warnings
+
+__all__ = ['form_scansar', 'burst_power', 'footprint', 'pattern']
 
 C = 299792458.0
 ANTENNA_LENGTH = {'ALOS': 8.9}          # m, azimuth length of the antenna, by collector
@@ -142,7 +145,8 @@ def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams
     looks; row 0 north), transform (affine: rasterio's Affine, or its six coefficients without rasterio; pixel
     corners), crs, looks [rows, cols] float32 (the sum of the pattern weights of the looks), beam [rows, cols] int8
     (the beam with the largest weight, 0 none), profiles ({beam: dict(range, db, fit, offset)}), bursts (the entries
-    formed, each with seconds and pixels), notes, meta (collector, scene, polarization, wavelength), seconds)."""
+    formed, each with seconds and pixels), notes, meta (collector, scene, polarization, wavelength), timing (seconds:
+    total), and seconds, the same total (deprecated: read timing['total'])."""
     t_start = time.time()
     if reader is None:
         list_bursts = lambda p: io.palsar_bursts(p, polarization)
@@ -353,7 +357,9 @@ def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams
         transform = coef
     if flatten:
         notes.append('beams flattened by fitted range profiles and leveled in their overlaps (empirical, not a calibration)')
-    return dict(data=data, transform=transform, crs=crs, looks=looks, beam=beam, profiles=profiles, bursts=done, notes=notes,
-                meta=dict(collector=meta0.get('collector'), scene=meta0.get('core_name'), polarization=meta0.get('polarization'),
-                          wavelength=lam, start=meta0.get('start'), antenna_length=La),
-                seconds=time.time() - t_start)
+    total = time.time() - t_start
+    return _warnings.DeprecatedKeys(dict(
+        data=data, transform=transform, crs=crs, looks=looks, beam=beam, profiles=profiles, bursts=done, notes=notes,
+        meta=dict(collector=meta0.get('collector'), scene=meta0.get('core_name'), polarization=meta0.get('polarization'),
+                  wavelength=lam, start=meta0.get('start'), antenna_length=La),
+        timing=dict(total=total), seconds=total), old=dict(seconds="out['timing']['total']"))

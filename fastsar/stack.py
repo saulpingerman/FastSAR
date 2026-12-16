@@ -53,12 +53,12 @@ import time
 
 import numpy as np
 
-from . import _xp, io, planes
+from . import _xp, _warnings, io, planes
 
 C = 299792458.0
 
 __all__ = ['ground_grid', 'as_grid', 'geometry', 'baseline', 'common_support', 'register', 'shift_image', 'mean',
-           'coherence', 'interferogram', 'coherent_sum', 'change', 'process_stack']
+           'coherence', 'interferogram', 'coherent_sum', 'change', 'process_stack', 'write_geotiff']
 
 
 # ---------------------------------------------------------------------------------------------- the grid
@@ -1938,7 +1938,7 @@ def write_geotiff(path, out, bands=None):
 def process_stack(cphds, output=None, *, product='mean', grid=None, reference=0, spacing=None, extent=None,
                   register='fourier', equalize='mean', weights=None, window=7, weighting='taylor', aperture='auto',
                   dem=None, remap='nrl', remap_args=None, shadows_down=True, backend='auto', precision='float32',
-                  max_shift=64, range_gate=True, channel=0, troposphere=None, reader_options=None, target_db=-40.0):
+                  max_shift=64, range_gate=True, channel=0, troposphere='auto', reader_options=None, target_db=-40.0):
     """Several collections of one scene, from the CPHD files to one product (see the module docstring).
 
     cphds: the files, two or more. output: the file to write, or None to return the product without writing it.
@@ -1994,8 +1994,9 @@ def process_stack(cphds, output=None, *, product='mean', grid=None, reference=0,
     geometry, and the reference collection's aperture and time for the projection (Measurement). A coherent sum's
     likewise, as ProductType 'Multi-image coherent sum' with the measured gain."""
     from .api import _backend
-    from .cphd import form_cphd
+    from .cphd import _form_cphd
     from . import products as _products
+    troposphere = _warnings.troposphere(troposphere, 'auto', 'process_stack')
     pairs = dict(coherence=coherence, change=change, interferogram=interferogram, coherent_sum=coherent_sum)
     if product != 'mean' and product not in pairs:
         raise ValueError("product must be 'mean', 'coherence', 'change', 'interferogram' or 'coherent_sum', "
@@ -2067,11 +2068,11 @@ def process_stack(cphds, output=None, *, product='mean', grid=None, reference=0,
         t0 = time.perf_counter()
         mark = {}
         ap, fb = select.get(k, (aperture, None))
-        out = form_cphd(paths[k], grid=g, shift=shift, backend=backend, window=weighting == 'taylor', aperture=ap,
-                        azimuth_window=weighting,                    # a moving beam's, over each pixel's azimuth band
-                        band=fb, precision=precision, channel=channel, troposphere=troposphere,
-                        reader_options=reader_options, target_db=target_db, range_gate=range_gate,
-                        _plan=lambda q: mark.update(read=time.perf_counter()))
+        out = _form_cphd(paths[k], grid=g, shift=shift, backend=backend, window=weighting == 'taylor', aperture=ap,
+                         azimuth_window=weighting,                   # a moving beam's, over each pixel's azimuth band
+                         band=fb, precision=precision, channel=channel, troposphere=troposphere,
+                         reader_options=reader_options, target_db=target_db, range_gate=range_gate,
+                         _plan=lambda q: mark.update(read=time.perf_counter()))
         t1 = time.perf_counter()
         timing['read'] += mark['read'] - t0
         timing['form'] += t1 - mark['read']

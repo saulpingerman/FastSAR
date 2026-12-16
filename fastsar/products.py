@@ -31,6 +31,10 @@ file without PTRef (Capella's) gives no calibration, and beta0 or sigma0 then ne
 """
 import numpy as np
 from . import _deps
+from . import _warnings
+
+__all__ = ['multilook', 'interferogram', 'coherence', 'pauli', 'to_db', 'project', 'sample', 'geocode',
+           'write_geotiff', 'write_sicd', 'sicd_meta', 'locate', 'geolocate', 'geocode_image', 'read_dem']
 
 
 def multilook(img, la=1, lr=1):
@@ -80,6 +84,7 @@ def pauli(hh, hv, vv, vh=None, la=1, lr=1):
 
 
 def to_db(power, floor=1e-30):
+    """10 log10 of power, with power held at floor or above (no -inf for zeros)."""
     return 10 * np.log10(np.maximum(power, floor))
 
 
@@ -90,9 +95,11 @@ def _aperture(ant):
     return ant[m], v / np.linalg.norm(v)
 
 
-def project(points, ant, nx, ny, spx, spy, e1, e2, **_):
+@_warnings.ignore_extra_keywords
+def project(points, ant, nx, ny, spx, spy, e1, e2):
     """Fractional pixel coordinates (i, j) [..., 2] at which points [..., 3] appear in an image formed on the grid
-    (nx, ny, spx, spy, e1, e2); NaN where no plane point has the point's range and Doppler."""
+    (nx, ny, spx, spy, e1, e2); NaN where no plane point has the point's range and Doppler. (Further keywords, which
+    0.4 ignored, are dropped with a deprecation warning.)"""
     a, v = _aperture(ant)
     e1, e2 = np.asarray(e1, np.float64), np.asarray(e2, np.float64)
     x = np.asarray(points, np.float64)
@@ -134,11 +141,15 @@ def sample(img, ij, order=1):
     return np.where(ok, out, np.nan)
 
 
+_GRID = ('nx', 'ny', 'spx', 'spy', 'e1', 'e2')
+
+
 def geocode(img, grid, ant, points, order=1):
     """img (any real or complex array on the grid, e.g. amplitude or multilooked power at full resolution) at the
     3-D points [..., 3] of a map grid (local frame of the image; see io.geodetic_to_ecf and io.ecf_to_local), with
-    terrain correction through the points' heights."""
-    return sample(img, project(points, ant, **grid), order)
+    terrain correction through the points' heights. grid: the image's grid as project takes it, a dict with nx, ny,
+    spx, spy, e1, e2 (other keys are ignored)."""
+    return sample(img, project(points, ant, **{k: v for k, v in grid.items() if k in _GRID}), order)
 
 
 def write_geotiff(path, data, transform, crs='EPSG:4326', nodata=np.nan):
@@ -166,7 +177,7 @@ def write_sicd(path, img, template=None, transpose=None):
     when the template's rows run along range). ImageFormAlgo becomes OTHER and Grid.Type PLANE: the pixels are
     backprojection's on the template's image plane, which carry each scatterer's phase.
 
-    -> the metadata written (fastsar._sicdxml.SICD, see sicd_meta)."""
+    -> the metadata written (io.SICDMetadata, see sicd_meta)."""
     from . import _nitf, _sicdxml
     if template is None:
         sm, a = sicd_meta(img)
@@ -202,7 +213,7 @@ def write_sicd(path, img, template=None, transpose=None):
 
 
 def sicd_meta(out):
-    """SICD metadata (fastsar._sicdxml.SICD: attribute access by the XML's element names, as sm.Grid.Row.SS, and
+    """SICD metadata (io.SICDMetadata: attribute access by the XML's element names, as sm.Grid.Row.SS, and
     the SICD's own projection) for a form_cphd output, or a slant-plane image (planes.to_slant), and its image
     arranged as the SICD array [rows, cols].
 
@@ -440,7 +451,8 @@ def _utm(lat, lon):
     return f'EPSG:{(32600 if lat >= 0 else 32700) + int((lon + 180) // 6) % 60 + 1}'
 
 
-def geocode_image(out, data=None, spacing=None, crs=None, height=None, order=1):
+@_warnings.positional_options('spacing', 'crs', 'height', 'order')
+def geocode_image(out, data=None, *, spacing=None, crs=None, height=None, order=1):
     """Resample a form_cphd image, or data derived from it, onto a north-up map grid with terrain correction.
 
     data: an array on the image grid [nx, ny] (default |image|), or multilooked from it by integer factors

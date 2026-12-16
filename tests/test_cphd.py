@@ -222,8 +222,8 @@ def test_errors(spot, monkeypatch):
     monkeypatch.setattr(_mem, 'host_available', lambda: 1e3)
     with pytest.raises(MemoryError, match='extent'):
         fastsar.form_cphd('spot.cphd', backend='cpu')
-    # troposphere=True on a file without a delay: read, with a note
-    _, meta = io.read_cphd('spot.cphd', meta=True, troposphere=True)
+    # troposphere='file' on a file without a delay: read, with a note
+    _, meta = io.read_cphd('spot.cphd', meta=True, troposphere='file')
     assert any('troposphere' in n for n in meta['notes']), meta['notes']
 
 
@@ -302,9 +302,9 @@ def test_form_cphd_moving_srp():
     # it came, and there is no Radiometric block. The slant plane is for spotlight collections; tests/test_moving.py
     # has the other options (nothing is written here)
     for name, kw in (('uniform', {}), ('taylor', dict(weighting='taylor'))):
-        ref = fastsar.form_cphd('strip.cphd', backend='cpu', extent=(60.0, 50.0), azimuth_window=name,
-                                window=name == 'taylor',
-                                _plan=lambda g: dict(fit_patch=True))    # process_cphd's patch, for the same rounding
+        ref = fastsar.cphd._form_cphd('strip.cphd', backend='cpu', extent=(60.0, 50.0), azimuth_window=name,
+                                      window=name == 'taylor',
+                                      _plan=lambda g: dict(fit_patch=True))    # process_cphd's patch, for the same rounding
         po = fastsar.process_cphd('strip.cphd', backend='cpu', extent=(60.0, 50.0), **kw)
         assert po['mode'] == 'moving' and po['plane'] == 'ground' and po['weighting'] == name and po['autofocus'] is None
         assert po['baseband'] and po['window'] == (name, name) and po['image'].shape == img.shape

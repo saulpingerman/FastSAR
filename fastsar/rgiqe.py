@@ -35,6 +35,7 @@ file states PTRef, and reference_levels says what a file states.
 import os
 
 import numpy as np
+from . import _warnings
 
 
 __all__ = ['rniirs', 'information_density', 'snr_to_rniirs', 'rniirs_to_snr', 'Radiometry', 'area_mask', 'area_bounds',
@@ -1447,8 +1448,9 @@ def area_mask(rad, points, kind, bandwidth_area, samples, tasked=None, tasked_rn
     return mask, info
 
 
-def area_bounds(rad, kind, center, e1, e2, bandwidth_area, samples, tasked=None, tasked_rniirs=None, step=50.0,
-                limit=30e3, *, ambiguities=True, black_sigma0_db=-10.0):
+@_warnings.positional_options('step', 'limit')
+def area_bounds(rad, kind, center, e1, e2, bandwidth_area, samples, tasked=None, tasked_rniirs=None, *, step=50.0,
+                limit=30e3, ambiguities=True, black_sigma0_db=-10.0):
     """Bounding rectangle (lo1, hi1, lo2, hi2), in meters from `center` along the horizontal unit vectors e1 and e2
     (local frame), of the area area_mask selects; the other arguments are area_mask's. The mask is evaluated on a
     grid of spacing `step` (m) through the center that grows on every side the mask reaches until it no longer does
@@ -1536,7 +1538,7 @@ def calibration(rad, sicd, samples, bandwidth_area, coherent=None, noise=None, *
 
     rad: a Radiometry with the file's PTRef (level_source 'cphd': with its PNRef; 'cphd+measured': with the noise
     measured from the phase history; a measurement that finds no noise leaves the noise level out). sicd: the
-    image's SICD metadata (fastsar._sicdxml.SICD), whose projection gives each pixel's ground point. samples: the
+    image's SICD metadata (io.SICDMetadata), whose projection gives each pixel's ground point. samples: the
     number of phase-history values the image sums (pulses x samples per pulse). bandwidth_area: the ground-plane
     area of their spatial-frequency support (support_area). coherent, noise: the sum of the aperture weights over
     the samples and the sum of their squares (both `samples` for an unweighted image, the default). clutter: the

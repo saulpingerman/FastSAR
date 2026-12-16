@@ -46,10 +46,16 @@ import numpy as np
 
 from . import stripmap as sm
 from .stripmap import C, window, _fast, _x64
+from . import _warnings
+
+__all__ = ['BurstParams', 'make_bursts', 'elevation', 'simulate', 'backproject', 'upsampling', 'focus_burst',
+           'coverage', 'resolution', 'mosaic']
 
 
 @dataclass
 class BurstParams(sm.StripParams):
+    """A burst's parameters (make_bursts builds them): stripmap.StripParams's, the steering rate kpsi and the width
+    of the elevation gain."""
     kpsi: float = 0.0           # steering rate (rad/s), positive from backward to forward; 0 for ScanSAR
     el_width: float = np.inf    # two-way 3 dB width of the elevation gain in zero-Doppler range (m)
 
@@ -79,7 +85,8 @@ class BurstParams(sm.StripParams):
         return replace(sm.StripParams(**{f.name: getattr(self, f.name) for f in fields(sm.StripParams)}), **kw)
 
 
-def make_bursts(mode='tops', nburst=1, n=None, gap=None, kpsi=None, alpha=0.25, subswaths=None, el_width=None,
+@_warnings.positional_options('nburst', 'n', 'gap', 'kpsi', 'alpha', 'subswaths', 'el_width')
+def make_bursts(mode='tops', *, nburst=1, n=None, gap=None, kpsi=None, alpha=0.25, subswaths=None, el_width=None,
                 **kw):
     """Bursts on one pulse train at the PRF; pulse n//2 of burst 0 leaves at eta = 0. Bursts cycle through the
     subswaths [(r0, swath), ...] (default one, from r0 and swath in kw); burst b starts at pulse b (n + gap).
@@ -134,13 +141,15 @@ def simulate(bp, targets, amp=None):
     return out
 
 
-def backproject(data, bp, x, r, compressed=False, rwin=None, awin=None, umax=1.0, up=16, taps=8):
+@_warnings.positional_options('compressed', 'rwin', 'awin', 'umax', 'up', 'taps')
+def backproject(data, bp, x, r, *, compressed=False, rwin=None, awin=None, umax=1.0, up=16, taps=8):
     """float64 time-domain backprojection of one burst at zero-Doppler points (x, r): stripmap.backproject with the
     weight W_a(u_p/umax), |u_p| <= umax, taken relative to the beam of each pulse."""
     if bp.kpsi == 0:
-        return sm.backproject(data, bp, x, r, compressed, rwin, awin, umax, up, taps)
-    return sum(sm.backproject(data[i:i + 1], replace(bp, na=1, eta0=e, squint=s), x, r, compressed, rwin, awin,
-                              umax, up, taps) for i, (e, s) in enumerate(zip(bp.eta, bp.psi())))
+        return sm.backproject(data, bp, x, r, compressed=compressed, rwin=rwin, awin=awin, umax=umax, up=up, taps=taps)
+    return sum(sm.backproject(data[i:i + 1], replace(bp, na=1, eta0=e, squint=s), x, r, compressed=compressed,
+                              rwin=rwin, awin=awin, umax=umax, up=up, taps=taps)
+               for i, (e, s) in enumerate(zip(bp.eta, bp.psi())))
 
 
 def _ramp(bp, eta):
@@ -176,7 +185,8 @@ def upsampling(bp):
     return int(np.ceil(span / bp.prf + 1))
 
 
-def focus_burst(raw, bp, algorithm='omegak', compressed=False, rwin=None, awin=None, umax=1.0, r_ref=None,
+@_warnings.positional_options('compressed', 'rwin', 'awin', 'umax', 'r_ref', 'dtype', 'taps', 'up', 'margin')
+def focus_burst(raw, bp, algorithm='omegak', *, compressed=False, rwin=None, awin=None, umax=1.0, r_ref=None,
                 dtype='float32', taps=16, up=None, margin=32):
     """Focus one burst [na, nr] (raw, or range compressed with compressed=True) with 'omegak' or 'rda'.
     -> (complex image [rows, nr], slant range of each column (m), along-track position of each row (m)), rows at the
@@ -194,7 +204,7 @@ def focus_burst(raw, bp, algorithm='omegak', compressed=False, rwin=None, awin=N
     data[pre:pre + na] = raw
     kw = dict(r_ref=r_ref, dtype=dtype, taps=taps)
     if bp.kpsi == 0:
-        return alg(data, bp.strip(na=m, eta0=e0), compressed, rwin=rwin, awin=awin, umax=umax, **kw)
+        return alg(data, bp.strip(na=m, eta0=e0), compressed=compressed, rwin=rwin, awin=awin, umax=umax, **kw)
     L = upsampling(bp) if up is None else up
     cdt = np.complex128 if dtype == 'float64' else np.complex64
     n = _fast(nr + 16)                                            # room for the deramp's range shift phi/(2 pi fc)
@@ -213,7 +223,7 @@ def focus_burst(raw, bp, algorithm='omegak', compressed=False, rwin=None, awin=N
         X = jnp.fft.ifft(X, axis=0)          # 1/L of the interpolated samples, which cancels the fine focuser's L prf
         X = X * jnp.asarray(np.exp(1j * _ramp(bp, ef)[:, None] * g).astype(cdt))
         fine = np.asarray(jnp.fft.ifft(X, axis=1))
-    img, r, x = alg(fine, bp.strip(na=L * m, eta0=e0, prf=L * bp.prf, nr=n), compressed, rwin=rwin, awin=None,
+    img, r, x = alg(fine, bp.strip(na=L * m, eta0=e0, prf=L * bp.prf, nr=n), compressed=compressed, rwin=rwin, awin=None,
                     umax=np.inf, **kw)
     return img[::L, :nr], r[:nr], x[::L]
 
