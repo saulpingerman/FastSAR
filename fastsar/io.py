@@ -1790,7 +1790,7 @@ def _palsar_burst_list(scene):
     out = []
     for b in scene.table:
         k = min(b['valid'][0], b['first'] + b['lines'] - 1)
-        out.append(dict(b, time=float(scene.times[k] - 2.0 * b['slant_range'] / C)))
+        out.append(dict(b, time=float(scene.times[k] - 2.0 * b['slant_range'] / C + 1.0 / b['prf'])))
     return out
 
 
@@ -1856,9 +1856,11 @@ def _read_palsar(scene, meta=False, height=None, band_margin=1.0, block=512, tro
     fields = {k_: v[lo:hi] for k_, v in fields.items()}
     ut, P = ut[lo:hi], hi - lo
     sr0 = fields['slant_range']
-    # the line's time counts to the PRI in which its window was sampled (the format's 1Mpps counter 'to this PRI');
-    # the echo in it is of the pulse sent one window delay (2 r0 / c, about 12 PRIs) earlier
-    ut = ut - 2.0 * sr0 / C
+    # the echo a line records is of the pulse sent one window delay (2 r0 / c, about 12 PRIs) before the line's
+    # time, less one PRI: the time (the 1PPS microsecond counter 'to this PRI') falls a pulse interval after the
+    # pulse it is counted from. Without the interval, the thirteen Rosamond reflectors facing an ascending FBD pass
+    # of 2010 lay 3.01 m behind their surveyed positions along the track (spread 0.06 m); with it, 0.13 m ahead
+    ut = ut - 2.0 * sr0 / C + 1.0 / fields['prf']
     height = float(lead['terrain_height'] if height is None else height)
     notes = [f'ALOS PALSAR level 1.0 {lead["scene_id"]}, {pol}, {P} lines of {n} samples at {fs / 1e6:.0f} MHz, chirp '
              f'{bw / 1e6:.0f} MHz over {T * 1e6:.0f} us, wavelength {lead["wavelength"]:.4f} m; orbit {len(lead["sv_time"])} '

@@ -118,6 +118,9 @@ Each still works through 0.x, with a `FastSARDeprecationWarning`, and stops work
   at the edges of PALSAR, ERS and RADARSAT-1 swaths. `form_cphd` now takes the receiver at each patch's own echo
   time and `form_scansar` at each pixel's; with `fastsar.backproject`, pass `receive=meta['receive']`. Images of
   CPHD files do not change.
+- ALOS PALSAR images (stripmap and ScanSAR) lay about 3 m behind their true place along the track: the reader
+  timed each echo one pulse interval early. Surveyed corner reflectors at Rosamond now lie within 0.15 m of their
+  places along the track in an FBD and an FBS scene, where they lay 3.0 m behind.
 - `read_sentinel1` reads the polarization of a measurement file whose name is not in ESA's pattern from the file's
   own packets, where it gave `'?'` and `products.sicd_meta` then failed on the image.
 - `products.read_dem` no longer triggers affine's `PendingDeprecationWarning`.

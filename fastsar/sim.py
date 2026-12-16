@@ -546,8 +546,9 @@ def write_palsar(directory, col, pos, amp, lat, lon, height=0.0, heading=0.0, *,
     put(idf, 249, f'{n:8d}'); put(idf, 273, ' 1'); put(idf, 275, ' 1'); put(idf, 277, f'{412:4d}'); put(idf, 281, f'{2 * n:8d}')
     put(idf, 289, f'{0:4d}')
     recs = np.zeros((P, rl), np.uint8)
-    secs = t + 2.0 * r_near / C                     # the lines' times are those of their windows (seconds of the day, the
-                                                    # scale of the platform position record), one window delay after the pulse
+    # the lines' times (seconds of the day, the scale of the platform position record): one window delay after the
+    # pulse, less one pulse interval, as PALSAR's are (io.read_palsar)
+    secs = t + 2.0 * r_near / C - (np.median(np.diff(t)) if len(t) > 1 else 0.0)
     for i in range(P):
         pre = bytearray(412)
         pre[:12] = header(i + 2, (50, 10, 18, 20), rl)
@@ -578,7 +579,7 @@ def write_palsar_scansar(directory, pos, amp, lat, lon, height=0.0, heading=0.0,
     default two beams whose range windows overlap about the scene center. One image file holds all lines in time
     order, each record as long as the longest line needs (shorter lines are followed by fill), the prefix carrying
     the line's scan number, pixel count, PRF, slant range and time as JAXA's files do; the pixels-per-line field of
-    the file descriptor is blank. A line stamped t holds the echo of the pulse sent at t - 2 near / c; the pulses
+    the file descriptor is blank. A line stamped t holds the echo of the pulse sent at t - 2 near / c + 1 / PRF; the pulses
     of a burst are sent from its first stamp on, so the first floor(2 near PRF / c) lines of a burst, which on the
     instrument record the previous beam's pulses, hold no echo of the burst (junk=True fills them with noise at
     full scale). Each echo is weighted by the two-way pattern sinc^2(L u / lambda) of an antenna of length
@@ -630,7 +631,7 @@ def write_palsar_scansar(directory, pos, amp, lat, lon, height=0.0, heading=0.0,
                 if junk:
                     z[i, :b['samples']] = 15.0 * np.exp(2j * np.pi * rng.random(b['samples']))
                 continue
-            tt = stamp[i] - 2.0 * b['near'] / C
+            tt = stamp[i] - 2.0 * b['near'] / C + 1.0 / b['prf']     # PALSAR's line times: a pulse interval late
             tx = where(tt)[0]
             d1 = np.linalg.norm(pts - tx, axis=1)
             tau = 2.0 * d1 / C
