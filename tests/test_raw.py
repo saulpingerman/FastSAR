@@ -228,6 +228,29 @@ def test_read_sentinel1(sentinel1):
     assert c2['S'].shape[0] == 50
 
 
+def test_sentinel1_polarization_from_packets(sentinel1, tmp_path):
+    """A measurement file not named as ESA names them: the polarization comes from the echo packets (transmit in the
+    polarisation code, receive in the rx channel id), and a SICD of its image carries it."""
+    import shutil
+    for pol in ('HH', 'VH'):
+        d = tmp_path / pol
+        d.mkdir()
+        if pol == 'HH':
+            path = str(d / 's1z-raw-renamed.dat')
+            shutil.copy(sentinel1['path'], path)
+        else:
+            from fastsar import sentinel1 as s1
+            path = str(d / 's1z-raw-other.dat')
+            sim.write_sentinel1(path, sentinel1['col'], np.zeros((1, 3)), np.ones(1), lat0, lon0, h0, heading=heading, pol=pol)
+        hdr = __import__('fastsar').sentinel1.parse_packets(open(path, 'rb').read())
+        assert io._sentinel1_packet_polarization(hdr) == pol
+        col, meta = io.read_sentinel1(path, meta=True, height=h0, pulses=(0, 64))
+        assert meta['polarization'] == pol
+    out = fastsar.form_cphd(str(tmp_path / 'HH' / 's1z-raw-renamed.dat'), backend='cpu', spacing=2.0, height=h0, extent=(60.0, 60.0))
+    sm, arr = products.sicd_meta(out)
+    assert sm.ImageFormation.TxRcvPolarizationProc == 'H:H' and arr.size > 0
+
+
 def test_read_sentinel1_receiver_gain(sentinel1, tmp_path):
     """The receiver's gain variation of a stripmap swath (S1, receiving H) divided out: a gain 2 dB down over the
     whole window makes every sample 2 dB larger; another swath's coefficients are not taken."""

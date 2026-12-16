@@ -2278,7 +2278,9 @@ def read_sentinel1(path, polarization=None, meta=False, height=None, band_margin
     opened = _sentinel1_open(path, polarization)
     data, pick, hdr = opened['data'], opened['pick'], opened['hdr']
     base = os.path.basename(pick)
-    pol = base.split('-')[4].upper() if base.count('-') >= 5 else '?'       # s1a-s3-raw-s-hh-...
+    pol = base.split('-')[4].upper() if base.count('-') >= 5 else ''        # s1a-s3-raw-s-hh-...
+    if pol not in ('HH', 'HV', 'VH', 'VV'):          # a file not named as ESA names them: the packets' own fields
+        pol = _sentinel1_packet_polarization(hdr)
     echo = np.nonzero((hdr['signal_type'] == 0) & (hdr['error_flag'] == 0) & (hdr['quads'] > 0))[0]
     if echo.size == 0:
         raise ValueError(f'{base}: no echo packets')
@@ -2762,6 +2764,20 @@ def _sentinel1_beam(b, complete, S, tx_time, tx_pos, tx_vel, rank_pri, ephem, ra
                 speed=speed), note
 
 
+def _sentinel1_packet_polarization(hdr):
+    """The polarization of a Level-0 measurement file from its echo packets: the transmit polarization in the
+    secondary header's polarisation code (0 to 3 H, 4 to 7 V) and the receive channel in its rx channel id (0 V,
+    1 H), the most frequent of each (ESA, Sentinel-1 SAR Space Packet Protocol Data Unit, S1-IF-ASD-PL-0007)."""
+    echo = (hdr['signal_type'] == 0) & (hdr['error_flag'] == 0)
+    if not echo.any():
+        raise ValueError('no echo packets: the polarization cannot be read from the packets')
+    code = int(np.bincount(np.asarray(hdr['polarisation'])[echo].astype(np.int64)).argmax())
+    rx = int(np.bincount(np.asarray(hdr['rx_channel'])[echo].astype(np.int64)).argmax())
+    if rx not in (0, 1):
+        raise ValueError(f'rx channel id {rx} in the echo packets: not 0 (V) or 1 (H)')
+    return ('H' if code < 4 else 'V') + ('H' if rx == 1 else 'V')
+
+
 def _pick_measurement(names, polarization):
     import os
     """The measurement file of a polarization among a Level-0 product's .dat files (names like
@@ -2773,7 +2789,7 @@ def _pick_measurement(names, polarization):
         return names[0]
     want = [n for n in names if f'-{polarization.lower()}-' in n.lower()]
     if not want:
-        raise ValueError(f'polarization {polarization!r} not in the product ({[os.path.basename(n).split("-")[4] for n in names]})')
+        raise ValueError(f'polarization {polarization!r} not in the product (measurement files {[os.path.basename(n) for n in names]})')
     return want[0]
 
 

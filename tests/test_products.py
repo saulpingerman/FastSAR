@@ -61,3 +61,21 @@ def test_pauli():
     p = products.pauli(hh, hv, vv)[0]
     print('pauli (double bounce, volume, surface):', np.round(p, 3).tolist())
     assert np.allclose(p, [[0, 0, 2], [2, 0, 0], [0, 2, 0]])
+
+
+def test_read_dem_no_deprecated_affine(tmp_path):
+    """read_dem samples a GeoTIFF without affine's deprecated '*' on arrays (PendingDeprecationWarning in affine
+    3), and returns the raster's heights plus the offset."""
+    rasterio = pytest.importorskip('rasterio')
+    import warnings
+    from rasterio.transform import from_origin
+    f = str(tmp_path / 'dem.tif')
+    z = np.arange(20 * 30, dtype=np.float32).reshape(20, 30)
+    with rasterio.open(f, 'w', driver='GTiff', height=20, width=30, count=1, dtype='float32', crs='EPSG:4326',
+                       transform=from_origin(10.0, 50.0, 0.01, 0.01)) as dst:
+        dst.write(z, 1)
+    dem = products.read_dem(f, offset=5.0)
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        h = dem(np.array([49.955, 49.905]), np.array([10.105, 10.205]))
+    assert np.allclose(h, [z[4, 10] + 5.0, z[9, 20] + 5.0], atol=1e-3)
