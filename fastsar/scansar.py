@@ -1159,15 +1159,14 @@ def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams
             else:
                 # on the device without a wait: the pixels in the blocks' order by index, the sums by scatter (a pixel
                 # once per burst: the same float32 additions as the indexed +=)
-                from cupyx import scatter_add
                 p_ = pw.ravel()[prep['flat']]
                 if k not in upow_d:
                     upow_d[k], ucnt_d[k] = xp.zeros(nu, np.float64), xp.zeros(nu, np.float64)
-                scatter_add(upow_d[k], q, p_.astype(np.float64))
-                scatter_add(ucnt_d[k], q, 1.0)
-                scatter_add(num[k], (I, J), p_)
-                scatter_add(den[k], (I, J), prep['g'])
-                scatter_add(rsum[k], (I, J), prep['gr'])
+                xp.add.at(upow_d[k], q, p_.astype(np.float64))
+                xp.add.at(ucnt_d[k], q, 1.0)
+                xp.add.at(num[k], (I, J), p_)
+                xp.add.at(den[k], (I, J), prep['g'])
+                xp.add.at(rsum[k], (I, J), prep['gr'])
             if backend == 'cuda':
                 xp.cuda.Device().synchronize()
             timing['accumulate'] += time.perf_counter() - ta0

@@ -479,7 +479,7 @@ def test_scansar_combination_on_device(backend, request):
     """form_scansar's combination on a device (CuPy, or JAX without float64) against the host's on the same sums of
     three overlapping beams: the same pixels finite, the mosaic, looks and beam within rounding, each beam's range
     profile (the median power in 96 bins of slant range, sorted on the device) and the offsets that level the
-    beams within 1e-4 dB; on CuPy, which keeps the host's float64 steps, the medians and offsets to the bit."""
+    beams within 1e-4 dB (CuPy's float32 logarithm and NumPy's differ in the last bit)."""
     from fastsar import scansar
     num, den, rsum, span = _beam_sums()
     used = sorted(num)
@@ -506,10 +506,7 @@ def test_scansar_combination_on_device(backend, request):
     assert u0 == u1 == [] and set(o0) == set(o1) == {2, 3}
     for k in used:
         assert f0[k] is not None and f1[k] is not None and np.array_equal(f0[k]['range'], f1[k]['range'])
-        if backend == 'cuda':
-            assert np.array_equal(f0[k]['db'], f1[k]['db']) and o0.get(k) == o1.get(k)
-        else:
-            assert np.abs(f0[k]['db'] - f1[k]['db']).max() < 1e-4 and abs(o0.get(k, 0.0) - o1.get(k, 0.0)) < 1e-4
+        assert np.abs(f0[k]['db'] - f1[k]['db']).max() < 1e-4 and abs(o0.get(k, 0.0) - o1.get(k, 0.0)) < 1e-4
 
 
 @pytest.mark.parametrize('backend', ['jax', pytest.param('cuda', marks=pytest.mark.cuda)])
