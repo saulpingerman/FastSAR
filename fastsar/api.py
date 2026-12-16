@@ -376,6 +376,7 @@ class ImageFormer:
         self.backend = 'cpu' if b == 'metal' else b          # no Metal kernels for the factorized former
         self.precision = precision
         self.predicted_error_db = None
+        tile_auto = T == 'auto'
         if T == 'auto':
             fmax = float(fmin) + self.K * float(df)
             if self.backend == 'cuda' and precision == 'float16':
@@ -445,6 +446,12 @@ class ImageFormer:
                     # the gate was for the cuda first level's shared memory: the cpu former takes the history whole
                     col, plan, nlev = ungated
                     self.range_gate = None
+                if tile_auto and precision == 'float16':
+                    # T = 32 was for cuda float16's tensor-core final stage: the cpu former's own tile, as it chooses
+                    T, err = ffbp2.choose_T(self.ant, float(fmin) + self.K * float(df), nx, ny, spx, spy, e1, e2,
+                                            target_db)
+                    self.T, self.predicted_error_db = T, float(err)
+                    plan, nlev = planned(col, 3 if levels is None else levels)
                 f32 = precision != 'float32'
                 precision = self.precision = 'float32'
                 self.fallback = (f"backend 'auto': the cuda final stage's tables for {plan['final']['K']} frequency "
