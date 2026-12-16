@@ -300,3 +300,17 @@ def test_spotlight_beyond_the_period():
     assert not np.abs(img[:, np.abs(dr) > 0.5 * period + 0.5]).any()
     assert np.abs(img[:, np.abs(dr) < 0.5 * period - 0.5]).all()
     assert abs(np.abs(img).max() / np.abs(own['image']).max() - 1) < 0.06     # (the brightest pixel of two lattices)
+    # the SICD states the part held as its ValidData polygon (ImageData in pixels, GeoData in latitude and
+    # longitude): every pixel outside it is 0 and all but its edges inside it are not; a grid the samples hold
+    # whole states none
+    from fastsar import products, rgiqe
+    sm, a = products.sicd_meta(wide)
+    rc = np.asarray(sm.ImageData.ValidData.get_array(), np.float64)
+    ll = sm.GeoData.ValidData.get_array()
+    assert 3 <= len(rc) <= 100 and ll.shape == (len(rc), 2) and rc[0, 0] == rc[:, 0].min()
+    rows, cols = np.meshgrid(np.arange(a.shape[0]), np.arange(a.shape[1]), indexing='ij')
+    px = np.stack([rows, cols], -1).reshape(-1, 2).astype(float)
+    grow = rc + np.sign(rc - rc.mean(0))                            # (the vertices are pixel centers: one pixel out)
+    inside = rgiqe._in_polygon(px, rc).reshape(a.shape)
+    assert not np.abs(a[~rgiqe._in_polygon(px, grow).reshape(a.shape)]).any() and np.mean(a[inside] != 0) > 0.98
+    assert products.sicd_meta(own)[0].ImageData.ValidData is None

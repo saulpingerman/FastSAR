@@ -36,7 +36,7 @@ release: `warnings.simplefilter('ignore', fastsar.DataWarning)` in place of
 | `fastsar.FastSARWarning` | the base of the classes below except the last |
 | `fastsar.MemoryWarning` | a slower path taken for lack of memory (as before) |
 | `fastsar.TerrainWarning` | a DEM that disagrees with the collection (now exported at the top level) |
-| `fastsar.DataWarning` | an anomaly of a vendor's file that the reader works around (a band off its sample grid, a Capella moving beam of processor 3.10 to 3.15, an ERS-2 Doppler centroid that may be ambiguous) |
+| `fastsar.DataWarning` | an anomaly of a vendor's file that the reader works around (a band off its sample grid, a Capella moving beam of processor 3.10 to 3.19, an ERS-2 Doppler centroid that may be ambiguous) |
 | `fastsar.ExperimentalWarning` | the first use in a process of an experimental feature |
 | `fastsar.FastSARDeprecationWarning` | a call that stops working in 1.0.0 |
 

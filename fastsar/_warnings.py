@@ -28,7 +28,7 @@ class DataWarning(FastSARWarning):
     """The input file departs from its format or from what its producer's other files state, and the reader worked
     around it (the message says how; the result's notes keep it): a band off its sample grid, a grid wider than the
     band its samples hold, a delay window wider than the frequency spacing allows, a Capella moving beam of processor
-    3.10 to 3.15, an ERS-2 Doppler centroid that may lie beyond half a PRF, an orbit far from the pulses."""
+    3.10 to 3.19, an ERS-2 Doppler centroid that may lie beyond half a PRF, an orbit far from the pulses."""
 
 
 class ExperimentalWarning(FastSARWarning):

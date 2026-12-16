@@ -95,6 +95,40 @@ Each still works through 0.x, with a `FastSARDeprecationWarning`, and stops work
 - `ImageFormer(padded=)`, which only `patches.form_mosaic` can fill;
 - the environment variable `FFBP_CPU_FLAGS`, and `FASTSAR_PFA_PROGRAM=jax`, the polar-format program of 0.3.0.
 
+### Fixed
+
+- CPHD files that leave out vectors of their pulse train. Where the transmit times step by two or more pulse
+  intervals, `read_cphd` now puts an empty pulse in each missing slot, so that the pulses are evenly spaced in time
+  as factorized backprojection and polar format take them, and says so in a note; `meta['vectors']` gives the file's
+  vector of each row. Exact backprojection gives the same image as before. A 2026 Capella spotlight (C13,
+  2026-01-05) leaves out 7,776 slots of 88,133: on the grid of the release checks, factorized backprojection came
+  -45.7 dB from exact backprojection and polar format -10.6 dB, and now -64.1 dB and -39.1 dB. This was the known
+  issue listed under 0.1.8 (-42.6 dB then).
+- Quality areas of `process_cphd` (`area` other than `'tasked'`) on files whose stated delay window (TOA1 to TOA2)
+  is not where their samples are. ICEYE's files state 0 to 2,809 m from the scene reference point, which left the
+  near half of the scene outside the area, and the 2022 Capella dynamic stripmap states 4.1 to 7.1 km beyond it, which
+  left the whole scene outside. Such a window is now taken as wide, about the reference point, within the slant
+  range the samples hold, with a note; windows about the reference point (Umbra's files, Capella's spotlights) are
+  used as before.
+- ICEYE files are now read with the modeled troposphere delay by default, with a note. Their files state none,
+  while ICEYE's own images include it, so FastSAR's images lay about 6 m from ICEYE's in ground range unless
+  `troposphere='model'` was given. `troposphere=False` keeps the delay. Files of other producers that state no
+  delay are read as before.
+- SICD files whose image has pixels left empty (beyond the slant range a file's samples hold, as on the 2022 Capella
+  dynamic stripmap, or outside a quality area) now state the part with data as their `ValidData` polygon.
+- `quicklook(backend='auto')` on a time-of-arrival file now counts the whole vectors its read transforms, so a
+  quick look that the GPU forms faster is formed there (a 1,024-pixel quick look stayed on the host of an L4
+  instance: 2.5 s against 0.34 s on the GPU).
+- `backend='auto'` no longer fails on short cuts of wide-band collections, whose plan the `cuda` former's final
+  stage cannot hold in the GPU's shared memory: the image is formed on the `cpu` backend, with a note.
+  `backend='cuda'` still refuses such a plan and names the other backends.
+- The warning for Capella stripmaps and sliding spotlights whose phase histories do not agree with their geometry
+  now covers processor 3.10 to 3.19, not 3.10 to 3.15: the one sliding spotlight of 3.16 in the open archive (2026)
+  is as smeared as those of 3.15 (its brightest returns 3.2 times as long along the track as in Capella's image),
+  while the three stripmaps of 3.0 focus as Capella's do. The open archive holds no moving beam of 3.17 to 3.19.
+- A `float16` image that overflows the half range is formed again at `float32` on the same backend, with a note.
+  The `cuda` former raised an error there, and the `jax` and `tpu` formers returned an image with non-finite pixels.
+
 ### Migrating from 0.4
 
 ```text

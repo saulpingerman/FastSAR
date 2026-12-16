@@ -362,7 +362,11 @@ SNR(x)  = sigma0 * G(x) / (NESZ_ref + sigma0 * sum_k G(x_k))
 where PN is the noise power per sample, PTRef the per-sample power of a 1 m^2 target at the scene reference point,
 G(x) the two-way antenna gain relative to that point (averaged over the aperture, with the R^-4 spreading loss), and
 x_k the first two azimuth ambiguities of x on either side, whose echoes count as noise. Points whose echo falls
-outside the receive window TOA1..TOA2 get an SNR of zero. The reference sigma0 defaults to 0 dB for a co-polarized
+outside the receive window TOA1..TOA2 get an SNR of zero. The window is taken as the samples hold it: a stated
+window that holds the scene reference point in its middle, or lies within the slant range the samples hold, as
+stated; one that does neither (ICEYE's files state 0 to 2,809 m from the reference point, the 2022 Capella dynamic
+stripmap 4.1 to 7.1 km beyond it) as wide, about the reference point, with a note; both cut to what the samples
+hold ([real-data.md](real-data.md#reading-cphd)). The reference sigma0 defaults to 0 dB for a co-polarized
 channel and -6.02 dB for a cross-polarized one, as in sarpy. Because the ambiguities are counted as noise, the
 ratio is one of signal to noise and clutter: it is at least 1 exactly where the noise-equivalent sigma zero plus
 the ambiguity level, NESZ(x) + sigma0 sum_k G(x_k) / G(x), is at most sigma0.

@@ -235,7 +235,8 @@ def sicd_meta(out):
     A Radiometric block (NoiseLevel, RCSSFPoly, SigmaZeroSFPoly, BetaZeroSFPoly, GammaZeroSFPoly) is written when
     the product carries a calibration (out['radiometric'] from process_cphd: fastsar.rgiqe.calibration's dict) made
     for this scene center point and these row and column vectors; otherwise there is none (see the module
-    docstring)."""
+    docstring). Where some pixels are exactly 0 (beyond the slant range a collection's samples hold, outside a
+    quality area), ImageData.ValidData and GeoData.ValidData give the convex hull of the others."""
     from datetime import datetime, timezone
     from .io import local_to_ecf
     from . import _sicdxml
@@ -360,7 +361,23 @@ def sicd_meta(out):
     if cal and cal.get('rcs') is not None and all(np.allclose(cal[k], v, rtol=0, atol=tol) for k, v, tol in (
             ('scp', scp, 1e-3), ('urow', urow, 1e-9), ('ucol', ucol, 1e-9))):     # made in this image's coordinates
         _sicdxml.insert(sm.element, _sicdxml.radiometric(cal))
+    _valid_data(sm, out, a)
     return sm, a
+
+
+def _valid_data(sm, out, a):
+    """ImageData.ValidData and GeoData.ValidData, in place, for an image with pixels it does not hold: the convex
+    hull of the pixels that are not exactly 0 (sidd._hull, clockwise from the vertex of least row, then least
+    column), its geographic vertices at the scene center point's height. A collection whose samples hold less slant
+    range than the grid (the 2022 Capella dynamic stripmap: 1.3 km of the vendor's 2.4 km) leaves the pixels beyond
+    them 0, and so does a quality area (process_cphd's area other than 'tasked'). Nothing where fewer than a
+    thousandth of the pixels are 0, nor where all are."""
+    from . import _sicdxml
+    from .sidd import _hull
+    v = np.asarray(a) != 0
+    if not v.any() or np.count_nonzero(~v) < 1e-3 * v.size:     # (a few stray zeros are not a region left empty)
+        return
+    _sicdxml.valid_data(sm, _hull(v))
 
 
 def _plane(out):
