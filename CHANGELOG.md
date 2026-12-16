@@ -16,7 +16,7 @@ block of the docs, and the suite on macOS and on Python 3.14.
 ### Added
 
 - `docs/versioning.md`: semantic versioning from 1.0.0, what the promise covers and what it does not, how a
-  deprecation works (it warns through at least one minor release and goes only in a major one), what
+  deprecation works (it warns through at least two minor releases and goes only in a major one), what
   "experimental" means, and the warning classes; `docs/migrating.md` lists the changes of 0.5.0 with the line to
   write instead of each.
 - Warning classes, exported at the top level: `FastSARWarning`, the base of every warning FastSAR raises at run
@@ -61,6 +61,14 @@ block of the docs, and the suite on macOS and on Python 3.14.
   the code of 0.4.0 and 0.4.1 took 917 s on 12 CPU threads of the same machine. JAX compiles a few programs per
   scene, whatever the number of bursts. Mosaics differ from 0.4.1's by -59 dB (single-precision kernels, and the
   receiver fix below).
+- The package's classifier says Beta (`Development Status :: 4 - Beta`), for the API candidate; 1.0.0 will say
+  Production/Stable.
+- The environment variables are in two groups (`docs/performance.md`). The stable ones, which 1.0 keeps, choose the
+  compiler and the kernels, the caches, the threads and the memory budgets. The tuning switches that choose between
+  ways of computing the same image (`FASTSAR_FINAL`, `FASTSAR_WEIGHT_TERMS`, `FASTSAR_WEIGHT_GRAD`,
+  `FASTSAR_SHARED_PROFILES`, `FASTSAR_COMPILE_PATCHES`, `FASTSAR_PULSE_SLACK`, `FASTSAR_PINNED`,
+  `FASTSAR_RESAMPLE_JAX`, `FASTSAR_REMAP_JAX`) are internal, with the tests' and the kernels' own, and may change or
+  go in any release.
 - Options are keyword-only wherever a function took four or more of them by position: the readers
   (`io.read_cphd` after `sicd`, `read_nisar`, `read_palsar`, `read_ers`, `read_radarsat1`, `read_sentinel1`), the
   `sim` writers after `heading`, `products.geocode_image`, `autofocus.pga` and `autofocus.autofocus`, the

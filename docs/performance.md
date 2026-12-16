@@ -291,8 +291,9 @@ megapixel from 35 to 1,155 Mpx.
 
 ## Environment variables
 
-The variables of this table are stable: from 1.0.0 they keep their names and documented values, as the rest of the
-public API does ([versioning.md](versioning.md)).
+The variables of the first table are stable: from 1.0.0 they keep their names and documented values, as the rest
+of the public API does ([versioning.md](versioning.md)). They choose the compiler and the kernels, the caches, the
+threads and the memory FastSAR may use.
 
 | Variable | Default | Effect |
 |---|---|---|
@@ -305,25 +306,31 @@ public API does ([versioning.md](versioning.md)).
 | `FASTSAR_CUDA_GROUP` | from free memory: 8 at full speed | CUDA first-level children per group |
 | `FASTSAR_TPU_GROUP` | from the device's memory: 4 at full speed | TPU first-level children per group |
 | `FASTSAR_CUDA_STREAM` | above 50% of free GPU memory | `1` always streams |
-| `FASTSAR_SHARED_PROFILES` | `1` | `0` re-transforms the history per mosaic patch |
-| `FASTSAR_WEIGHT_TERMS` | `0` | `1` applies the mosaic window as SVD terms |
-| `FASTSAR_WEIGHT_GRAD` | `1` | `0` drops the weight's variation across a final tile |
 | `FASTSAR_MOSAIC_PREFETCH` | `1` (CPU), `4` (GPU, TPU; at most a quarter of the CPU's threads) | worker threads preparing the next patches; `0` prepares them one at a time |
-| `FASTSAR_COMPILE_PATCHES` | `11` (TPU), `3` (JAX) | patch formations one compilation is worth, for the pulse counts a mosaic compiles |
-| `FASTSAR_PULSE_SLACK` | `0.04` | relative widening of mosaic range gates and pulse counts so patches share compiled programs |
 | `FASTSAR_TIMING` | off | `1` times mosaic steps; `patches.report_timing()` returns them |
-| `FASTSAR_PINNED` | `1` | `0` returns the cuda image by a plain copy instead of through pinned memory |
-| `FASTSAR_RESAMPLE_JAX` | `blocks` on a TPU, `gather` on JAX's other devices | how `resample` interpolates a JAX image on a knot map (`planes.to_slant`, `planes.to_ground`): `gather` reads every tap with an indexed load, as the CPU and CUDA kernels do; `blocks` reads one window per block of output samples as a row of a table and moves the taps by selects, which a TPU does some fifty times faster |
-| `FASTSAR_REMAP_JAX` | `count` on a TPU, `histogram` on JAX's other devices | how the order statistics of a JAX image are found (`remap.nrl`, `remap.percentile`): from two histograms, or from counts of the pixels below thresholds; the same statistics either way |
 | `FASTSAR_CUDA_BLOCK_MB` | nine tenths of the free device memory, counting the unused blocks of CuPy's pool | megabytes of device memory the stages after formation count on, on the cuda backend: their blocks take a quarter of it at a time (at most 2048 MB), and `process_cphd` keeps on the host the images of a product that do not fit in it (see [Memory](#the-stages-after-formation-on-a-small-gpu)) |
 | `FASTSAR_JAX_CACHE` | `jax` in the kernel cache directory (`FASTSAR_CACHE_DIR`) | the directory of JAX's persistent compilation cache for FastSAR's programs, or `off`; a cache the user configured for JAX is kept (see [Compiled programs](#compiled-programs)) |
 | `FASTSAR_JAX_BLOCK_MB` | nine tenths of the device memory not in use, where the device reports it (a TPU; JAX on a CPU does not, and holds every image) | megabytes of JAX's device the stages after formation count on, on the jax and tpu backends: `process_cphd` keeps on the host the images of a product that do not fit (an image written on the device is there twice while its blocks are joined) and passes them through the device in blocks, with a note; a stage's own blocks take a quarter of it, at most 2048 (by default a sixteenth of the device's memory) |
-| `FASTSAR_FINAL` | `tc3` | `fp32` keeps the cuda float32 final stage on the CUDA cores instead of three bfloat16 tensor-core passes |
 
 Numeric settings out of range raise `ValueError`.
 
-The others the package reads are internal: switches for the tests, the benchmarks, the wheel builds and the
-kernels' launch parameters, which may change or go in any release. `FASTSAR_CPU_BLOCKED` (`1` forces the CPU's pulse
+The tuning switches of the second table are internal: they choose between ways of computing the same image, for
+the benchmarks and the tests, and may change or go in any release.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `FASTSAR_SHARED_PROFILES` | `1` | `0` re-transforms the history per mosaic patch |
+| `FASTSAR_WEIGHT_TERMS` | `0` | `1` applies the mosaic window as SVD terms |
+| `FASTSAR_WEIGHT_GRAD` | `1` | `0` drops the weight's variation across a final tile |
+| `FASTSAR_COMPILE_PATCHES` | `11` (TPU), `3` (JAX) | patch formations one compilation is worth, for the pulse counts a mosaic compiles |
+| `FASTSAR_PULSE_SLACK` | `0.04` | relative widening of mosaic range gates and pulse counts so patches share compiled programs |
+| `FASTSAR_PINNED` | `1` | `0` returns the cuda image by a plain copy instead of through pinned memory |
+| `FASTSAR_RESAMPLE_JAX` | `blocks` on a TPU, `gather` on JAX's other devices | how `resample` interpolates a JAX image on a knot map (`planes.to_slant`, `planes.to_ground`): `gather` reads every tap with an indexed load, as the CPU and CUDA kernels do; `blocks` reads one window per block of output samples as a row of a table and moves the taps by selects, which a TPU does some fifty times faster |
+| `FASTSAR_REMAP_JAX` | `count` on a TPU, `histogram` on JAX's other devices | how the order statistics of a JAX image are found (`remap.nrl`, `remap.percentile`): from two histograms, or from counts of the pixels below thresholds; the same statistics either way |
+| `FASTSAR_FINAL` | `tc3` | `fp32` keeps the cuda float32 final stage on the CUDA cores instead of three bfloat16 tensor-core passes |
+
+The others the package reads are internal too: switches for the tests, the benchmarks, the wheel builds and
+the kernels' launch parameters. `FASTSAR_CPU_BLOCKED` (`1` forces the CPU's pulse
 blocks, `0` forbids them), `FASTSAR_PROFILE_WINDOW_ROWS`, `FASTSAR_FIRP` (`smem` or `global`; `FASTSAR_FIRP_GLOBAL`
 as before), the cuda launch parameters `FASTSAR_CUDA_PB`, `FASTSAR_CUDA_JT`, `FASTSAR_CUDA_SMEM_KB`,
 `FASTSAR_FIRP_SMEM`, `FASTSAR_FINAL_PPS`, `FASTSAR_FINAL_COLB`, `FASTSAR_TC_KERNEL`, `FASTSAR_TC_PPS`,

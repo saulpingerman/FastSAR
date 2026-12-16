@@ -476,7 +476,8 @@ def test_check_signature_itself():
 
 def test_environment_variables_documented():
     """Every FASTSAR_ (and FFBP_) variable the package reads is in performance.md's Environment variables
-    section: the stable table, or the list of internal ones; and the table names no variable the code does not read."""
+    section: the stable table (the user-facing ones), or the internal tuning table and list; the stable table names
+    no variable the code does not read, and no tuning switch."""
     import glob
     root = os.path.join(HERE, '..')
     code = ''
@@ -490,10 +491,14 @@ def test_environment_variables_documented():
     sec = perf[perf.index('## Environment variables'):]
     sec = sec[:sec.index('\n## ', 5)]
     named = set(re.findall(r'`((?:FASTSAR|FFBP)_[A-Z0-9_]+)', sec))
-    table = set(re.findall(r'^\| `((?:FASTSAR|FFBP)_[A-Z0-9_]+)`', sec, flags=re.M))
+    stable = sec[:sec.index('The tuning switches')]                  # the first table: the stable variables
+    table = set(re.findall(r'^\| `((?:FASTSAR|FFBP)_[A-Z0-9_]+)`', stable, flags=re.M))
     assert not read - named, f'read by the package, not in performance.md: {sorted(read - named)}'
     assert not table - read, f'in the stable table, not read by the package: {sorted(table - read)}'
     assert 'FFBP_CPU_FLAGS' not in table and 'FASTSAR_CPU_FLAGS' in table
+    tuning = {'FASTSAR_FINAL', 'FASTSAR_WEIGHT_TERMS', 'FASTSAR_WEIGHT_GRAD', 'FASTSAR_RESAMPLE_JAX', 'FASTSAR_REMAP_JAX',
+              'FASTSAR_SHARED_PROFILES', 'FASTSAR_COMPILE_PATCHES', 'FASTSAR_PULSE_SLACK', 'FASTSAR_PINNED'}
+    assert not table & tuning, f'tuning switches in the stable table: {sorted(table & tuning)}'
 
 
 # ------------------------------------------------------------------------------------------------ shims
