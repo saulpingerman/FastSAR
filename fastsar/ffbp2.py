@@ -931,6 +931,11 @@ def make_ffbp(policy, plan, filt='dense', budget=1 << 26, trig='split', pallas_p
         """One first-level tile carried through every level: -> its mx x my block of the image."""
         la, lv = arrs['levels'][0], levels[0]
         a, b = children(hre, him, la['c0'][0, g][None], la['slope'][0, g][None], la, dict(lv, C=1, **lv0_pad))
+        return later(a, b, arrs, g)
+
+    def later(a, b, arrs, g):
+        """First-level child g, a, b [1, Po, Ko] (real, imaginary), through the later levels and the final stage: ->
+        its mx x my block of the image (one_tile's own steps, and the streamed path's after its first level)."""
         for i in range(1, L):
             la, lv = arrs['levels'][i], levels[i]
             if i < HOST_LEVELS:
@@ -1045,4 +1050,96 @@ def make_ffbp(policy, plan, filt='dense', budget=1 << 26, trig='split', pallas_p
     form.layout = layout          # the first-level kernel's padded planes (prepare uploads into them on a TPU)
     # the stages of one_tile, exposed for per-stage profiling (profile_level0.py)
     form.stages = dict(win_cap=pallas_win_cap, children=children, final=final, device_phases=device_phases, levels=levels, G=G, host_levels=HOST_LEVELS, one_group=one_group, one_tile=one_tile, ng=ng, bands=bands)
+    form.stream = _streamed(levels, filt, ew, mm, f, rotate, dec_k, dec_p, later, assemble) if filt in ('conv', 'taps') else None
     return form
+
+
+def stream_layout(plan, m):
+    """How the streamed first level (make_ffbp's form.stream) walks the pulses for blocks of m first-level output
+    pulses: the history is taken as the pulse filter's padded input (pl zero rows, the P pulses, zero rows to the
+    end) in blocks of R = m Dp rows; block b is range filtered for every child, joined after the last H = h Dp rows
+    of the block before it (h = ceil(L / Dp) - 1, L the pulse filter's taps) and pulse filtered there, which gives
+    exactly the m outputs b m - h .. b m - h + m - 1 (each output's L rows lie in those H + R rows). No row is range
+    filtered twice. -> dict(m, R, h, H, pl, blocks, rows: the output rows written, h of them before output 0,
+    total: the padded rows the blocks cover)."""
+    lv = plan['levels'][0]
+    Dp = lv['Dp']
+    if Dp > 1:
+        Lp, pl = lv['fir_p']['L'], lv['fir_p']['pl']
+        h = -(-Lp // Dp) - 1
+    else:
+        pl, h = 0, 0
+    m = int(m)
+    nb = -(-(lv['Po'] + h) // m)
+    return dict(m=m, R=m * Dp, h=h, H=h * Dp, pl=pl, blocks=nb, rows=nb * m, total=nb * m * Dp)
+
+
+def _streamed(levels, filt, ew, mm, f, rotate, dec_k, dec_p, later, assemble):
+    """The first level of make_ffbp's program over a phase history that stays in host memory (the jax backend's
+    path for a history its device cannot hold): the caller uploads it in blocks of pulses (stream_layout), each block
+    is rotated and range filtered for a group of first-level children (the in-memory program's rotate and dec_k),
+    and the pulse filter runs over each block joined to the tail of the block before it, so that every pulse is
+    filtered once in range for each child. The group's first-level outputs then go through the later levels and the
+    final stage as one_tile takes them (later). Built for the XLA filters ('conv', 'taps'), not the TPU kernels."""
+    lv0 = levels[0]
+    Dp, Ko = lv0['Dp'], lv0['Ko']
+    wdt = mm if filt == 'conv' else f              # the joined rows as the pulse filter takes them (dec_p's own cast)
+
+    def range_children(pre, pim, c0, sl, la, cb):
+        """pre, pim [R, K]; c0, sl [n, R] -> [n, 2, R, Ko] float32: n children rotated and range filtered, cb at a time."""
+        n, R = c0.shape
+
+        def per_chunk(x):
+            return dec_k(rotate(pre, pim, x[0], x[1], lv0['K']), la, lv0)               # [2 cb, R, Ko]
+        if n == cb:
+            y = per_chunk((c0, sl))[None]
+        else:
+            y = lax.map(per_chunk, (c0.reshape(n // cb, cb, R), sl.reshape(n // cb, cb, R)))
+        return y.reshape(n // cb, 2, cb, R, Ko).transpose(0, 2, 1, 3, 4).reshape(n, 2, R, Ko)
+
+    @functools.partial(jax.jit, static_argnames=('m', 'cb'), donate_argnums=(4, 5))
+    def block(x, c0p, slp, b, carry, z, arrs, m, cb):
+        """Block b of the padded rows, x [2, R, K] float32 (real and imaginary planes, scaled as prepare scales them),
+        for the children whose phases c0p, slp [n, total] are: -> the next carry [n, 2, H, Ko] and z [n, 2, rows, Ko]
+        with the block's m outputs written at rows b m (output j at row j + h)."""
+        la = arrs['levels'][0]
+        R = x.shape[1]
+        c0 = lax.dynamic_slice_in_dim(c0p, b * R, R, axis=1)
+        sl = lax.dynamic_slice_in_dim(slp, b * R, R, axis=1)
+        y = range_children(x[0].astype(ew), x[1].astype(ew), c0, sl, la, cb)           # [n, 2, R, Ko]
+        n = y.shape[0]
+        if Dp == 1:
+            return carry, lax.dynamic_update_slice(z, y.astype(ew), (0, 0, b * m, 0))
+        H = carry.shape[2]
+        w = jnp.concatenate([carry, y.astype(wdt)], axis=2)                               # [n, 2, H + R, Ko]
+        fr = dict(lv0['fir_p'], pl=0, pr=0, n_out=m)
+        zz = dec_p(w.reshape(2 * n, H + R, Ko), la, dict(lv0, P=H + R, Po=m, fir_p=fr))   # [2 n, m, Ko]
+        return w[:, :, R:], lax.dynamic_update_slice(z, zz.reshape(n, 2, m, Ko).astype(ew), (0, 0, b * m, 0))
+
+    @functools.partial(jax.jit, static_argnames=('n', 'pl', 'total'))
+    def phases(arrs, g0, n, pl, total):
+        """The first-level phases of children g0 .. g0 + n - 1 on the padded rows: c0p, slp [n, total] float32,
+        zero outside the pulses."""
+        la = arrs['levels'][0]
+        P = la['c0'].shape[-1]
+        out = []
+        for a in (la['c0'][0], la['slope'][0]):
+            a = lax.dynamic_slice_in_dim(a, g0, n, axis=0).astype(jnp.float32)
+            out.append(jnp.pad(a, ((0, 0), (pl, max(0, total - pl - P))))[:, :total])
+        return tuple(out)
+
+    def start(n, lay):
+        """The zero carry and output rows of a group of n children (stream_layout's lay)."""
+        return jnp.zeros((n, 2, lay['H'], Ko), wdt), jnp.zeros((n, 2, lay['rows'], Ko), ew)
+
+    @functools.partial(jax.jit, static_argnames=('h',))
+    def rest(z, arrs, gs, h):
+        """The group's first-level outputs z (block's) through the later levels: -> (re, im) [n, mx, my]."""
+        Po = lv0['Po']
+
+        def one(x):
+            return later(x[0][None], x[1][None], arrs, x[2])
+        return lax.map(one, (z[:, 0, h:h + Po], z[:, 1, h:h + Po], gs))
+
+    return dict(block=block, phases=phases, start=start, rest=rest, assemble=assemble, window_dtype=jnp.dtype(wdt),
+                element_dtype=jnp.dtype(ew))

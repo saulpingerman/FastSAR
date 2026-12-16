@@ -331,7 +331,8 @@ the benchmarks and the tests, and may change or go in any release.
 
 The others the package reads are internal too: switches for the tests, the benchmarks, the wheel builds and
 the kernels' launch parameters. `FASTSAR_CPU_BLOCKED` (`1` forces the CPU's pulse
-blocks, `0` forbids them), `FASTSAR_PROFILE_WINDOW_ROWS`, `FASTSAR_FIRP` (`smem` or `global`; `FASTSAR_FIRP_GLOBAL`
+blocks, `0` forbids them), `FASTSAR_JAX_STREAM` (`1` streams the jax former's phase history from host memory
+whatever the device's memory), `FASTSAR_PROFILE_WINDOW_ROWS`, `FASTSAR_FIRP` (`smem` or `global`; `FASTSAR_FIRP_GLOBAL`
 as before), the cuda launch parameters `FASTSAR_CUDA_PB`, `FASTSAR_CUDA_JT`, `FASTSAR_CUDA_SMEM_KB`,
 `FASTSAR_FIRP_SMEM`, `FASTSAR_FINAL_PPS`, `FASTSAR_FINAL_COLB`, `FASTSAR_TC_KERNEL`, `FASTSAR_TC_PPS`,
 `FASTSAR_TC_MW`, `FASTSAR_TC_SPEC`, `FASTSAR_TC_NH`, `FASTSAR_UNROLL`, `FASTSAR_POLY_SINCOS`,

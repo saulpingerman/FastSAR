@@ -308,11 +308,12 @@ def _gate_plan(ant, ref, fmin, df, K, nx, ny, spx, spy, e1, e2):
 
 class _Staged:
     """A phase history staged for a JAX or TPU former (ImageFormer.stage): the host array, its device planes and
-    scale, and the program they were padded for."""
-    __slots__ = ('S', 'hre', 'him', 'scale', 'fn')
+    scale, and the program they were padded for. Without planes (hre None) the history stays on the host: as the
+    former takes it (gated in range: windowed and checked), or, raw=True, as given, for the jax backend to stream."""
+    __slots__ = ('S', 'hre', 'him', 'scale', 'fn', 'raw')
 
-    def __init__(self, S, hre, him, scale, fn):
-        self.S, self.hre, self.him, self.scale, self.fn = S, hre, him, scale, fn
+    def __init__(self, S, hre, him, scale, fn, raw=False):
+        self.S, self.hre, self.him, self.scale, self.fn, self.raw = S, hre, him, scale, fn, raw
 
 
 class ImageFormer:
@@ -519,7 +520,12 @@ class ImageFormer:
         if self.backend not in ('jax', 'tpu'):
             return S
         from . import ffbp2
+        if self.range_gate is None and self._streams():
+            # a history the jax backend streams stays on the host as given: windowed block by block as it is sent
+            return _Staged(self._raw(S), None, None, None, None, raw=True)
         S = self._host(S) if self.range_gate is None else self._gate(S)
+        if self._streams():
+            return _Staged(S, None, None, None, None)
         hre, him, scale = self._upload(S)
         return _Staged(S, hre, him, scale, self._fn)
 
@@ -667,6 +673,13 @@ class ImageFormer:
                 raise ValueError(f'phase history must be {(self.P, self.K)}, got {S.shape}')
             _check_history(S, finite=False)
             return _to_host(self._form(S, window=(self.wp, self.wk) if self.window else None, check=True))
+        if self.backend == 'jax' and (staged is None or staged.hre is None):
+            # a history whose planes do not fit on the device is streamed from host memory, decided before the host
+            # copy that windows it (the stream windows it block by block)
+            if staged is not None and staged.raw:
+                return self._stream(staged.S, raw=True)
+            if self._streams():
+                return self._stream(staged.S, raw=False) if staged is not None else self._stream(S, raw=True)
         S = staged.S if staged is not None else self._host(S)
         if self.backend == 'cuda':
             return _to_host(self._form(S))                                        # a host S may stream (ffbp_cuda)
@@ -681,7 +694,12 @@ class ImageFormer:
                 staged = None
             else:
                 staged = None
-                hre, him, scale = self._upload(S)
+                try:
+                    hre, him, scale = self._upload(S)
+                except MemoryError as e:
+                    if not self._can_stream():
+                        raise
+                    return self._stream(S, raw=False, why='the upload of its planes ran out of device memory')
             try:
                 # dispatch is asynchronous: a device that runs out of memory may say so only when the result is read
                 re, im = jax.block_until_ready(self._fn(hre, him, self._arrs))
@@ -702,6 +720,10 @@ class ImageFormer:
                                f'at most {cap} samples')
                     continue
                 ng = self._fn.stages['ng']          # the group the program runs (a divisor of the children)
+                if ng <= 1 and self._can_stream():
+                    # the jax backend: the history from host memory instead, block by block through the first level
+                    del hre, him
+                    return self._stream(S, raw=False, why='the formation ran out of device memory')
                 if ng <= 1:
                     need = _mem.tpu_history_bytes(self._plan, self._Kf) + _mem.child_bytes(self._plan, 'tpu')
                     raise MemoryError(f'{self.backend}: the phase history ({_mem._gb(8.0 * self.P * self._Kf)} as float32 '
@@ -722,6 +744,245 @@ class ImageFormer:
         need, parts = _mem.full_speed(self._plan, self._Kf, self.backend, isz)
         avail = _mem.device_available(self.backend)
         return dict(backend=self.backend, needed=need, available=avail, full_speed=need <= avail, parts=parts)
+
+    # ------------------------------------------------------------------ the jax backend's streamed first level
+
+    def _can_stream(self):
+        """Whether this former's program can take the history from host memory (the jax backend's XLA program;
+        not the TPU kernels)."""
+        return self.backend == 'jax' and getattr(self._fn, 'stream', None) is not None
+
+    def _streams(self):
+        """Whether a call streams the phase history from host memory: on the jax backend, where its planes and one
+        first-level child need more device memory than is free (memory.full_speed), or FASTSAR_JAX_STREAM=1."""
+        if not self._can_stream():
+            return False
+        if os.environ.get('FASTSAR_JAX_STREAM') == '1':
+            return True
+        return _mem.full_speed(self._plan, self._Kf, 'jax')[0] > _mem.device_available('jax')
+
+    def _raw(self, S):
+        """A host history as given, checked for its shape and type (its samples are checked as they are read)."""
+        S = np.asarray(S)
+        if S.shape != (self.P, self.K):
+            raise ValueError(f'phase history must be {(self.P, self.K)}, got {S.shape}')
+        return _check_history(S, finite=False)
+
+    @staticmethod
+    def _taken(S, sl, win, re, im):
+        """Rows sl of S as the former takes them (_host: complex64, times the window), written as their real and
+        imaginary parts into the float32 arrays re, im [rows, K], with the values _host's complex product gives
+        (the window w = wp wk rounded to float32 once, a sample's parts times w rounded once)."""
+        x = S[sl]
+        if win is None:
+            np.copyto(re, x.real, casting='same_kind')
+            np.copyto(im, x.imag, casting='same_kind')
+            return
+        w = np.multiply(win[0][sl, None], win[1][None, :])           # float32: the float64 product rounded once
+        np.multiply(x.real, w, out=re)
+        np.multiply(x.imag, w, out=im)
+
+    @staticmethod
+    def _chunk_rows(K):
+        """Rows per block of the host passes over a streamed history: about 2 MB of float32 per part (L2-sized)."""
+        return int(max(1, min(256, (1 << 19) // int(K))))
+
+    def _stream_peak(self, S, win):
+        """The largest magnitude of the history as the former takes it (prepare's scale: the largest np.abs of the
+        windowed complex64 samples), from row blocks on all cores: the squared magnitudes locate each block's
+        candidates and np.abs is taken of those alone. A ValueError names the first pulse with non-finite samples,
+        as _check_history does."""
+        from .patches import _rows
+        P, K = S.shape
+        chunk = self._chunk_rows(K)
+        peaks = np.zeros(-(-P // chunk))
+
+        def blk(sl):
+            re, im = np.empty((2, sl.stop - sl.start, K), np.float32)
+            self._taken(S, sl, win, re, im)
+            m2 = np.multiply(re, re)
+            m2 += im * im
+            mx = m2.max()
+            if not np.isfinite(mx):                                   # (also a square beyond float32's range)
+                peaks[sl.start // chunk] = np.abs(re + 1j * im.astype(np.complex64)).max()
+                return
+            near = m2 >= mx * (1.0 - 1e-5)
+            peaks[sl.start // chunk] = np.abs(re[near] + 1j * im[near].astype(np.complex64)).max()
+        _rows(blk, P, chunk=chunk)
+        peak = float(peaks.max())
+        if not np.isfinite(peak):
+            i = chunk * int(np.argmax(~np.isfinite(peaks)))
+            first = i + int(np.argmax((~np.isfinite(S[i:i + chunk])).any(1)))
+            raise ValueError(f'phase history has non-finite samples (NaN or inf), the first in pulse {first}; '
+                             'zero them (S[~np.isfinite(S)] = 0) or drop the pulses')
+        return peak or 1.0
+
+    @staticmethod
+    def _stream_fill(S, win, scale, p0, out):
+        """out [2, R, K] float32: the planes prepare makes of rows p0 .. p0 + R - 1 of S (zero outside its pulses),
+        on all cores."""
+        from .patches import _rows
+        P, R = S.shape[0], out.shape[1]
+        a, e = max(p0, 0), min(p0 + R, P)
+        out[:, :max(a - p0, 0)] = 0
+        out[:, max(e - p0, 0):] = 0
+        if e <= a:
+            return
+
+        def blk(sl):
+            o = slice(a - p0 + sl.start, a - p0 + sl.stop)
+            re, im = out[0, o], out[1, o]
+            ImageFormer._taken(S, slice(a + sl.start, a + sl.stop), win, re, im)
+            np.divide(re, scale, out=re)
+            np.divide(im, scale, out=im)
+        _rows(blk, e - a, chunk=ImageFormer._chunk_rows(S.shape[1]))
+
+    def _stream_need(self, lay, n, cb):
+        st = self._fn.stream
+        return _mem.jax_stream_bytes(self._plan, self._Kf, lay, n, cb, st['element_dtype'].itemsize,
+                                     st['window_dtype'].itemsize)
+
+    def _stream_sizes(self, avail, m=None, n=None):
+        """The streamed first level's blocks and groups for `avail` bytes of device memory: (stream_layout, children
+        per pass, children per range-filter chunk), the blocks as long as the in-memory program's pulse blocks
+        (memory.JAX_STREAM_SAMPLES samples) and as many children per pass as fit, evened over the passes; halved
+        blocks where one child does not fit; None where one child does not fit in blocks of Dp pulses. m, n: at
+        most that many output pulses per block and children per pass."""
+        from . import ffbp2
+        lv = self._plan['levels'][0]
+        G, K = lv['C'], self._Kf
+        m = min(m or max(1, _mem.JAX_STREAM_SAMPLES // (K * lv['Dp'])), lv['Po'] + ffbp2.stream_layout(self._plan, 1)['h'])
+        while True:
+            lay = ffbp2.stream_layout(self._plan, m)
+            cb1 = int(max(1, _mem.JAX_STREAM_SAMPLES // (lay['R'] * K)))
+            if self._stream_need(lay, 1, 1) <= avail:
+                lo, hi = 1, min(G, n or G)
+                while lo < hi:
+                    mid = (lo + hi + 1) // 2
+                    if self._stream_need(lay, mid, min(cb1, mid)) <= avail:
+                        lo = mid
+                    else:
+                        hi = mid - 1
+                nn = -(-G // -(-G // lo))                      # the passes' children evened out
+                cb = max(d for d in range(1, min(cb1, nn) + 1) if nn % d == 0)
+                return lay, nn, cb
+            if m == 1:
+                return None
+            m = max(1, m // 2)
+
+    def _stream_error(self, avail):
+        from . import ffbp2
+        lay = ffbp2.stream_layout(self._plan, 1)
+        return MemoryError(f'jax: the phase history ({_mem._gb(8.0 * self.P * self._Kf)} as float32 planes) does not '
+                           f'fit in device memory, and streamed from host memory one block of {lay["R"]} pulses and '
+                           f'one first-level child do not fit either: they need about {_mem._gb(self._stream_need(lay, 1, 1))}, '
+                           f'{_mem._gb(max(avail, 0))} is free. Use the cuda or cpu backend, a device with more memory, '
+                           'or fewer samples per pulse.')
+
+    def _stream(self, S, raw, why=None):
+        """Formation on the jax backend from a phase history in host memory (S as given where raw, else as the former
+        takes it: windowed and checked): the first level reads it in blocks of pulses, each uploaded once per pass
+        for a group of first-level children (ffbp2.stream_layout), the planes as prepare makes them; the groups'
+        outputs go through the later levels on the device. Device memory that runs short halves the groups, then
+        the blocks; where one block and one child do not fit, MemoryError."""
+        if raw:
+            S = self._raw(S)
+        elif S.shape != (self.P, self._Kf):
+            raise ValueError(f'phase history must be {(self.P, self._Kf)}, got {S.shape}')
+        win = (self.wp, self.wk) if raw and self.window else None
+        scale = self._stream_peak(S, win)
+        avail = _mem.device_available('jax')
+        sizes = self._stream_sizes(avail)
+        if sizes is None:
+            raise self._stream_error(avail)
+        forced = os.environ.get('FASTSAR_JAX_STREAM') == '1' and why is None
+        runtime_error = _jax_runtime_error()
+        while True:
+            lay, n, cb = sizes
+            if not forced:
+                G = self._plan['levels'][0]['C']
+                passes = -(-G // n)
+                _mem._warn(f'jax: for lack of device memory FastSAR streams the {_mem._gb(8.0 * S.shape[0] * S.shape[1])} '
+                           f'phase history from host memory through the first level (blocks of {lay["R"]} pulses, '
+                           f'{passes} pass{"es" if passes > 1 else ""} over the history)' + (f': {why}' if why else '')
+                           + f'; full speed needs about {_mem._gb(_mem.full_speed(self._plan, self._Kf, "jax")[0])} of '
+                           f'device memory, {_mem._gb(max(avail, 0))} is free')
+            self._streamed = dict(R=lay['R'], m=lay['m'], blocks=lay['blocks'], children=n, chunk=cb,
+                                  passes=-(-self._plan['levels'][0]['C'] // n))
+            try:
+                return self._stream_form(S, win, scale, lay, n, cb)
+            except Exception as e:
+                if 'RESOURCE_EXHAUSTED' not in str(e) or not isinstance(e, (runtime_error, ValueError, RuntimeError)):
+                    raise
+                sizes = self._stream_smaller(lay, n, cb)
+                if sizes is None:
+                    raise self._stream_error(_mem.device_available('jax')) from e
+                forced, why = False, 'smaller blocks or groups after the device ran out of memory'
+
+    def _stream_smaller(self, lay, n, cb):
+        """After the device ran out of memory: half the children per pass where they hold more than the blocks, else
+        half the blocks; None at one child in blocks of Dp pulses."""
+        from . import ffbp2
+        groups = self._stream_need(lay, n, cb) - self._stream_need(lay, 1, 1)
+        if n > 1 and (groups >= self._stream_need(lay, 1, 1) or lay['m'] == 1):
+            G = self._plan['levels'][0]['C']
+            nn = -(-G // -(-G // max(1, n // 2)))
+            return lay, nn, max(d for d in range(1, min(cb, nn) + 1) if nn % d == 0)
+        if lay['m'] > 1:
+            lay2 = ffbp2.stream_layout(self._plan, lay['m'] // 2)
+            return lay2, n, max(d for d in range(1, min(cb, n) + 1) if n % d == 0)
+        return None
+
+    def _stream_form(self, S, win, scale, lay, n, cb):
+        """_stream's passes: the host fills the next block (on all cores, on a worker thread) while the device forms
+        the one before; on a GPU three host buffers take turns, each refilled once the device holds its last block."""
+        import jax
+        import jax.numpy as jnp
+        from concurrent.futures import ThreadPoolExecutor
+        st = self._fn.stream
+        P, K = S.shape
+        G = self._plan['levels'][0]['C']
+        R, pl, m = lay['R'], lay['pl'], lay['m']
+        fresh = jax.devices()[0].platform == 'cpu'        # JAX's CPU device may keep the host buffer itself: no reuse
+        ring, users, zero = [None] * 3, [None] * 3, []
+
+        def prep(b):
+            p0 = b * R - pl
+            if p0 + R <= 0 or p0 >= P:
+                return None                               # a block of padding alone
+            k = b % 3
+            if users[k] is not None:
+                users[k].block_until_ready()              # (the upload from this buffer is complete)
+                users[k] = None
+            if ring[k] is None or fresh:
+                ring[k] = np.empty((2, R, K), np.float32)
+            self._stream_fill(S, win, scale, p0, ring[k])
+            return k
+
+        parts = []
+        with ThreadPoolExecutor(1, thread_name_prefix='fastsar-stream') as ex:
+            for g0 in range(0, G, n):
+                nn = min(n, G - g0)
+                c0p, slp = st['phases'](self._arrs, np.int32(g0), n=nn, pl=pl, total=lay['total'])
+                carry, z = st['start'](nn, lay)
+                fut = ex.submit(prep, 0)
+                for b in range(lay['blocks']):
+                    k = fut.result()
+                    if b + 1 < lay['blocks']:
+                        fut = ex.submit(prep, b + 1)
+                    if k is None:
+                        if not zero:
+                            zero.append(jnp.zeros((2, R, K), jnp.float32))
+                        x = zero[0]
+                    else:
+                        x = users[k] = jax.device_put(ring[k])
+                    carry, z = st['block'](x, c0p, slp, np.int32(b), carry, z, self._arrs, m=m, cb=cb)
+                    del x
+                parts.append(st['rest'](z, self._arrs, jnp.arange(g0, g0 + nn, dtype=jnp.int32), h=lay['h']))
+                del carry, z, c0p, slp
+            re, im = jax.block_until_ready(st['assemble'](tuple(q[0] for q in parts), tuple(q[1] for q in parts)))
+        del parts
+        return ((np.asarray(re) + 1j * np.asarray(im)) * scale).astype(np.complex64)
 
     def _next_win_cap(self):
         """The next, halved cap on the samples in a level kernel's pulse block (pulses by band window), starting from
