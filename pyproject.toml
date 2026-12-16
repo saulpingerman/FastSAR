@@ -17,7 +17,7 @@ dependencies = ["numpy>=2.2.6", "scipy>=1.15.3", "jax>=0.6.2",
                 "cupy-cuda12x[ctk]>=14; sys_platform == 'linux' and platform_machine == 'x86_64'"]
 keywords = ["synthetic aperture radar", "SAR", "backprojection", "image formation", "CPHD", "SICD", "GPU", "TPU"]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 4 - Beta",
     "Intended Audience :: Science/Research",
     "Operating System :: POSIX :: Linux",
     "Operating System :: MacOS",
