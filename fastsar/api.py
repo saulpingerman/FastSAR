@@ -65,13 +65,26 @@ def _window(P, K, sll=35.0, nbar=4):
 _PROBE_ERRORS = {}          # why a device backend is absent (available_backends), for _backend's message
 
 
+def _default_device_platform(jax):
+    """The platform of the default device a caller set for JAX (jax.default_device, JAX_DEFAULT_DEVICE), or None."""
+    try:
+        d = jax.config.jax_default_device
+    except AttributeError:
+        return None
+    if d is None:
+        return None
+    return str(d if isinstance(d, str) else getattr(d, 'platform', '')).lower() or None
+
+
 def available_backends():
     """The backends this machine can run, in the order 'auto' tries them. When CuPy or JAX is installed but its
-    device probe fails, the error is kept and reported by a request for that backend."""
+    device probe fails, the error is kept and reported by a request for that backend. A TPU is offered only while
+    JAX's default device is a TPU: a caller who put JAX on its CPU (jax.default_device) gets 'auto' off the TPU, whose
+    programs run on the default device."""
     out = []
     try:
         import jax
-        if any(d.platform == 'tpu' for d in jax.devices()):
+        if any(d.platform == 'tpu' for d in jax.devices()) and _default_device_platform(jax) in (None, 'tpu'):
             out.append('tpu')
     except ImportError:
         pass
