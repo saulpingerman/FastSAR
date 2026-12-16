@@ -453,6 +453,86 @@ def test_form_scansar(scansar):
     assert not np.isfinite(w).any() or np.nanmax(w) ** 2 < 1e-2 * pk[3]
 
 
+def _beam_sums(rows=240, cols=250, beams=(1, 2, 3), seed=3):
+    """Sums of looks for three beams side by side, each over 100 columns and overlapping its neighbour by 30: pattern
+    weights from 0 to 2 (some under the floor), powers with a range profile, a level per beam and speckle, slant
+    ranges across each beam's window."""
+    rng = np.random.default_rng(seed)
+    num, den, rsum, span = {}, {}, {}, {}
+    for i, k in enumerate(beams):
+        c0, r0 = 70 * i, 800e3 + 50e3 * i
+        r1 = r0 + 60e3
+        rr = np.linspace(r0, r1, 100)[None, :]
+        x = (rr - 0.5 * (r0 + r1)) / (0.5 * (r1 - r0))
+        d = np.zeros((rows, cols), np.float32)
+        d[:, c0:c0 + 100] = rng.uniform(0.0, 2.0, (rows, 100))
+        p = 10.0 ** (0.1 * (-3.0 * x * x + 2.0 * i + rng.normal(0.0, 2.0, (rows, 100))))
+        n_, r_ = np.zeros((rows, cols), np.float32), np.zeros((rows, cols), np.float32)
+        n_[:, c0:c0 + 100] = d[:, c0:c0 + 100] * p
+        r_[:, c0:c0 + 100] = d[:, c0:c0 + 100] * rr
+        num[k], den[k], rsum[k], span[k] = n_, d, r_, (np.float64(r0), np.float64(r1))
+    return num, den, rsum, span
+
+
+@pytest.mark.parametrize('backend', ['jax', pytest.param('cuda', marks=pytest.mark.cuda)])
+def test_scansar_combination_on_device(backend, request):
+    """form_scansar's combination on a device (CuPy, or JAX without float64) against the host's on the same sums of
+    three overlapping beams: the same pixels finite, the mosaic, looks and beam within rounding, each beam's range
+    profile (the median power in 96 bins of slant range, sorted on the device) and the offsets that level the
+    beams within 1e-4 dB; on CuPy, which keeps the host's float64 steps, the medians and offsets to the bit."""
+    from fastsar import scansar
+    num, den, rsum, span = _beam_sums()
+    used = sorted(num)
+    ref = scansar._combine_host({k: v.copy() for k, v in num.items()}, den, {k: v.copy() for k, v in rsum.items()}, used,
+                                span, True, 0.02, *num[1].shape)
+    if backend == 'jax':
+        request.getfixturevalue('jax_cpu')
+        import jax
+        import jax.numpy as xp
+        got = scansar._combine_device(xp, dict(num), dict(den), dict(rsum), used, span, True, 0.02, jit=jax.jit)
+    else:
+        import cupy as xp
+        got = scansar._combine_device(xp, {k: xp.asarray(v) for k, v in num.items()}, {k: xp.asarray(v) for k, v in den.items()},
+                                      {k: xp.asarray(v) for k, v in rsum.items()}, used, span, True, 0.02)
+    (d0, l0, b0), f0, o0, u0 = ref
+    (d1, l1, b1), f1, o1, u1 = got
+    fin = np.isfinite(d0)
+    assert fin.sum() > 0.5 * fin.size and (np.isfinite(d1) == fin).all()
+    err = np.abs(d1[fin] - d0[fin]).max() / np.abs(d0[fin]).max()
+    print(f'  {backend}: mosaic {20 * np.log10(err + 1e-30):.0f} dB from the host\'s; offsets {o0} against {o1}; '
+          f'beam labels differing {(b1 != b0).mean():.1e}')
+    assert err < 1e-5 and np.abs(l1 - l0).max() < 1e-5 * np.abs(l0).max()
+    assert (b1 != b0).mean() < (1e-9 if backend == 'cuda' else 1e-3)
+    assert u0 == u1 == [] and set(o0) == set(o1) == {2, 3}
+    for k in used:
+        assert f0[k] is not None and f1[k] is not None and np.array_equal(f0[k]['range'], f1[k]['range'])
+        if backend == 'cuda':
+            assert np.array_equal(f0[k]['db'], f1[k]['db']) and o0.get(k) == o1.get(k)
+        else:
+            assert np.abs(f0[k]['db'] - f1[k]['db']).max() < 1e-4 and abs(o0.get(k, 0.0) - o1.get(k, 0.0)) < 1e-4
+
+
+@pytest.mark.parametrize('backend', ['jax', pytest.param('cuda', marks=pytest.mark.cuda)])
+def test_form_scansar_backends_agree(scansar, backend, request):
+    """form_scansar on a device against the cpu backend on the look-alike, flattened and with a surface function (the
+    map rows then computed while the bursts form): within -60 dB of the cpu mosaic and finite on the same pixels."""
+    if backend == 'jax':
+        request.getfixturevalue('jax_cpu')
+    px = 20.0
+    sx, sy = px / (111320.0 * np.cos(np.radians(lat0))), px / 111132.0
+    la, lo = scansar['truth'][0], scansar['truth'][1]
+    bounds = (lo.min() - 80 * sx, la.min() - 80 * sy, lo.max() + 80 * sx, la.max() + 80 * sy)
+    surface = lambda lat, lon: h0 + 0.0 * np.asarray(lat)
+    kw = dict(spacing=(sx, sy), crs='EPSG:4326', bounds=bounds, height=surface)
+    a = fastsar.form_scansar(scansar['dir'], backend='cpu', **kw)
+    b = fastsar.form_scansar(scansar['dir'], backend=backend, **kw)
+    fa, fb = np.isfinite(a['data']), np.isfinite(b['data'])
+    assert fa.sum() > 0 and (fa == fb).all()
+    err = np.linalg.norm(b['data'][fa] - a['data'][fa]) / np.linalg.norm(a['data'][fa])
+    print(f'  {backend}: {20 * np.log10(err + 1e-30):.0f} dB from the cpu mosaic; timing {b["timing"]}')
+    assert err < 1e-3 and (b['beam'] == a['beam']).mean() > 0.999
+
+
 # --------------------------------------------------------------------------------------------- ERS-1/2 raw (CEOS)
 
 def _ers_scene(d, flavor, **kw):
