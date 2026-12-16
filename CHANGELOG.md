@@ -53,7 +53,7 @@ block of the docs, and the suite on macOS and on Python 3.14.
 
 ### Changed
 
-- `form_scansar` is fast on GPUs and TPUs as well as CPUs. It used to be slower on an Nvidia L4 than on 16 CPU
+- `form_scansar` is fast on GPUs as well as CPUs. It used to be slower on an Nvidia L4 than on 16 CPU
   threads (811 to 874 s against 756 to 781 s for a WB1 scene), and JAX compiled again for nearly every burst. A
   burst's range looks are now formed in one pass, the range profiles stay on the device, the map's positions are
   computed once, and the next bursts are read while one forms. On our workstation the 2008 WB1 scene (357 bursts,
@@ -87,6 +87,9 @@ block of the docs, and the suite on macOS and on Python 3.14.
 - `form_sentinel1`, `tops.BurstFormer` and `tops.slc_burst` refuse the `jax` and `tpu` backends with an error that
   says so: Sentinel-1 bursts have no JAX former in this release (one is planned for 1.1). `backend='auto'` on a TPU
   host forms on its CPU.
+- `form_scansar` refuses `backend='tpu'`, and `backend='jax'` where JAX's device is a TPU, before reading anything.
+  On a TPU v6e JAX's program took 918 s for a WB1 scene that 16 CPU threads form in 88 s; a ScanSAR kernel for the
+  TPU is planned for 1.1. `backend='auto'` on a TPU host forms on its CPU, and `jax` on a GPU is unchanged.
 - The warnings about an input file (a band off its sample grid, a grid wider than the band its samples hold, a
   delay window wider than the frequency spacing allows, a Capella moving beam of processor 3.10 to 3.15, an ERS-2
   Doppler centroid that may lie beyond half a PRF, an ERS orbit far from the pulses, a per-vector parameter's size

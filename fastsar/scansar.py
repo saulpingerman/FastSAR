@@ -1187,7 +1187,10 @@ def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams
     del goff_d, goff, grid
     dev_comb = None
     if backend == 'cuda' and acc is not np:
-        dev_comb = xp
+        # the combination's working arrays (two per beam, the sort's keys) beside the sums, else the host combines
+        pool_free = xp.get_default_memory_pool().free_bytes()
+        if 4 * rows * cols * (2 * len(used) + 8) < 0.8 * (xp.cuda.Device().mem_info[0] + pool_free):
+            dev_comb = xp
     elif backend == 'jax':
         dev_comb = _jax_combine_fits(rows, cols, len(used))
     if dev_comb is not None:
