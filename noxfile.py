@@ -35,7 +35,7 @@ def _pytest(session, require):
 # one process the memory each module leaves resident adds up over the suite (to 5.7 GB at test_sentinel1_tops.py on
 # the 16 GB ARM runner, 8.7 GB on a 16-vCPU c4d), while no module alone needs more than 2.6 GB. MACOS_SKIP: modules
 # that do not run in that job, and why (docs/platforms.md).
-MACOS_GROUP = 8
+MACOS_GROUP = 6                 # in groups of 8 on 3 cores of this machine, a group's process peaked at 4.1 GB
 MACOS_MAX_GB = '5'
 MACOS_SKIP = {
     'test_metal.py': 'the experimental Metal backend: the runner has only a paravirtual GPU (an informational step '

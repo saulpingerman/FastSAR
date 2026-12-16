@@ -55,7 +55,7 @@ is planned for 1.1.
 GitHub's standard macOS runner has 3 cores of an M1 and 7 GB of memory. Run in one process, the CPU suite's
 memory grows as it goes, because what each module leaves resident adds up: to 5.7 GB at `test_sentinel1_tops.py`
 on the 16 GB ARM runner, and to 8.7 GB on a 16-vCPU c4d. No module needs more than 2.6 GB on its own. The job
-therefore runs `nox -s macos`, which runs the modules in groups of eight, one process per group, with a limit of
+therefore runs `nox -s macos`, which runs the modules in groups of six, one process per group, with a limit of
 5 GB per test.
 
 Left out of that job (`MACOS_SKIP` in `noxfile.py`):

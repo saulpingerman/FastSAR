@@ -51,7 +51,7 @@ jobs:
       - run: uv tool install nox
       - run: nox -s tests-3.12 -- --durations=15
 
-  # Apple silicon (macos-15: 3 cores of an M1, 7 GB). nox's macos session runs the suite in groups of modules, one
+  # Apple silicon (macos-15: 3 cores of an M1, 7 GB). nox's macos session runs the suite in groups of six modules, one
   # process each, at most 5 GB per test, and leaves out the modules of noxfile.py's MACOS_SKIP (the experimental
   # Metal backend, which the next step runs without gating the job). The CPU kernels compile with Apple's clang.
   macos:
