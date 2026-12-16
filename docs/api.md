@@ -625,6 +625,8 @@ release ([versioning.md](versioning.md#experimental-features)):
 - CPHD 0.3 files: checked on simulated files only.
 - Sentinel-1 EW bursts (`form_sentinel1`, `io.read_sentinel1`): checked against ESA's SLCs, without surveyed
   reflectors.
+- Sentinel-1 wave-mode Level-0 data (`io.read_sentinel1`): ESA distributes no wave Level-0 product, so no read has
+  been compared with ESA's WV SLC; the imagettes of the swath read come as one collection (`pulses=` picks one).
 - `ExactFormer(backend='metal')` (Apple GPUs): not run at every release; `'auto'` never chooses it.
 
 ## Deprecated

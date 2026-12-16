@@ -71,7 +71,8 @@ files that its development did not use, including the comparison with the vendor
 
 In 0.5.0 the experimental features are reading ERS-1/2 raw data (`io.read_ers`), RADARSAT-1 raw data
 (`io.read_radarsat1`), time-of-arrival CPHD files and CPHD 0.3 files (`io.read_cphd` and everything that reads
-through it), Sentinel-1 EW bursts (`form_sentinel1`, `io.read_sentinel1`), and the `metal` backend of
+through it), Sentinel-1 EW bursts (`form_sentinel1`, `io.read_sentinel1`), Sentinel-1 wave-mode Level-0 data
+(`io.read_sentinel1`: ESA distributes no wave Level-0 product), and the `metal` backend of
 `ExactFormer`. `backend='auto'` never chooses Metal. RADARSAT-1 leaves the public API at 1.0.0 unless a real frame
 has been formed by then.
 
