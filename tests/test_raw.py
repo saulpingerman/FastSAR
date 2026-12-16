@@ -295,7 +295,7 @@ def test_nisar_product_options(nisar, tmp_path):
     assert np.abs(meta2['tx'] - meta0['tx']).max() < 1e-6
     with pytest.raises(ValueError, match='spans'):
         io.read_nisar(path, orbit=(ot + 60.0, op, ov))
-    _, meta3 = io.read_nisar(path, meta=True, reference_range=float(meta0['ref'].mean()) + 500.0, troposphere=None)
+    _, meta3 = io.read_nisar(path, meta=True, reference_range=float(meta0['ref'].mean()) + 500.0, troposphere=False)
     assert any('reference points at' in n for n in meta3['notes']) and not any('troposphere' in n for n in meta3['notes'])
     assert any('troposphere delay removed' in n for n in meta0['notes'])            # the model by default
 

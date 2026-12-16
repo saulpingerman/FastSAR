@@ -642,12 +642,17 @@ def _baseband_jax(img, rows, cols):
     return sink.done()
 
 
-def baseband(out, sign=-1, *, _jax=False):
+def baseband(out, sign=-1):
     """Bring a moving-beam image (form_cphd's product: ground plane, axes on the track) to baseband, in place:
     multiplied by exp(sign j psi), psi the module docstring's phase less its value at the grid's center pixel.
     out['baseband'] records it; sign=+1 puts the carrier back. The image may be a NumPy, CuPy or JAX array; a JAX
-    image is replaced in out by the new array (float32 on the device, to under 1e-3 rad: _separable). _jax: an
-    image on the host crosses JAX's device in blocks (process_cphd's, for an image the device cannot hold)."""
+    image is replaced in out by the new array (float32 on the device, to under 1e-3 rad: _separable)."""
+    return _baseband(out, sign)
+
+
+def _baseband(out, sign=-1, *, _jax=False):
+    """baseband's work. _jax: an image on the host crosses JAX's device in blocks (process_cphd's, for an image
+    the device cannot hold)."""
     from .patches import _rows
     if bool(out.get('baseband')) == (sign < 0):
         return out
@@ -1564,7 +1569,7 @@ def stages(out, st, product, lap, backend):
             memory.cuda_release()
             out['notes'].append('the stages after formation ran on the host: the GPU had no memory for them')
             return stage(out['image'])
-    baseband(out, _jax=via)
+    _baseband(out, _jax=via)
     lap('baseband', out['image'])
     hf = min(0.5, 0.5 * st['band1'] * out['spx'])                    # the processed band: radians at its edge
     if af:
@@ -1587,7 +1592,7 @@ def stages(out, st, product, lap, backend):
         release()
         if jaxdev:                                                   # in slabs of rows; the image is given up
             img, out['image'] = [out['image']], None
-            out['image'] = weighting.sva(img, 2, _jax=(None, None, 'host' if via else 'device'))
+            out['image'] = weighting._sva(img, 2, _jax=(None, None, 'host' if via else 'device'))
         else:
             out['image'] = run(lambda a: weighting.sva(a, 2, inplace=True))
         out['image'] = out['image'][mg:nx - mg]

@@ -3,10 +3,36 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The date of a version is the day it
 was published on PyPI.
 
-## [Unreleased]
+## [0.5.0] - Unreleased
+
+FastSAR 0.5.0 is the candidate for the public API of 1.0. It draws the line around what is public, writes down what
+each kind of release may change ([docs/versioning.md](docs/versioning.md)), and settles the names and signatures
+that 1.0 will keep. Every call of 0.4 that this changes still works in 0.5.x and warns with a
+`FastSARDeprecationWarning` that names what to write instead; 1.0.0 removes those shims. Features that have not been
+checked against a vendor's own product on real files now warn with an `ExperimentalWarning` on first use. The docs
+gain pages for getting started, platforms and migrating from 0.4, and CI now runs every example and every Python
+block of the docs, and the suite on macOS and on Python 3.14.
 
 ### Added
 
+- `docs/versioning.md`: semantic versioning from 1.0.0, what the promise covers and what it does not, how a
+  deprecation works (it warns through at least one minor release and goes only in a major one), what
+  "experimental" means, and the warning classes; `docs/migrating.md` lists the changes of 0.5.0 with the line to
+  write instead of each.
+- Warning classes, exported at the top level: `FastSARWarning`, the base of every warning FastSAR raises at run
+  time (a `UserWarning`, so filters on `UserWarning` still apply); `DataWarning`, for an input file that departs
+  from its format and that the reader works around; `ExperimentalWarning`; and `FastSARDeprecationWarning`, a
+  `DeprecationWarning` raised at the line of the caller's code, so that scripts and notebooks show it.
+  `MemoryWarning` and `TerrainWarning` (now also `fastsar.TerrainWarning`) are `FastSARWarning`s. Filter by class:
+  the messages may change.
+- Every public module has an `__all__`, and `docs/api.md` names every name in them with its signature.
+  `io.SICDMetadata` and `sidd.SIDDMetadata` name the types of the SICD and SIDD metadata the readers and writers
+  return, and `io.ERS_CHIRP_RATE` the ERS reader's default chirp rate (before, the docs pointed into private
+  modules for all three).
+- `form_scansar`'s result has `timing` (seconds; `total`), as the other products have.
+- `FASTSAR_CPU_FLAGS`, the compiler flags of the CPU kernels, in place of `FFBP_CPU_FLAGS`.
+- The test suite checks the public API against a committed snapshot of every name, signature and result key, and
+  every signature in `docs/api.md` against the code.
 - Every Python block of the README and the docs runs in CI on small simulated files (`tests/test_docs.py`), and so
   does every script in `examples/`, in its `--simulate` mode (`tests/test_examples.py`, and from the installed
   wheel in the packaging job).
@@ -22,9 +48,71 @@ was published on PyPI.
 
 ### Changed
 
+- Options are keyword-only wherever a function took four or more of them by position: the readers
+  (`io.read_cphd` after `sicd`, `read_nisar`, `read_palsar`, `read_ers`, `read_radarsat1`, `read_sentinel1`), the
+  `sim` writers after `heading`, `products.geocode_image`, `autofocus.pga` and `autofocus.autofocus`, the
+  simulators and focusers of `stripmap`, `burst` and `patches`, `quality.point_target` after `d_rg`,
+  `remap.amplitude_to_density`, `rgiqe.area_bounds`, `sentinel1.tops_beam` and `sentinel1.range_gain`. Values given
+  by position still work, with a deprecation warning.
+- `troposphere` takes the same values everywhere: `'auto'` (the default in the CPHD functions and
+  `form_sentinel1`: what each did by default before), `'file'` (the delay the CPHD file gives), `'model'` (a
+  standard atmosphere's) and `False` (none). `None`, which meant the default in the CPHD functions and
+  `form_sentinel1` but no correction in the raw-data readers, and `True` in `io.read_cphd` still work, with a
+  deprecation warning. Images are unchanged.
+- `tops.write_ground` and `tops.write_slc` take the path first, as the other writers do; the former order still
+  works, with a deprecation warning. Both now accept a `pathlib.Path`.
+- `backend='auto'` no longer chooses Metal on a Mac: `ExactFormer(backend='metal')` asks for it, and it is
+  experimental.
+- `form_sentinel1`, `tops.BurstFormer` and `tops.slc_burst` refuse the `jax` and `tpu` backends with an error that
+  says so: Sentinel-1 bursts have no JAX former in this release (one is planned for 1.1). `backend='auto'` on a TPU
+  host forms on its CPU.
+- The warnings about an input file (a band off its sample grid, a grid wider than the band its samples hold, a
+  delay window wider than the frequency spacing allows, a Capella moving beam of processor 3.10 to 3.15, an ERS-2
+  Doppler centroid that may lie beyond half a PRF, an ERS orbit far from the pulses, a per-vector parameter's size
+  written in bytes) are `DataWarning`s, and every warning points at the line of the caller's code.
+- Experimental features warn with an `ExperimentalWarning` the first time a process uses them: reading ERS raw data,
+  RADARSAT-1 raw data, time-of-arrival CPHD files and CPHD 0.3 files, Sentinel-1 EW bursts, and the Metal backend.
+- Parameters meant for FastSAR's own calls left the public signatures: `form_cphd`'s `_plan` and the `_cuda` and
+  `_jax` keywords of `planes.deramp`, `to_slant`, `to_ground`, `regrid`, `weighting.sva` and `moving.baseband`.
+- Names a module leaves out of its `__all__` are internal even without an underscore: among them the Sentinel-1
+  packet decoder, its Huffman and BAQ tables and most of its constants, the `sim` helpers for repeat-pass scenes,
+  the steps of `patches.form_mosaic`, and the thresholds of `quick`'s `backend='auto'`.
+- `io.read_sentinel1`'s docstring said `pulses=(first, last)`; like every pulse range in FastSAR it is
+  `(first, last + 1)`.
 - `examples/form_umbra.py` prints the amplitude correlation of its image with the vendor's and saves the image in
   the SICD's layout (rows, columns).
 - The test suite's memory limit works on macOS, where a process's peak memory cannot be reset.
+
+### Deprecated
+
+Each still works through 0.x, with a `FastSARDeprecationWarning`, and stops working in 1.0.0:
+
+- options given by position to the functions listed under Changed;
+- `troposphere=None` everywhere, and `troposphere=True` in `io.read_cphd`;
+- `tops.write_ground(out, path)` and `tops.write_slc(result, path)`;
+- the key `seconds` of `form_scansar`'s result;
+- keywords beyond the grid's six in `products.project`, which 0.4 ignored;
+- `ImageFormer(padded=)`, which only `patches.form_mosaic` can fill;
+- the environment variable `FFBP_CPU_FLAGS`, and `FASTSAR_PFA_PROGRAM=jax`, the polar-format program of 0.3.0.
+
+### Migrating from 0.4
+
+```text
+io.read_cphd(path, None, 0, True)              ->  io.read_cphd(path, channel=0, meta=True)
+sim.write_cphd(p, col, S, lat, lon, h, 30.0, 200.0)  ->  sim.write_cphd(p, col, S, lat, lon, h, 30.0, speed=200.0)
+form_cphd(path, troposphere=None)              ->  form_cphd(path)               # or troposphere='auto'
+io.read_sentinel1(path, troposphere=None)      ->  io.read_sentinel1(path, troposphere=False)
+io.read_cphd(path, troposphere=True)           ->  io.read_cphd(path, troposphere='file')
+tops.write_ground(out, 'scene')                ->  tops.write_ground('scene', out)
+tops.write_slc(slcs[0], 'burst')               ->  tops.write_slc('burst', slcs[0])
+form_scansar(path)['seconds']                  ->  form_scansar(path)['timing']['total']
+ExactFormer(...) on a Mac, using Metal         ->  ExactFormer(..., backend='metal')
+FFBP_CPU_FLAGS='-O3 -march=native'             ->  FASTSAR_CPU_FLAGS='-O3 -march=native'
+```
+
+To find the calls to change, run a script or the tests with `-W error::DeprecationWarning`.
+[docs/migrating.md](docs/migrating.md) lists every change.
+
 
 ## [0.4.1] - 2026-12-14
 

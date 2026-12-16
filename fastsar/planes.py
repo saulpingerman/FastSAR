@@ -47,7 +47,7 @@ from . import _xp, resample
 C = 299792458.0
 
 __all__ = ['coa', 'slant_frame', 'ground_to_slant', 'slant_to_ground', 'sampling', 'support', 'deramp', 'to_slant',
-           'to_ground', 'regrid', 'footprint']
+           'to_ground', 'regrid', 'footprint', 'unambiguous']
 
 
 def _unit(v):
@@ -187,11 +187,16 @@ def _slant_axes(fr, hz, h=1.0):
             (slant_to_ground(fr, 0.0, h, hz) - slant_to_ground(fr, 0.0, -h, hz)) / (2 * h))
 
 
-def deramp(out, sign=-1, *, _cuda=False, _jax=False):
+def deramp(out, sign=-1):
     """Bring a ground-plane spotlight image to baseband, in place: multiplied by exp(sign j 4 pi fc (R - R0) / c),
     R each pixel's range to the COA antenna position, R0 the scene center's, fc the center frequency. out['baseband']
     records it (products.sicd_meta reads it); sign=+1 puts the carrier back. A JAX image is replaced in out by the
     new array (computed in float32, to under 1e-3 rad: resample_jax.deramp)."""
+    return _deramp(out, sign)
+
+
+def _deramp(out, sign=-1, *, _cuda=False, _jax=False):
+    """deramp's work. _cuda, _jax: the image is on the cuda or jax device of process_cphd's placement."""
     from .patches import _rows
     if bool(out.get('baseband')) == (sign < 0):
         return out
@@ -312,7 +317,7 @@ def _slant_shape(spacing, bounds):
     return (i0, j0), (i0 + int(np.ceil(a1 / sa)) + 1, j0 + int(np.ceil(r1 / sr)) + 1)
 
 
-def to_slant(out, spacing, bounds=None, *, margin=0, valid=None, taps=8, knots=32, _cuda=None, _jax=None):
+def to_slant(out, spacing, bounds=None, *, margin=0, valid=None, taps=8, knots=32):
     """A ground-plane spotlight image on axes along the line of sight, resampled to the slant plane.
 
     out: form_cphd(axes='los')'s output, sampled as sampling asks (spx <= 1 / bx, spy <= 1 / by, with a few
@@ -329,10 +334,16 @@ def to_slant(out, spacing, bounds=None, *, margin=0, valid=None, taps=8, knots=3
     ground image's), scp_pixel, baseband True, support (the spectrum's limits along azimuth and range at the scene
     center, cycles/m: planes.support), bandwidth (along azimuth at the center frequency, and along range), and the
     ground image's other entries."""
+    return _to_slant(out, spacing, bounds, margin=margin, valid=valid, taps=taps, knots=knots)
+
+
+def _to_slant(out, spacing, bounds=None, *, margin=0, valid=None, taps=8, knots=32, _cuda=None, _jax=None):
+    """to_slant's work. _cuda, _jax: process_cphd's placement of the stages' blocks (memory.cuda_plan):
+    dict(mid, out)."""
     from .patches import _rows
     if out.get('plane', 'ground') != 'ground':
         raise ValueError('to_slant takes a ground-plane image')
-    deramp(out, _cuda=_cuda is not None, _jax=_jax is not None)
+    _deramp(out, _cuda=_cuda is not None, _jax=_jax is not None)
     nx, ny, o, e1, e2, spx, spy = _grid(out)
     scp = _scp(out)
     fr = _frame(out)
@@ -414,7 +425,7 @@ def _regrid_shape(spacing, bounds):
     return (k0, l0), (m0, m1)
 
 
-def regrid(out, spacing, bounds=None, *, kernel=None, taps=8, pad=None, _cuda=None, _jax=None):
+def regrid(out, spacing, bounds=None, *, kernel=None, taps=8, pad=None):
     """A slant-plane image (to_slant's output, or one derived from it on the same grid: detected, apodized) on
     another grid of its plane: the same axes and scene center point, the spacing given.
 
@@ -425,6 +436,12 @@ def regrid(out, spacing, bounds=None, *, kernel=None, taps=8, pad=None, _cuda=No
     one pass of the resampler, along azimuth at each range sample and then along range, with positions linear in
     the pixel index. Pixels whose source is outside the image are 0.
     -> the product dict on the new grid (plane 'slant', scp_pixel the scene center point's pixel)."""
+    return _regrid(out, spacing, bounds, kernel=kernel, taps=taps, pad=pad)
+
+
+def _regrid(out, spacing, bounds=None, *, kernel=None, taps=8, pad=None, _cuda=None, _jax=None):
+    """regrid's work. _cuda, _jax: process_cphd's placement of the stages' blocks (memory.cuda_plan):
+    dict(mid, out)."""
     if out.get('plane') != 'slant':
         raise ValueError('regrid takes a slant-plane image')
     img = out['image']
@@ -466,8 +483,7 @@ def regrid(out, spacing, bounds=None, *, kernel=None, taps=8, pad=None, _cuda=No
     return res
 
 
-def to_ground(out, origin, e1, e2, spacing, shape, *, kernel=None, taps=8, pad=None, knots=32, _cuda=None,
-              _jax=None):
+def to_ground(out, origin, e1, e2, spacing, shape, *, kernel=None, taps=8, pad=None, knots=32):
     """A slant-plane image (to_slant's output, or one derived from it on the same grid: detected, apodized)
     resampled to a ground-plane grid: pixel (i, j) at origin + i spacing[0] e1 + j spacing[1] e2 (local frame, e1
     and e2 horizontal and orthonormal, e1 x e2 up), shape (nx, ny).
@@ -478,6 +494,13 @@ def to_ground(out, origin, e1, e2, spacing, shape, *, kernel=None, taps=8, pad=N
     the sinc kernel then places a point within a few hundredths of a pixel, the cubic one within a quarter. Ground
     pixels the slant image does not cover are 0.
     -> the product dict on the ground plane (plane 'ground')."""
+    return _to_ground(out, origin, e1, e2, spacing, shape, kernel=kernel, taps=taps, pad=pad, knots=knots)
+
+
+def _to_ground(out, origin, e1, e2, spacing, shape, *, kernel=None, taps=8, pad=None, knots=32, _cuda=None,
+               _jax=None):
+    """to_ground's work. _cuda, _jax: process_cphd's placement of the stages' blocks (memory.cuda_plan):
+    dict(mid, out)."""
     if out.get('plane') != 'slant':
         raise ValueError('to_ground takes a slant-plane image')
     dev = resample._device(out['image'])

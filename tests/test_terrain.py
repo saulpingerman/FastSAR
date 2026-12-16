@@ -151,7 +151,7 @@ def _scene(squint, left, directory):
         band = (g['fmin'], g['fmin'] + (g['S'].shape[1] - 1) * g['df'])
         b = planes.sampling(f, g['ant'], band, pts, g['e1'], g['e2'])
         return dict(spacing=(0.96 / b['bx'], 0.96 / b['by']), bounds=(-85, 85, -85, 85))
-    out = fastsar.form_cphd(path, axes='los', window=False, backend='cpu', aperture='full', _plan=plan)
+    out = fastsar.cphd._form_cphd(path, axes='los', window=False, backend='cpu', aperture='full', _plan=plan)
     planes.deramp(out)
     tgl = io.ecf_to_local(sim.to_ecf(tg, LAT, LON, H0, HEADING), out['meta'])
     fr = planes._frame(out)
@@ -354,7 +354,7 @@ def cliff(tmp_path_factory):
         pts = g['center'] + (t[:, None, None] * g['e1'] + t[None, :, None] * g['e2']).reshape(-1, 3)
         b = planes.sampling(f, g['ant'], (g['fmin'], g['fmin'] + (g['S'].shape[1] - 1) * g['df']), pts, g['e1'], g['e2'])
         return dict(spacing=(0.96 / b['bx'], 0.96 / b['by']), bounds=(-85, 85, -85, 85))
-    out = fastsar.form_cphd(path, axes='los', window=False, backend='cpu', aperture='full', _plan=plan)
+    out = fastsar.cphd._form_cphd(path, axes='los', window=False, backend='cpu', aperture='full', _plan=plan)
     planes.deramp(out)
     nx, ny = out['image'].shape
     i0, j0, n = nx // 2 - 64, ny // 2 - 64, 128

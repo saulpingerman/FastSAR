@@ -17,9 +17,11 @@ or, in a test suite, `warnings.simplefilter('error', fastsar.FastSARDeprecationW
 |---|---|
 | options passed by position: `io.read_cphd(path, None, 'VV', True)` | by keyword: `io.read_cphd(path, channel='VV', meta=True)`. The readers (`io.read_*`), the simulators (`sim.write_*`) and other functions with many options take their leading data positionally and every option by keyword |
 | `tops.write_ground(out, 'scene')`, `tops.write_slc(slc, 'burst0')` | the path first, as every other writer: `tops.write_ground('scene', out)`, `tops.write_slc('burst0', slc)` |
-| `troposphere=None` | an explicit value with one meaning everywhere: `'auto'` (the default), `'file'` (the delay the file states), `'model'` (a standard atmosphere) or `False` (none). `None` still means what it meant in each function |
+| `troposphere=None` | an explicit value with one meaning everywhere: `'auto'` (the default), `'file'` (the delay the file states), `'model'` (a standard atmosphere) or `False` (none). `None` still means what it meant in each function: `'auto'` in `form_cphd`, `process_cphd`, `process_stack`, `io.read_cphd`, `quicklook`'s `reader_options` and `form_sentinel1`; `False` (no correction) in the raw-data readers `io.read_nisar`, `read_palsar`, `read_ers`, `read_radarsat1` and `read_sentinel1` |
+| `io.read_cphd(path, troposphere=True)` | `troposphere='file'` |
 | `form_scansar(...)['seconds']` | `['timing']['total']`, as every other product |
 | extra keywords to `products.project`, ignored | left out (they warn) |
+| `ImageFormer(..., padded=...)` | nothing: it serves `patches.form_mosaic` alone, whose plans it needs |
 | `FFBP_CPU_FLAGS=...` | `FASTSAR_CPU_FLAGS=...` |
 | `FASTSAR_PFA_PROGRAM=jax` (0.3.0's polar format program) | nothing: the program goes in 1.0.0 |
 
@@ -44,6 +46,12 @@ release: `warnings.simplefilter('ignore', fastsar.DataWarning)` in place of
   time-of-arrival CPHD files, CPHD 0.3, Sentinel-1 EW and the Metal backend. They work as in 0.4; the warning says
   they sit outside the stability promise.
 - `backend='auto'` no longer picks the Metal backend of `ExactFormer` on a Mac. Ask for it with `backend='metal'`.
+- `form_sentinel1`, `tops.BurstFormer` and `tops.slc_burst` refuse the `jax` and `tpu` backends with a `ValueError`
+  before reading anything: Sentinel-1 bursts have no JAX former in this release (one is planned for 1.1). The SLC
+  grid ran on JAX in 0.4, untested; `backend='auto'` on a TPU host now forms on its CPU.
+- Parameters meant for FastSAR's own calls left the public signatures, without a deprecation since they were
+  never public: `form_cphd`'s `_plan` and the `_cuda` and `_jax` keywords of `planes.deramp`, `to_slant`,
+  `to_ground`, `regrid`, `weighting.sva` and `moving.baseband`.
 - Names outside a module's `__all__` are internal. Modules that had no `__all__` (io, sim, sentinel1, tops,
   products and five others) now have one; the rest of their names may change in any release.
 

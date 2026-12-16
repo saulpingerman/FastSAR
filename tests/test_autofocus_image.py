@@ -463,7 +463,7 @@ def test_collection(tmp_path):
     def form(S, name):
         path = str(tmp_path / name)
         sim.write_cphd(path, col, S, LAT, LON, H0, heading=HEADING, scene=160.0)
-        return planes.deramp(fastsar.form_cphd(path, axes='los', window=False, backend='cpu', _plan=plan))
+        return planes.deramp(fastsar.cphd._form_cphd(path, axes='los', window=False, backend='cpu', _plan=plan))
     ref = form(S, 'ref.cphd')
     b, u, fr = got['b'], got['u'], planes._frame(ref)
     assert len(u) == len(S)

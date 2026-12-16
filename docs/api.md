@@ -1,15 +1,20 @@
 # API reference
 
-`...` marks keywords the docstrings describe. Positions are in meters in `io.read_cphd`'s local frame
-([real-data.md](real-data.md#reading-cphd)). Invalid inputs raise `ValueError` or `TypeError`.
+This page lists the public API: every name in `fastsar.__all__` and in the `__all__` of the modules below, with its
+signature ([versioning.md](versioning.md) says what the promise covers). `tests/test_api_surface.py` checks each
+signature written here against the code. `...` marks parameters the docstrings describe. Options after `*` are
+keyword-only. Positions are in meters in `io.read_cphd`'s local frame
+([real-data.md](real-data.md#reading-cphd)). Invalid inputs raise `ValueError` or `TypeError`. Features marked
+experimental warn on first use ([below](#experimental)), and the calls of 0.4 that 0.5.0 changed still work with a
+warning ([below](#deprecated)).
 
 ## `fastsar`
 
 - `process_cphd(cphd, output=None, *, product='sicd', area='tasked', plane=None, autofocus=None, weighting=None,
   remap='nrl', remap_args=None, spacing=None, extent=None, sicd=None, mode='auto', backend='auto',
-  precision='float32',
-  shadows_down=True, nesz_db=None, scene_sigma0_db=-10.0, black_sigma0_db=-10.0, height=None, channel=0,
-  troposphere=None, reader_options=None, target_db=-40.0, dem=None, geoid=None, grid=None, fill=False)`: from a CPHD
+  precision='float32', shadows_down=True, nesz_db=None, scene_sigma0_db=-10.0, black_sigma0_db=-10.0,
+  height=None, channel=0, troposphere='auto', reader_options=None, target_db=-40.0, dem=None, geoid=None,
+  grid=None, fill=False)`: from a CPHD
   file to a SICD or SIDD ([product-options.md](product-options.md)). `plane=None` is `'ground'` for every product:
   the default SICD
   is a ground-plane SICD (`Grid.Type` PLANE, `Grid.ImagePlane` GROUND, rows along ground range away from the
@@ -32,12 +37,12 @@
   ([product-options.md](product-options.md#moving-beam-collections)). `grid`: as `form_cphd`'s, the image on an
   Earth-fixed grid as the product; the quality areas, the slant plane, apodization and a `dem` are then refused,
   a SIDD whose weighting was not given is Taylor weighted with a note, and a SICD carries no `Radiometric` block
-  ([stack.md](stack.md#the-common-grid)). Returns the product dict (`form_cphd`'s
+  ([stack.md](stack.md#the-common-grid)). `troposphere`: as `form_cphd`'s. Returns the product dict (`form_cphd`'s
   entries on the product's grid) with `product`, `area`, `weighting`, `autofocus`, `autofocus_info`,
   `radiometric` (a SICD's calibration, the content of its `Radiometric` block, or `None` where the collection
   supports none; `notes` says which source was used or why there is none:
   [product-options.md](product-options.md#radiometric-calibration)), `timing` (seconds per stage) and, when
-  written, `path` and `metadata`.
+  written, `path` and `metadata` (`io.SICDMetadata` or `sidd.SIDDMetadata`).
 - `quicklook(cphd, output=None, *, size=2048, resolution=None, correct=True, remap='nrl', backend='auto',
   weighting='taylor', looks=1, complex_image=False, channel=0, extent=None, reader_options=None)`: a picture of a
   spotlight CPHD by polar format, from the pulses and samples its resolution needs
@@ -46,8 +51,7 @@
   finest the collection holds on both axes. `correct=False` leaves polar format's displacement of scatterers
   in. `output`: a `.png` file (the picture) or a `.nitf` file (the complex image as a ground-plane SICD).
   `backend`: `'cpu'`, `'cuda'`, `'jax'` or `'tpu'`, each with polar format's stages written for it; `'auto'`
-  takes the one that forms the cut soonest, by the cut's size (`quick.AUTO_CUDA_SAMPLES`,
-  `quick.AUTO_CUDA_FIRST_SAMPLES`, `quick.AUTO_TPU_SAMPLES`). `looks`: a count n, or (sub-apertures, sub-bands):
+  takes the one that forms the cut soonest, by the cut's size. `looks`: a count n, or (sub-apertures, sub-bands):
   the mean power of that many images of the same pixels, for less speckle. `extent`: (across, along) the line of
   sight in m on the ground, in place of the file's image area. `reader_options`: `troposphere`, `phase_sign`,
   `ref_freq`, `drop_flagged` or `regrid_tol` for `read_cphd`. Returns a dict: `display` (uint8 [rows, cols],
@@ -59,32 +63,36 @@
   `algorithm`, `backend`, `correct`, `displacement_px`, `corner_error` (polar format's own defocus at the worst
   corner: the phase left there in rad and the error against exact backprojection in dB), `looks`, `notes` and
   `timing` (seconds per stage). A moving-beam collection raises `ValueError`; `process_cphd` forms those.
-  `FASTSAR_QUICKLOOK_JAX=ffbp` forms by the factorized former on the jax and tpu backends.
 - `process_stack(cphds, output=None, *, product='mean', grid=None, reference=0, spacing=None, extent=None,
   register='fourier', equalize='mean', weights=None, window=7, weighting='taylor', aperture='auto', dem=None,
   remap='nrl', remap_args=None, shadows_down=True, backend='auto', precision='float32', max_shift=64,
-  range_gate=True, channel=0, troposphere=None, reader_options=None, target_db=-40.0)`: several collections of
+  range_gate=True, channel=0, troposphere='auto', reader_options=None, target_db=-40.0)`: several collections of
   one scene to one product ([stack.md](stack.md)). `product`: `'mean'` (a SIDD), or of two collections as a
   coherent pair `'coherence'`, `'change'`, `'interferogram'` (GeoTIFFs) or `'coherent_sum'` (a SIDD); the pair is
-  formed from its common support ([stack.md](stack.md#coherent-pairs)). Returns the product dict of the
-  `stack` function of that name with `registrations`, `inputs`, `timing`, for a pair `support` and `baseline`,
-  and, when written, `path` and `metadata`.
+  formed from its common support ([stack.md](stack.md#coherent-pairs)). `range_gate=True` here, where
+  `form_cphd`'s `'auto'` would gate only for the cuda backend: the collections of a stack are formed on a grid
+  much narrower than their swaths. Returns the product dict of the `stack` function of that name with
+  `registrations`, `inputs`, `timing`, for a pair `support` and `baseline`, and, when written, `path` and
+  `metadata`.
 - `form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams=None, bursts=None, polarization=None,
   range_looks=4, azimuth_fraction=0.8, squint=0.0, antenna_length=None, window=True, flatten=True, backend='auto',
   troposphere='model', upsample=8, reader=None, progress=None)`: a ScanSAR scene from raw data (ALOS PALSAR WB1
   or WB2, level 1.0) on a north-up map grid ([real-data.md](real-data.md#alos-palsar-scansar)): each burst formed
   by `backproject` on the map pixels of its footprint, at `height` (a number, or a DEM function: the image is
   then terrain corrected), the looks of a beam combined with the azimuth antenna pattern and the beams joined.
-  Returns `data` (amplitude, NaN where no burst looks), `transform`, `crs` (the arguments of
-  `products.write_geotiff`), `looks`, `beam`, `profiles` (each beam's fitted range profile, leveling and measured
-  azimuth beam center), `bursts`, `notes`, `meta`, `seconds`. `fastsar.scansar` also has `burst_power`,
-  `footprint` and `pattern`.
+  `troposphere`: the reader's (`io.read_palsar`). Returns `data` (amplitude, NaN where no burst looks),
+  `transform`, `crs` (the arguments of `products.write_geotiff`), `looks`, `beam`, `profiles` (each beam's fitted
+  range profile, leveling and measured azimuth beam center), `bursts`, `notes`, `meta` and `timing` (seconds;
+  `total`). `seconds`, the same total, is deprecated.
 - `form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=None, grid='ground', spacing=(10.0, 5.0),
-  height=None, backend='auto', window=None, range_hamming=None, troposphere=None, annotation=None, quicklook=None,
+  height=None, backend='auto', window=None, range_hamming=None, troposphere='auto', annotation=None, quicklook=None,
   keep_image=True, image=None, progress=None, aux_cal=None, aux_ins=None, overlap='select', strip=1024, dem=None,
   aux_pp1=None, nadir=None, noise=False)`: the IW or
   EW bursts of a Sentinel-1 Level-0 product by exact backprojection, on the `'cpu'` or `'cuda'` backend
-  (IW supported since 0.4.1, EW experimental; [sentinel1.md](sentinel1.md)).
+  (EW experimental; [sentinel1.md](sentinel1.md)). The `'jax'` and `'tpu'` backends have no burst former in this
+  release (planned for 1.1) and raise `ValueError`; `'auto'` takes the GPU where CuPy has one and otherwise the CPU,
+  a TPU host's included. `troposphere`: `'auto'` removes a standard atmosphere's delay on the ground grid and none
+  on the SLC grid (ESA's SLCs keep it), `'model'` on both, `False` on neither.
   `nadir` overrides the convention of the elevation angle
   ('geodetic' or 'geocentric'; default AUX_PP1's flag, else the mission's). `grid='ground'`: every complete burst of every subswath on one
   ground plane (`spacing` along and across the track, m), each pixel from the burst and subswath it lies most
@@ -96,18 +104,17 @@
   Returns `image`, `origin`, `e1`, `e2`, `spx`, `spy`, `meta`, `bursts`, `burst_ids`, `regions`, `timing`, `notes`
   (and `quicklook` when asked for). `grid='slc'`: each burst on its SLC grid of zero-Doppler lines and slant-range samples, ESA's native grid
   or that of an ESA SLC annotation (`annotation=`), with ESA's processing parameters; returns a list of dicts
-  (`image`, `grid`, `burst`, `points`, `meta`, `notes`). `fastsar.tops` also has `BurstFormer` (one burst prepared
-  for any part of a grid, its range profiles kept on the device), `ground_burst`, `slc_burst`, `native_grid`,
-  `zero_doppler_grid`, `grid_heights`, `radiometry`, `write_ground` and `write_slc` (SICD, GeoTIFF and JSON
-  sidecar); `fastsar.sentinel1` has `tops_beam(meta)` (the `beam` of `backproject` for a burst), `read_aux_cal`,
-  `read_aux_ins`, `burst_id` and the per-mission constants.
+  (`image`, `grid`, `burst`, `points`, `meta`, `notes`). The [Sentinel-1 section](#fastsarsentinel1-fastsartops)
+  lists the functions behind it.
 - `form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spacing=None, channel=0, patch=1024,
   azimuth_fraction=0.8, extent=None, height=None, precision='float32', target_db=-40.0, info=None,
-  autofocus=False, troposphere=None, reader_options=None, axes='track', aperture='auto', azimuth_window=None,
+  autofocus=False, troposphere='auto', reader_options=None, axes='track', aperture='auto', azimuth_window=None,
   band=None, grid=None, shift=None, range_gate='auto')`: the image of a CPHD file
   ([processing-chain.md](processing-chain.md#2-form)).
-  `mode`: `'auto'`, `'spotlight'`, `'moving'`. `troposphere`: passed to `read_cphd` (default: the delay the file
-  gives is removed; `'model'` removes a standard-atmosphere delay for files that give none). `sicd`: path, `.xml` or SICD metadata. `spacing`, `extent`: (along, across
+  `mode`: `'auto'`, `'spotlight'`, `'moving'`. `troposphere`: the delay of the troposphere removed from the
+  echoes. `'auto'` (default): the delay the file gives per pulse (`TDTropoSRP`; none where it gives none), and for
+  raw data the standard atmosphere's; `'file'`: the file's, with a note where it gives none; `'model'`: a
+  standard atmosphere's (`io.troposphere_delay`), for files that give none (ICEYE); `False`: none. `sicd`: path, `.xml` or SICD metadata. `spacing`, `extent`: (along, across
   track) in m. `height`: grid height above the ellipsoid. Returns a dict: `image` [nx, ny] complex64, `origin`
   (pixel (0, 0)), `e1`, `e2`, `spx`, `spy`, `mode`, `band` (first and last frequency), `bandwidth` (spatial
   frequency support along e1, e2), `window`, `phase_error` (or None), `meta` (from `read_cphd`), `notes`, and the
@@ -123,125 +130,153 @@
   `axes` `'grid'`. `shift`: (d1, d2) in m along the grid axes, the grid displaced by it
   ([stack.md](stack.md#registration)). `range_gate`: `ImageFormer`'s.
 - `form_image(S, ant, fmin, df, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), *, algorithm='ffbp',
-  backend='auto', precision='float32', window=True, T='auto', ..., target_db=-40.0, ref=None, interp=None,
-  upsample=None, center=None, range_gate='auto')`: a spotlight
-  image on a grid centered on the frame origin ([algorithms.md](algorithms.md)). `algorithm`: `'ffbp'`, `'pfa'` or
-  `'bp'` (exact backprojection, `ExactFormer`). `ref` [P]: the one-way range each pulse's samples are referenced to
-  when it is not `|ant|` (a bistatic half path, a vendor's reference point). `precision`, `T`, `levels`, `pmax` and
-  `target_db` apply to `'ffbp'`, `pfa_guard` and `pfa_support` to `'pfa'`; `interp` (`'cubic'` or `'linear'`), `upsample` and
-  `center` (the point the grid is centered on) apply to `'bp'` only and raise `ValueError` with the others.
-  `'pfa'` forms by the stages of the quick look on every backend; `FASTSAR_PFA_PROGRAM=jax` takes the JAX program
-  of 0.3.0 (`fastsar.pfa2`) on JAX's default device ([algorithms.md](algorithms.md#polar-format)). Its
-  `backend='auto'` goes by the history's size, with the quick look's thresholds: a GPU from
-  `quick.AUTO_CUDA_SAMPLES` samples on (`quick.AUTO_CUDA_FIRST_SAMPLES` for a process's first call), and on a TPU
-  host the host's cores below `quick.AUTO_TPU_SAMPLES`, since they formed every measured polar-format image
-  faster than the TPU ([performance.md](performance.md#on-a-tpu)).
+  backend='auto', precision='float32', window=True, T='auto', levels=None, pmax=0.4, pfa_guard=300.0,
+  pfa_support='union', target_db=-40.0, ref=None, interp=None, upsample=None, center=None, range_gate='auto')`: a
+  spotlight image on a grid centered on the frame origin ([algorithms.md](algorithms.md)). `algorithm`: `'ffbp'`,
+  `'pfa'` or `'bp'` (exact backprojection, `ExactFormer`). `ref` [P]: the one-way range each pulse's samples are
+  referenced to when it is not `|ant|` (a bistatic half path, a vendor's reference point). `precision`, `T`,
+  `levels`, `pmax` and `target_db` apply to `'ffbp'`, `pfa_guard` and `pfa_support` to `'pfa'`; `interp`
+  (`'cubic'` or `'linear'`), `upsample` and `center` (the point the grid is centered on) apply to `'bp'` only and
+  raise `ValueError` with the others. `'pfa'` forms by the stages of the quick look on every backend
+  ([algorithms.md](algorithms.md#polar-format)); its `backend='auto'` goes by the history's size, a GPU for the
+  larger histories and, on a TPU host, the host's cores, which formed every measured polar-format image faster
+  than the TPU ([performance.md](performance.md#on-a-tpu)).
 - `ImageFormer(ant, fmin, df, K, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), *, backend='auto',
-  precision='float32', ..., aperture_weight=None, ref=None, range_gate='auto', padded=None)`: plans and compiles
-  once; `former(S)` forms each image.
-  Arguments after `e2` are keyword-only. Attributes `T`, `predicted_error_db`, `range_gate` (None, or what the
+  precision='float32', window=True, T='auto', levels=None, pmax=0.4, target_db=-40.0, aperture_weight=None,
+  ref=None, range_gate='auto', padded=None)`: plans and compiles once; `former(S)` forms each image.
+  Attributes `T`, `predicted_error_db`, `range_gate` (None, or what the
   gate kept). `range_gate`: the history gated in range to the image's swath before formation: `'auto'` where the
   cuda backend's first level could not hold its filter otherwise, `True` wherever the gate keeps under half of
   the samples, `False` never ([stack.md](stack.md#the-range-gate)); `form_image` takes it too. On the cuda backend
   the gate sizes its blocks to the device memory that is free and runs on the host where the device has no room
   for it; the gate's `note` says so. `aperture_weight(points, pulses) -> W [n, m]` weights pulses
-  per pixel, per final subaperture and tile. `padded=(first, count, pulse)`: `ant` is an aperture of `count`
-  pulses from pulse `first` with zero pulses around it, and the weight is laid out as on that aperture alone,
-  with the pulse decimations `pulse` of its own plan (`ffbp2.pulse_plan`): the mosaic's JAX and TPU patches under
-  a window with a step ([stripmap-burst.md](stripmap-burst.md)). `memory()`: the bytes full speed needs and the
+  per pixel, per final subaperture and tile. `padded` is deprecated: it serves `patches.form_mosaic` alone, whose
+  plans it needs. `memory()`: the bytes full speed needs and the
   bytes free, as `dict(backend, needed, available, full_speed, parts)`. `stage(S)`: the checks, scaling and upload
   of `S` ahead of formation on the JAX and TPU backends; `former(former.stage(S))` equals `former(S)`.
-- `ExactFormer(ant, fmin, df, K, nx, ny, spx, spy, e1, e2, *, backend='auto', window=True, interp='cubic',
-  upsample=None, ref=None, center=None, chunk=1024)`: exact backprojection onto the `form_image` grid (centered on
-  `center`, default the origin), set up once; `former(S)` forms each image (`S` may be a CuPy array on the cuda
-  backend). Arguments after `e2` are keyword-only. `interp`: `'cubic'` (default) or `'linear'`, both at
-  `upsample=8` by default. Attributes `tile` (the pixel tile chosen from the range expansion's predicted error,
-  [algorithms.md](algorithms.md#exact-backprojection)) and `predicted_error_db`; a `UserWarning` when even the
-  smallest tile misses 3e-4 rad. `memory()`: as for `ImageFormer`, the bytes of the per-chunk buffers and the
-  image. A grid wider in range than `c / (2 df)` raises `ValueError`. Monostatic; for bistatic geometry or arbitrary
-  points use `backproject`. One former is not safe to call from two threads at once. `backend='metal'` runs the
-  kernel on an Apple GPU (`fastsar.metal`; `'auto'` picks it on a Mac), the tile centers' float64 terms computed
-  by numpy per chunk since Apple GPUs have no float64.
-- `MemoryWarning`: a `UserWarning` subclass issued when a former falls back to a slower path for lack of memory
-  ([performance.md](performance.md#memory)). A TPU that cannot hold the history, or a GPU that cannot form one
-  first-level child, raises `MemoryError`.
+- `ExactFormer(ant, fmin, df, K, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), *, backend='auto',
+  window=True, interp='cubic', upsample=None, ref=None, center=None, chunk=1024, profiles='auto')`: exact
+  backprojection onto the `form_image` grid (centered on `center`, default the origin), set up once; `former(S)`
+  forms each image (`S` may be a CuPy array on the cuda backend). `interp`: `'cubic'` (default) or `'linear'`,
+  both at `upsample=8` by default. `profiles`: the precision of the range profiles the cuda kernel reads,
+  `'auto'` (float16 for linear interpolation on grids of 2^25 pixels or more, else float32), `'float32'`,
+  `'float16'` or `'float16-pair'` (linear only). Attributes `tile` (the pixel tile chosen from the range
+  expansion's predicted error, [algorithms.md](algorithms.md#exact-backprojection)) and `predicted_error_db`; a
+  `FastSARWarning` when even the smallest tile misses 3e-4 rad. `memory()`: as for `ImageFormer`, the bytes of
+  the per-chunk buffers and the image. A grid wider in range than `c / (2 df)` raises `ValueError`. Monostatic;
+  for bistatic geometry or arbitrary points use `backproject`. One former is not safe to call from two threads at
+  once. `backend='metal'` (experimental) runs the kernel on an Apple GPU, the tile centers' float64 terms computed
+  by numpy per chunk since Apple GPUs have no float64; `'auto'` never chooses it.
 - `backproject(S, ant, fmin, df, points, *, rcv=None, ref=None, backend='auto', upsample=8, window=True, chunk=256,
   beam=None)`: exact backprojection at points [..., 3]; `rcv` for bistatic, `ref` for per-pulse reference ranges.
-  `beam`: a per-pixel azimuth window for a steered or moving beam (a TOPS burst's: `sentinel1.tops_beam(meta)`), a
+  `beam`: a per-pixel azimuth window for a steered or moving beam (a TOPS burst's from `sentinel1.tops_beam`), a
   dict of each pulse's direction of flight `d` [P, 3] and beam-center sine `s` [P], the band of the sine `width`
   and the window's coefficient `window`; each pulse then weighs a pixel by the pixel's place in its beam.
-- `plane_points(nx, ny, spx, spy, e1, e2, height=None)`: the `form_image` grid as points [nx, ny, 3].
-  `available_backends()`: backends this machine runs, in `'auto'` order.
+- `plane_points(nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), height=None)`: the `form_image` grid as
+  points [nx, ny, 3]. `available_backends()`: backends this machine runs, in `'auto'` order.
 
-Backends: `'cpu'`, `'cuda'`, `'tpu'`, `'jax'`, `'metal'` (`ExactFormer` on Apple GPUs; the factorized former runs on
-the CPU), `'auto'`. Precision: `'float32'`, `'float16'` (CUDA, JAX),
-`'single-pass'`, `'three-pass'` (TPU) ([precision.md](precision.md)).
+Backends: `'cpu'`, `'cuda'`, `'tpu'`, `'jax'`, `'metal'` (`ExactFormer` on Apple GPUs, experimental; the
+factorized former runs on the CPU), `'auto'`. Precision: `'float32'`, `'float16'` (CUDA, JAX),
+`'single-pass'`, `'three-pass'` (TPU) ([precision.md](precision.md)). A TPU that cannot hold the history, or a GPU
+that cannot form one first-level child, raises `MemoryError`.
+
+Warning classes ([versioning.md](versioning.md#warnings)); filter by class, since the messages may change:
+
+- `FastSARWarning`: the base of every run-time warning, a `UserWarning`.
+- `MemoryWarning`: a former fell back to a slower path for lack of memory
+  ([performance.md](performance.md#memory)).
+- `TerrainWarning`: a DEM disagrees with the collection's scene height (`fastsar.terrain`).
+- `DataWarning`: the input file departs from its format or from its producer's other files, and the reader
+  worked around it; the result's notes keep the message.
+- `ExperimentalWarning`: the first use in a process of an experimental feature.
+- `FastSARDeprecationWarning`: a `DeprecationWarning`, not a `FastSARWarning`, raised at the caller's line for a
+  call that stops working in 1.0.0.
 
 ## `fastsar.io`
 
-- `read_cphd(cphd, sicd=None, channel=0, meta=False, regrid_tol=1e-3, drop_flagged=False, troposphere=None,
+- `read_cphd(cphd, sicd=None, *, channel=0, meta=False, regrid_tol=1e-3, drop_flagged=False, troposphere='auto',
   phase_sign=None, ref_freq=None, pulses=None, samples=None)`: one channel as `dict(S, ant, fmin, df)`, plus
   `nx, ny, spx, spy, e1, e2` with a SICD. `pulses`, `samples`: (first, last + 1) of the channel's vectors and of
   the samples of each; only those are read from the file, and `meta` then holds `samples` and `signal_bytes`
   ([real-data.md](real-data.md#reading-cphd)).
   Reads CPHD 1.0.x and 1.1.0 in the frequency (FX) and time-of-arrival (TOA) domains, and 0.3 in the frequency
-  domain; a TOA file's vectors are transformed to the frequency domain as they are read (`fastsar.toa`,
+  domain (TOA and 0.3 files are experimental); a TOA file's vectors are transformed to the frequency domain as
+  they are read (`fastsar.toa`,
   [real-data.md](real-data.md#reading-cphd)), `samples` then counts in the frequencies of the band `FX1 .. FX2`,
   and `meta['domain']` is `'TOA'`. `channel`: index, identifier or polarization (0.3 files
   have no channel identifiers, so their channels are identified by the index as a string, `'0'`, `'1'`, ...; their
   polarizations are taken from `RadarCollection.RcvChannels` only when it lists one per channel, or for a single
-  channel from a `Polarization` or `Polarisation` parameter of `CollectionInfo`). `meta=True` also returns `tx`, `rcv`, `ref`, `R`, `origin`, `srp`, `tx_time`,
+  channel from a `Polarization` or `Polarisation` parameter of `CollectionInfo`). `troposphere`: `'auto'` (default)
+  removes the delay the file gives (PVP `TDTropoSRP`) where it gives one, `'file'` the same with a note where it
+  gives none, `'model'` a standard atmosphere's (`troposphere_delay`), `False` none. `meta=True` also returns `tx`, `rcv`, `ref`, `R`, `origin`, `srp`, `tx_time`,
   `rcv_time`, `range_window` and `range_period` (the one-way range about which each pulse's samples hold one period
   c / (2 df), and the period), `pulses`, `polarization`, `channel`, `mode`, `start`, `collector`, `core_name`, `cphd_version`,
-  `notes` (which for a 0.3 file begin with `'CPHD 0.3 file'`). In a 0.3 file the TropoSRP field, whose units 0.3
+  `domain`, `notes` (which for a 0.3 file begin with `'CPHD 0.3 file'`). In a 0.3 file the TropoSRP field, whose units 0.3
   does not define, is reported in `notes` and not applied (`troposphere='model'` applies the modeled delay, and
-  `troposphere=True` is refused); a 0.3 file whose frequencies are offsets from a reference frequency it does not give
+  `troposphere='file'` is refused); a 0.3 file whose frequencies are offsets from a reference frequency it does not give
   (`RefFreqIndex` set) is refused.
-- `read_nisar(path, frequency=None, polarization=None, meta=False, height=None, band_margin=1.0, block=1024, range_delay=None, troposphere='model', orbit=None, reference_range=None)`: a
+- `read_collection(path, **kw)`: dispatches on the path: `.h5` to `read_nisar`, Sentinel-1 product names (`S1...`,
+  raw or `.SAFE`) to `read_sentinel1`, a CEOS product (a directory, a zip, or a data file beside its leader) by the
+  mission its leader names to `read_ers`, `read_radarsat1` or `read_palsar`, anything else to `read_cphd`.
+- `read_nisar(path, *, frequency=None, polarization=None, meta=False, height=None, band_margin=1.0, block=1024,
+  range_delay=None, troposphere='model', orbit=None, reference_range=None)`: a
   NISAR L0B RRSD granule as `read_cphd` returns a CPHD (range compressed, frequency domain, a moving scene
-  reference point at mid swath); `meta` adds `image_area` (the swath's corners). `read_collection(path, **kw)`
-  dispatches on the path: `.h5` to NISAR, Sentinel-1 product names (`S1...`, raw or `.SAFE`) to `read_sentinel1`,
-  zips, directories and `IMG-`/`LED-` files to `read_palsar`, anything else to `read_cphd`. Needs h5py (`fastsar[raw]`).
+  reference point at mid swath); `meta` adds `image_area` (the swath's corners). `range_delay`: the common delay
+  removed, in m, by default `NISAR_RANGE_DELAY` of the frequency (`{'A': 57.125, 'B': 19.65}`). Needs h5py
+  (`fastsar[raw]`).
 - `nisar_product(path)`: the orbit (time, position, velocity, epoch, type) and the common delays per frequency of an
   RSLC, GSLC or GCOV product, for `read_nisar(orbit=, range_delay=)`.
-- `read_palsar(path, polarization=None, meta=False, height=None, band_margin=1.0, block=512, troposphere='model', reference_range=None, burst=None)`: an ALOS PALSAR
+- `read_palsar(path, *, polarization=None, meta=False, height=None, band_margin=1.0, block=512,
+  troposphere='model', reference_range=None, burst=None)`: an ALOS PALSAR
   level 1.0 product (CEOS directory, zip, or `IMG-` file beside its `LED-` leader) as `read_cphd` returns a CPHD.
-  A ScanSAR product (WB1, WB2) reads one burst at a time, `burst=` the index of `palsar_bursts(path)`'s list (beam,
-  lines, PRF, the lines left out at the burst's start); `meta['burst']` is that entry and `meta['mode']` is
-  `'SCANSAR'`. `fastsar.form_scansar` forms the scene.
-- `read_ers(path, meta=False, height=None, band_margin=1.0, block=1024, troposphere='model', reference_range=None, pulses=None, range_delay=None, time_bias=0.0, doppler='auto', orbit=None, chirp_rate=None)`:
+  A ScanSAR product (WB1, WB2) reads one burst at a time, `burst=` the index of `palsar_bursts(path,
+  polarization=None)`'s list (beam, lines, PRF, the lines left out at the burst's start); `meta['burst']` is that
+  entry and `meta['mode']` is `'SCANSAR'`. `fastsar.form_scansar` forms the scene.
+- `read_ers(path, *, meta=False, height=None, band_margin=1.0, block=1024, troposphere='model', reference_range=None,
+  pulses=None, range_delay=None, time_bias=0.0, doppler='auto', orbit=None, chirp_rate=None)` (experimental):
   an ERS-1 or ERS-2 SAR raw product in CEOS format (ESA's `DAT_01.001` and `LEA_01.001`, ASF's `.raw` and `.ldr`
-  level 0 frame, or the Canadian station's `.dat` and `.ldr`) as `read_cphd` returns a CPHD; experimental in 0.4.0.
+  level 0 frame, or the Canadian station's `.dat` and `.ldr`) as `read_cphd` returns a CPHD.
   `orbit=(time, position, velocity)` (seconds of the day of the leader's vectors, ECF m and m/s) takes a precise
   orbit, which the Canadian station's frames need to geolocate within tens of metres; FastSAR has no reader of DEOS
   or PRC orbit files yet, so the caller builds the arrays. `pulses=(first, last + 1)` reads a part; `doppler=` gives the beam
   center's Doppler frequency where it is more than half a PRF from zero (ERS-2 from February 2000, when it lost its
   gyroscopes: `doppler='auto'` warns on such data). `chirp_rate=` (Hz/s) sets the range replica's rate, by default
-  `raw.ERS_CHIRP_RATE` (4.18988e11) whatever the leader annotates.
-- `read_radarsat1(path, meta=False, height=None, band_margin=1.0, block=1024, troposphere='model', reference_range=None, pulses=None, range_delay=None, time_bias=0.0, doppler='auto', orbit=None, chirp='replica', agc=True, rank=None)`:
-  a RADARSAT-1 raw signal product in CEOS format (`dat_01.001` and `lea_01.001`, or `.raw` and `.ldr`) of a
-  single-beam mode as `read_cphd` returns a CPHD; `chirp='nominal'` ignores the file's replicas, `agc=False` leaves
-  the receiver's attenuation in the samples. Not yet run on a real file.
-- `read_collection` dispatches a CEOS product (a directory, a zip, or a data file beside its leader) by the mission
-  its leader names: `read_ers`, `read_radarsat1` or `read_palsar`.
-- `read_sentinel1(path, polarization=None, meta=False, height=None, band_margin=1.0, block=512, pulses=None,
+  `ERS_CHIRP_RATE` (4.18988e11) whatever the leader annotates.
+- `read_radarsat1(path, *, meta=False, height=None, band_margin=1.0, block=1024, troposphere='model',
+  reference_range=None, pulses=None, range_delay=None, time_bias=0.0, doppler='auto', orbit=None, chirp='replica',
+  agc=True, rank=None)` (experimental, not yet run on a real file; it leaves the public API at 1.0.0 unless one is
+  formed by then): a RADARSAT-1 raw signal product in CEOS format (`dat_01.001` and `lea_01.001`, or `.raw` and
+  `.ldr`) of a single-beam mode as `read_cphd` returns a CPHD; `chirp='nominal'` ignores the file's replicas,
+  `agc=False` leaves the receiver's attenuation in the samples.
+- `read_sentinel1(path, *, polarization=None, meta=False, height=None, band_margin=1.0, block=512, pulses=None,
   swath=None, internal_delay=None, troposphere='model', reference_range=None, orbit=None, burst=None,
   range_calibration=True, aux_ins=None)`:
   a Sentinel-1 Level-0 product (.SAFE directory, zip, or one measurement .dat file) as `read_cphd` returns a CPHD;
-  `pulses=(first, last)` reads a part. `fastsar.sentinel1` holds the packet parser, the user-data decoder and the
-  orbit assembly. `orbit=` takes an ESA orbit file (`sentinel1.orbit_from_file`). An IW or EW product is read
-  one burst at a time: `swath='IW2'`, `burst=k` (`sentinel1_bursts(path)` lists the bursts of each subswath);
-  `meta` then holds `burst` and `beam`, the beam center of each pulse; `aux_ins` (ESA's AUX_INS) divides the
-  receiver's gain variation out of the samples. `fastsar.form_sentinel1` forms the product.
+  `pulses=(first, last + 1)` reads a part. `orbit=` takes an ESA orbit file (`sentinel1.orbit_from_file`). An IW
+  or EW product is read one burst at a time: `swath='IW2'`, `burst=k` (`sentinel1_bursts(path,
+  polarization=None)` lists the bursts of each subswath); `meta` then holds `burst` and `beam`, the beam center of
+  each pulse; `aux_ins` (ESA's AUX_INS) divides the receiver's gain variation out of the samples.
+  `internal_delay`: the instrument's delay removed from the echoes (s), by default estimated from the calibration
+  packets; the path of an ESA SLC annotation takes the delay it records (`sentinel1_slc_delay(annotation)`).
+  `fastsar.form_sentinel1` forms the product. EW bursts are experimental.
+- `sentinel1_manifest(path)`: the fields of a Sentinel-1 product's `manifest.safe`, `dict(anx, relative_orbit,
+  absolute_orbit, mode, pass)` (`anx`: GPS seconds of the ascending node). `gps_seconds(utc)`: the GPS seconds of
+  a UTC time `'YYYY-MM-DDThh:mm:ss.ffffff'` (the packets' time scale).
 - `troposphere_delay(tx, rcv, srp)`: two-way delay [P] (s) of a standard atmosphere at the scene reference point
   (Saastamoinen hydrostatic zenith delay, cosecant mapping); what `read_cphd(troposphere='model')` removes.
 - `sicd_points(sicd, rows, cols, meta, hae=None)`: local positions of SICD pixels on any grid type.
 - `read_sicd(path, native=False)`: the pixels (a memory map, or an array in memory in the machine's byte order)
-  and the metadata of a SICD file. `native=True` gives complex64 for every pixel type. A file that cannot be read raises a
-  `ValueError` that starts with its path, as `read_cphd` does.
+  and the metadata (`SICDMetadata`) of a SICD file. `native=True` gives complex64 for every pixel type. A file
+  that cannot be read raises a `ValueError` that starts with its path, as `read_cphd` does.
+- `SICDMetadata`: the class of the SICD metadata that `read_sicd`, `products.sicd_meta` and `products.write_sicd`
+  return, a light object over the SICD XML: attribute access by the XML's element names (`sm.Grid.Row.SS`,
+  `sm.ImageData.NumRows`, `sm.SCPCOA.GrazeAng`), `get_array()` on vectors and polynomials
+  (`sm.GeoData.SCP.ECF.get_array()`), `None` for an absent element, `to_xml_bytes()`, the SICD's projection
+  (`project_image_to_ground`, `project_ground_to_image`), and `SICDMetadata.from_xml(xml)` to build one.
 - `local_to_ecf(points, meta)`, `ecf_to_local(points, meta)`, `ecf_to_geodetic(ecf)`, `geodetic_to_ecf(lat, lon,
   h)`: frame and WGS-84 conversions (degrees, meters).
-- `rereference(S, fmin, df, dref)`: moves each pulse's reference point by `dref` m of range.
+- `rereference(S, fmin, df, dref, first=0)`: moves each pulse's reference point by `dref` m of range (`first`: `S`
+  holds the samples from `first` on).
 - `range_window(toa1, toa2, df, P)`: the slant range a file's samples hold, as an offset [P] of each pulse's period
   c / (2 df) from its reference point's range (zeros: the period is taken about the reference point) and a note
   where the delay window the file states is wider than the period; `read_cphd` places a time-of-arrival file's
@@ -252,31 +287,29 @@ the CPU), `'auto'`. Precision: `'float32'`, `'float16'` (CUDA, JAX),
   over all K samples, where a Capella file states a grid wider than its band and the samples' power [K] (or a
   function returning it) has no edge at the stated band; else the file's own, and a note
   ([real-data.md](real-data.md#capellas-older-cphd-files)). `capella_moving_beam_note(collector, version, mode)`:
-  the warning for a Capella stripmap or sliding spotlight of processor 3.10 to 3.15, or None.
+  the warning for a Capella stripmap or sliding spotlight of processor 3.10 to 3.15, or None. `read_cphd` raises
+  the notes of all three as a `DataWarning`.
 
 ## `fastsar.products`
 
-- `multilook(img, la=1, lr=1)`, `to_db(power)`, `interferogram(a, b, la=1, lr=1)`, `coherence(a, b, w1=5, w2=5)`,
-  `pauli(hh, hv, vv, vh=None, ...)`.
+- `multilook(img, la=1, lr=1)`, `to_db(power, floor=1e-30)`, `interferogram(a, b, la=1, lr=1)`, `coherence(a, b,
+  w1=5, w2=5)`, `pauli(hh, hv, vv, vh=None, ...)`.
 - `geolocate(out, i, j, height=None, iterations=10, tol=1e-4)`: latitude, longitude, ellipsoid height of pixels of
   a `form_cphd` output, on the image plane or on a surface (number or `dem(lat, lon)`).
 - `locate(out, lat, lon, height=0.0)`: fractional pixel coordinates [..., 2] of ground points.
-- `geocode_image(out, data=None, spacing=None, crs=None, height=None, order=1)`: data on a north-up map grid (default
-  the scene's UTM zone) as `dict(data, transform, crs)`, the arguments of `write_geotiff`.
+- `geocode_image(out, data=None, *, spacing=None, crs=None, height=None, order=1)`: data on a north-up map grid
+  (default the scene's UTM zone) as `dict(data, transform, crs)`, the arguments of `write_geotiff`.
 - `read_dem(path, offset=0.0)`: a DEM GeoTIFF, or a list of tiles, as `dem(lat, lon)`; `offset` adds the geoid
   height. Tiles on one grid (adjacent Copernicus tiles) are joined into one raster, interpolated across their seams.
 - `project(points, ant, nx, ny, spx, spy, e1, e2)`, `sample(img, ij, order=1)`, `geocode(img, grid, ant, points,
-  order=1)`: the same model on a `form_image` grid.
-- `write_sicd(path, out)`, `write_sicd(path, img, template, transpose=None)`: SICD of a `form_cphd` output, or of
-  an image on a template SICD's grid. `sicd_meta(out)`: the metadata and the SICD-ordered array.
+  order=1)`: the same model on a `form_image` grid (`grid`: a dict of `nx, ny, spx, spy, e1, e2`).
+- `write_sicd(path, img, template=None, transpose=None)`: a SICD of a `form_cphd` output (`img` the product dict),
+  or of an image on a template SICD's grid. `sicd_meta(out)`: the metadata (`io.SICDMetadata`) and the
+  SICD-ordered array.
 - `write_geotiff(path, data, transform, crs='EPSG:4326', nodata=nan)`: [rows, cols] or [bands, rows, cols].
 
-`sicd_meta` and `write_sicd` return the SICD metadata as a light object over the SICD XML (`fastsar._sicdxml.SICD`):
-attribute access by the XML's element names (`sm.Grid.Row.SS`, `sm.ImageData.NumRows`, `sm.SCPCOA.GrazeAng`),
-`get_array()` on vectors and polynomials (`sm.GeoData.SCP.ECF.get_array()`), `None` for an absent element,
-`to_xml_bytes()`, and the SICD's projection (`project_image_to_ground`, `project_ground_to_image`). SICD, SIDD and
-CPHD files are read and written by FastSAR itself; GeoTIFFs, DEMs and map projections other than `EPSG:4326` need
-rasterio.
+SICD, SIDD and CPHD files are read and written by FastSAR itself; GeoTIFFs, DEMs and map projections other than
+`EPSG:4326` need rasterio.
 
 ## `fastsar.stack`
 
@@ -321,17 +354,21 @@ JAX) and return arrays of the same kind.
 - `planes.to_slant(out, spacing, bounds=None, *, margin=0, valid=None, taps=8, knots=32)`: a ground-plane image on
   axes along the line of sight resampled to the slant plane; `planes.to_ground(out, origin, e1, e2, spacing, shape,
   *, kernel=None, taps=8, pad=None, knots=32)` the reverse. `planes.deramp(out, sign=-1)` brings an image to
-  baseband in place. `planes.slant_frame`, `ground_to_slant`, `slant_to_ground`: the slant plane and the closed-form
-  maps. `planes.sampling`, `planes.support`: the spectrum of the image from the collection's geometry.
-  `planes.regrid(out, spacing, bounds=None, *, kernel=None, taps=8, pad=None)`: a slant-plane image on another
-  grid of its plane (the same axes and scene center point; one spacing for square pixels; cubic for a detected
-  image). `planes.footprint(fr, center, e1, e2, bounds, pad=0.0)`: the slant rectangle of a ground rectangle and
-  the ground rectangle that holds all of the first. `planes.unambiguous(ant, center, e1, e2, f_hi, df)`: the
-  extents across and along the line of sight on the ground that a spotlight's pulse and frequency sampling leave
-  unambiguous.
+  baseband in place. `planes.coa(meta, pulses=None)`: the center of aperture, its time and the antenna's position
+  and velocity then. `planes.slant_frame(meta, scp, pulses=None)`, `ground_to_slant(fr, g)`,
+  `slant_to_ground(fr, a, r, hz)`: the slant plane and the closed-form maps. `planes.sampling(fr, ant, band,
+  points, e1, e2)`, `planes.support(fr, ant, band, d1, d2)`: the spectrum of the image from the collection's
+  geometry. `planes.regrid(out, spacing, bounds=None, *, kernel=None, taps=8, pad=None)`: a slant-plane image on
+  another grid of its plane (the same axes and scene center point; one spacing for square pixels; cubic for a
+  detected image). `planes.footprint(fr, center, e1, e2, bounds, pad=0.0)`: the slant rectangle of a ground
+  rectangle and the ground rectangle that holds all of the first. `planes.unambiguous(ant, center, e1, e2, f_hi,
+  df)`: the extents across and along the line of sight on the ground that a spotlight's pulse and frequency
+  sampling leave unambiguous.
 - `resample.lines(src, pos, m=None, *, kernel='sinc', taps=8, pad=None, out=None)` and `resample.warp(src, pos0,
-  pos1, shape, ...)`: band-limited interpolation along one axis and two-pass warps, with positions given exactly or
-  as a `resample.KnotMap`.
+  pos1, shape, *, kernel='sinc', taps=8, pad=None)`: band-limited interpolation along one axis and two-pass warps,
+  with positions given exactly or as a `resample.KnotMap(line_knots, out_knots, values, m)`.
+  `resample.kernel_table(kernel='sinc', taps=8, nphase=2048)`: the interpolation weights [nphase + 1, taps] they
+  use.
 - `weighting.sva(img, oversample=2, *, axes=(1, 0), joint=True, inplace=False)`: spatially variant apodization.
   `weighting.keystone(S, ant, fmin, df, scp, e1, symmetric=True)`: the phase history trimmed to a rectangle of
   slant-plane spatial frequencies.
@@ -349,8 +386,8 @@ plane; a DEM is a function `dem(lat, lon)` of heights above the WGS-84 ellipsoid
   from `out['image']` (NumPy, CuPy or JAX array, replaced on its device) and returns `info`, also
   `out['terrain']`: `applied`, `reason`, `band`, `powers`, `edge_rad`, `quadratic_rad`, `height`, `offset`,
   `relief`, `layover`, `outside`, `block`, `post`, `order`, `fit_rad`. `dem` may be `heights`' output.
-  `terrain.TerrainWarning` when the DEM's median over the image is off the image plane by more than 10 m plus
-  three times its standard deviation (`check`).
+  `TerrainWarning` (also `fastsar.TerrainWarning`) when the DEM's median over the image is off the image plane by
+  more than 10 m plus three times its standard deviation (`check`).
 - `heights(out, dem, *, post=None)`: the height of the surface each pixel shows, through layover, on a lattice:
   `dict(h, i, j, post, layover, outside, plane)`.
 - `phase_error(out, i, j, h, pulses=257)`: the exact model at pixels showing heights `h`: `(xi, phi)`, the
@@ -377,9 +414,10 @@ plane; a DEM is a function `dem(lat, lon)` of heights above the WGS-84 ellipsoid
   stretch of the same collection's pulses whose check is taken over in place of a measurement;
   `rgiqe.area_mask(rad, points, kind, bandwidth_area, samples, tasked=None, tasked_rniirs=None, *,
   ambiguities=True, black_sigma0_db=-10.0)` and `rgiqe.area_bounds(rad, kind, center, e1, e2, bandwidth_area,
-  samples, ..., black_sigma0_db=-10.0)`: `'black'` ends where a scene of `black_sigma0_db` has an SNR of 1, and the
-  RNIIRS kinds keep the RGIQE's reference of 0 dB;
-  `rgiqe.rniirs`, `information_density`, `snr_to_rniirs`, `rniirs_to_snr`
+  samples, tasked=None, tasked_rniirs=None, *, step=50.0, limit=30000.0, ambiguities=True,
+  black_sigma0_db=-10.0)`: `'black'` ends where a scene of `black_sigma0_db` has an SNR of 1, and the RNIIRS
+  kinds keep the RGIQE's reference of 0 dB; `rgiqe.rniirs(information_density)`,
+  `information_density(rniirs)`, `snr_to_rniirs(bandwidth_area, snr)`, `rniirs_to_snr(bandwidth_area, rniirs)`.
 - `rgiqe.calibration(rad, sicd, samples, bandwidth_area, coherent=None, noise=None, *, clutter=None, tasked=None,
   region=None, tolerance_db=0.1, max_order=8, constant=None)`: the content of the SICD `Radiometric` block of an image, as a
   dict: `noise_db` (the constant of `NoisePoly`), `rcs`, `sigma0`, `beta0`, `gamma0` (polynomial coefficients in
@@ -389,8 +427,9 @@ plane; a DEM is a function `dem(lat, lon)` of heights above the WGS-84 ellipsoid
   the ground-plane area of an image's spatial-frequency support, and `rgiqe.clutter_gain(ant, fmin, df, K, point,
   pulse_weights=None, frequency_weights=None)` the sum of the squared weights times the samples' density in it
   ([product-options.md](product-options.md#processed-area-by-image-quality)).
-- `python -m fastsar.doctor [--install] [--json]`, or `doctor.check()`: what this machine can run and the commands
-  that install what is missing.
+- `python -m fastsar.doctor [--install] [--json] [--no-probe]`, also `fastsar-doctor`, or `doctor.main(argv=None)`
+  (the exit code: 0 when some backend runs, 1 when none does): what this machine can run and the commands that
+  install what is missing. `doctor.check(probe=True)` returns it as a dict, `doctor.report(c)` as text.
 
 ## `fastsar.sidd`, `fastsar.remap`
 
@@ -398,10 +437,13 @@ plane; a DEM is a function `dem(lat, lon)` of heights above the WGS-84 ellipsoid
   product_name=None, classification='UNCLASSIFIED', sicd=None, collections=None, product_class=None,
   product_type=None, extensions=None)` (`collections`: the SICD metadata of each input of a product made from
   several collections, one `ExploitationFeatures` `Collection` each; a product on the ground plane or on the slant
-  plane), `sidd.to_display(out, remap='nrl', valid=None,
-  shadows_down=True, **remap_args)`, `sidd.shadows_down(out)`, `sidd.orient(array, transform)`.
+  plane) returns the metadata written, a `sidd.SIDDMetadata` (attribute access by the XML's element names,
+  `to_xml_bytes()`). `sidd.to_display(out, remap='nrl', valid=None, shadows_down=True, **remap_args)`,
+  `sidd.shadows_down(out)`, `sidd.orient(array, transform)`.
 - `remap.remap(x, name='nrl', **kw)` and the named remaps `density`, `brighter`, `darker`, `highcontrast`, `pedf`,
-  `nrl`, `log`, `linear`.
+  `nrl`, `log`, `linear` (`remap.REMAPS` maps the names to them). `remap.amplitude_to_density(x, *, dmin=30.0,
+  mmult=40.0, mean=None, valid=None)`: the density values under the named density remaps.
+  `remap.percentile(v, p, halfwidth=32)`: the percentile those remaps take, on the host or the device.
 
 ## `fastsar.quick`
 
@@ -417,9 +459,9 @@ plane; a DEM is a function `dem(lat, lon)` of heights above the WGS-84 ellipsoid
   ([product-options.md](product-options.md#autofocus-on-the-image)). `quadratic(img, *, iterations=6, lines=0.3,
   tol=0.02, guard=True, ...)` and `spatially_variant(img, *, block=512, overlap=0.5, method='quadratic', order=2,
   guard=True, ...)` are the modes themselves.
-- `autofocus(S, ant, fmin, df, nx, ny, spx, spy, e1, e2, rounds=2, pga_kwargs=None, **form_kwargs)`: returns
-  `(image, phi)`, phi per pulse. `pga(img, ...)` works on an image in the polar-format convention; `deramp_phase`
-  and `pulse_bins` support it.
+- `autofocus(S, ant, fmin, df, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), *, rounds=2,
+  pga_kwargs=None, **form_kwargs)`: returns `(image, phi)`, phi per pulse. `pga(img, *, ...)` works on an image in
+  the polar-format convention; `deramp_phase` and `pulse_bins` support it.
 
 ## `fastsar.moving`
 
@@ -427,7 +469,7 @@ The stages after formation for a moving-beam image
 ([product-options.md](product-options.md#moving-beam-collections)); each takes a NumPy, CuPy or JAX array.
 
 - `baseband(out, sign=-1)`: a `form_cphd` product of a moving beam brought to baseband in place, exactly at every
-  pixel on both axes. `beam_model(ant, srp, t, dsin)`, `center_time(bm, X, iterations=12, reach=1.3)` and
+  pixel on both axes. `beam_model(ant, srp, t, dsin, sine=None)`, `center_time(bm, X, iterations=12, reach=1.3)` and
   `spectrum(bm, ant, band, K, points, e1, e2, umax=1.0)`: the smooth model of the beam, the time its center
   crosses a ground point, and the spectrum of the image there (center, widths, shear).
 - `autofocus(img, mode='quadratic', *, band=None, footprint=None, block=None, overlap=0.5, guard=True, ...)`:
@@ -435,26 +477,87 @@ The stages after formation for a moving-beam image
   `'spatially_variant'`. `band(out)`: the `band` argument from a product.
 - `band_limit(img, keep)`: the azimuth frequencies of `keep` [nx] kept, exact zeros preserved.
 
+## `fastsar.scansar`
+
+- `form_scansar`: as `fastsar.form_scansar`.
+- `burst_power(col, meta, points, *, range_looks=1, window=True, backend='auto', upsample=8)`: the power of one
+  burst's image at points [N, 3], summed over `range_looks` sub-bands of the chirp.
+- `footprint(meta, wavelength, azimuth_fraction=0.8, squint=0.0)`: a burst's (near, far) slant range and the band
+  of the sine of the look angle it is formed over. `pattern(u, wavelength, antenna_length)`: the two-way power
+  pattern of a uniform antenna, `sinc^4(L u / lambda)`.
+
+## `fastsar.sentinel1`, `fastsar.tops`
+
+Sentinel-1 Level-0 ([sentinel1.md](sentinel1.md)). `fastsar.tops` forms TOPS bursts by exact backprojection on the
+`'cpu'` and `'cuda'` backends; the `'jax'` and `'tpu'` backends are refused with a `ValueError` (no burst former in
+this release), and `'auto'` takes the GPU where CuPy has one and otherwise the CPU.
+
+- `tops.form_sentinel1`: as `fastsar.form_sentinel1`.
+- `tops.BurstFormer(col, meta, *, backend='auto', bandwidth=None, window=None, range_hamming=None,
+  antenna_length=12.3, moving_receiver=True, doppler_shift=True, upsample=8, precision='float32')`: one burst
+  (`io.read_sentinel1(..., burst=k, meta=True)`) prepared for any part of a ground grid, its range profiles kept on
+  the device until `release()`; `plane(origin, n0, n1, sp0, sp1, e1, e2, mask=None)` forms that part.
+  `tops.ground_burst(col, meta, origin, nx, ny, spx, spy, e1, e2, *, ...)`: one burst on a ground grid by it.
+- `tops.slc_burst(col, meta, points, *, ranges=None, backend='auto', bandwidth=None, window=0.75,
+  range_hamming=0.75, ...)`: one burst on the points of an SLC grid with ESA's processing, in ESA's phase
+  convention (and in ESA's digital numbers with `aux_cal` and `aux_ins`).
+- `tops.native_grid(meta, height=0.0, spacing=None)`: a burst's SLC grid by ESA's definitions from Level-0 alone;
+  `tops.annotation_grid(annotation, burst)` the grid of an ESA SLC annotation, `tops.grid_heights(g)` its pixels'
+  heights, and `tops.zero_doppler_grid(meta, times, ranges, height=0.0, step=32)` the points [L, N, 3] of a grid.
+- `tops.radiometry(meta, pts, aux_cal=None, aux_ins=None, *, ...)`: the factor that takes a burst's image to beta
+  nought; `tops.noise_floor(meta, maps, factor, *, ...)` the receiver's noise in it.
+- `tops.slc_doppler(meta, grid, height=0.0, step=(16, 64))`: each pixel's azimuth spectrum center on an SLC grid,
+  the deramp of ESA's TOPS products. `tops.slc_sicd(result)`: the SICD metadata and array of one burst of
+  `form_sentinel1(grid='slc')`.
+- `tops.write_ground(path, out, *, formats=('sicd',), geotiff_spacing=None, crs=None)` and
+  `tops.write_slc(path, result, *, formats=('sicd',), meta=None, height=0.0)`: SICD, GeoTIFF and a JSON sidecar of
+  a ground product or of one SLC burst; `path` without extension comes first, as in the other writers.
+- `sentinel1.tops_beam(meta, *, bandwidth=None, window=0.75, antenna_length=12.3, moving_receiver=True,
+  doppler_shift=True)`: the `beam` of `backproject` for a burst read with `meta=True`.
+- `sentinel1.orbit_from_file(path)`: the state vectors of an ESA orbit file (AUX_POEORB, AUX_RESORB).
+  `sentinel1.read_aux_cal(path)`, `read_aux_cal_azimuth(path)`, `read_aux_pp1(path)`, `read_aux_ins(path)`: ESA's
+  auxiliary products as dicts.
+- `sentinel1.burst_id(t_mid, t_anx, relative_orbit, mode='IW')`: ESA's burst ID.
+  `sentinel1.fit_steering(t, aba, tol=3.0)`: a burst's azimuth steering from its packets.
+  `sentinel1.doppler_centroid(z, prf, phase=None)`: the Doppler centroid of pulses.
+  `sentinel1.sampling_frequency(range_decimation)` and `sentinel1.chirp(tx_start_frequency, tx_ramp_rate,
+  tx_pulse_length, fs)`: the instrument's sampling rate and transmitted pulse.
+  `sentinel1.replica_delay(pulses, combo, nominal, fs, up=8)`: the internal delay of a reconstructed replica.
+  `sentinel1.echo_delay_correction(mission)`: the delay `io.read_sentinel1` adds to the echoes of IW and EW bursts.
+- Radiometry: `sentinel1.beta_constant(mission, mode)`, `beam_gain(aux_pp1, swath, polarisation)`,
+  `elevation_nadir(mission, aux_pp1=None, mode='IW')`, `element_gain(psi, pattern=None)`, `range_gain(meta, points,
+  aux_cal, aux_ins, polarisation, *, reference_range=800000.0, spreading=True, height=None, nadir=None)` and
+  `receiver_gain(coefficients, swst, pulse_length, n, fs)`: ESA's calibration constants and gains.
+  `sentinel1.BETA_CALIBRATION` (the beta nought constants per mission and mode), `sentinel1.ESA_PROCESSING` (ESA's
+  processed band and windows per subswath) and `sentinel1.DN_SCALE` (the scale of ESA's digital numbers per mode).
+
 ## `fastsar.patches`
 
-- `form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), patch=(128, 128),
-  beam=None, umax=1.0, awin=None, ..., backend='cpu', ..., exact=False, ..., amask=False)`: image on the grid
-  `origin + i spx e1 + j spy e2`. `fx`:
+- `form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), *, patch=(128, 128),
+  crop=0, beam=None, umax=1.0, awin=None, ..., backend='cpu', ..., exact=False, ..., amask=False)`: image on the
+  grid `origin + i spx e1 + j spy e2`. `fx`:
   `dict(S, fmin, df, ref, band)`. `beam(idx, points) -> u`: normalized azimuth coordinate; pulses with |u| <=
   `umax` serve a patch. `amask`: the azimuth window is zero beyond `umax` instead of held at its edge value.
-- `form_stripmap(data, p, ...)`: mosaic of straight-track echoes; returns `(image, r, x)`.
-- `echoes_to_fx`, `stripmap_beam`, `straight_track`, `simulate`, `backproject`; the mosaic steps `range_profiles`,
-  `patch_history`, `tile_plan`, `beam_span`, `weight_terms`, `fill_gaps`; `report_timing()` (with
-  `FASTSAR_TIMING=1`).
+- `form_stripmap(data, p, *, ...)`: mosaic of straight-track echoes; returns `(image, r, x)`.
+- `echoes_to_fx(data, p, compressed=False, rwin=None)`, `stripmap_beam(p, ant, direction=(1.0, 0.0, 0.0))`,
+  `straight_track(p, height=0.0)`, `simulate(p, ant, targets, amp=None, beam=None)`, `backproject(data, p, ant,
+  points, *, ...)`: the straight-track model on any track; `report_timing()` (with `FASTSAR_TIMING=1`).
 
 ## `fastsar.stripmap`, `fastsar.burst`
 
-- `stripmap.make_params(...)` (X-band airborne defaults), `stripmap.simulate(p, targets, amp=None)`,
-  `stripmap.focus_stripmap(data, p, algorithm='omegak', ...)` with `'omegak'`, `'rda'` or `'bp'`, returning
-  `(image, r, x)`; also `omegak`, `rda`, `backproject`, `window(spec)`.
-- `burst.make_bursts(mode='tops', nburst=1, ...)`, `burst.simulate(bp, targets, amp=None)`,
-  `burst.focus_burst(raw, bp, algorithm='omegak', ...)` returning `(image, r, x)`, `burst.mosaic(images, bursts,
-  ...)`.
+Simulated stripmap and burst-mode collections on a straight track ([stripmap-burst.md](stripmap-burst.md)).
+
+- `stripmap.make_params(*, ...)` (X-band airborne defaults) builds a `stripmap.StripParams`;
+  `stripmap.simulate(p, targets, amp=None)`, `stripmap.focus_stripmap(data, p, algorithm='omegak', *, ...)` with
+  `'omegak'`, `'rda'` or `'bp'`, returning `(image, r, x)`; also `omegak(data, p, *, ...)`, `rda(data, p, *,
+  ...)`, `backproject(data, p, x, r, *, ...)`, `window(spec)`, `pattern(p, u)`, `matched_filter(p, n)`,
+  `range_compress(raw, p, rwin=None, dtype='float32')`, `doppler(p, n)`, `axes(p, r_ref=None, nr=None, na=None)`,
+  `resolution(p, rwin=None, awin=None, umax=1.0)` and `irf_width(w, n=4096, pad=64)`.
+- `burst.make_bursts(mode='tops', *, nburst=1, ...)` builds `burst.BurstParams`, a `StripParams` with the steering
+  rate; `burst.simulate(bp, targets, amp=None)`, `burst.focus_burst(raw, bp, algorithm='omegak', *, ...)` returning
+  `(image, r, x)`, `burst.mosaic(images, bursts, r_ref=None, umax=1.0)`; also `burst.backproject(data, bp, x, r,
+  *, ...)`, `burst.elevation(bp, r)`, `burst.upsampling(bp)`, `burst.coverage(bp, x, r, awin=None, umax=1.0)` and
+  `burst.resolution(bp, x, r, awin=None, umax=1.0, n=4001)`.
 
 ## `fastsar.toa`
 
@@ -465,24 +568,72 @@ The stages after formation for a moving-beam image
   ([real-data.md](real-data.md#reading-cphd)). `read_cphd` applies it to a TOA file.
 - `toa.from_fx(S, fmin, df, *, osr=1.25, n=None, sgn=-1, band=None)` -> `(x, sc0, scss)`: the TOA vectors of
   frequency samples, over one period `1 / df`, with the sample at zero delay in the middle.
-- `toa.grid(sc0, scss, fx1, fx2, N)`: the frequency grid of TOA vectors of N samples (`K`, `f0`, `df`, the
-  band's samples of each vector).
+- `toa.grid(sc0, scss, fx1, fx2, N, tol=1e-6)`: the frequency grid of TOA vectors of N samples (`K`, `f0`, `df`,
+  the band's samples of each vector).
 
 ## `fastsar.quality`, `fastsar.sim`
 
-- `quality.point_target(img, ij, d_az=1.0, d_rg=1.0, ...)`: resolution, PSLR, ISLR, peak. `quality.upsample`.
-- `sim.make_collect(...)`, `sim.simulate(col, pos, amp)` (needs finufft), `sim.simulate_brute(col, pos, amp)`.
+- `quality.point_target(img, ij, d_az=1.0, d_rg=1.0, *, ...)`: resolution, PSLR, ISLR, peak.
+  `quality.upsample(patch, up=16)`.
+- `sim.make_collect(*, ...)` builds a `sim.Collect`; `sim.simulate(col, pos, amp, eps=1e-12, nthreads=0)` (needs
+  finufft), `sim.simulate_brute(col, pos, amp)`, `sim.add_noise(S, sigma, rng)`.
 - Raw look-alikes for the readers' tests: `sim.write_nisar`, `sim.write_palsar`, `sim.write_sentinel1`,
-  `sim.write_palsar_scansar(directory, pos, amp, lat, lon, ...)` (beams in bursts, each with its PRF, window and
-  the lines at its start that echo the previous beam), `sim.write_ers(directory, col, pos, amp, lat, lon, ...,
-  flavor='esa', missing=(), swst_step=None)` and `sim.write_radarsat1(directory, col, pos, amp, lat, lon, ...,
-  beam=17, missing=(), agc=(8, None), start_step=None)` (auxiliary data, replicas, attenuation steps, inertial
-  state vectors).
-- `sim.write_cphd(path, col, S, lat, lon, height=0.0, heading=0.0, ..., pt_ref=None, pn_ref=None, beam=None,
-  domain='FX', sample_format='CF8', sgn=-1, toa_samples=None, toa_osr=1.25)`: a
+  `sim.write_sentinel1_tops(path, pos, amp, lat, lon, height=0.0, heading=0.0, *, ...)` (IW or EW bursts by swath
+  number, with the steered beam), `sim.write_palsar_scansar(directory, pos, amp, lat, lon, ...)` (beams in bursts,
+  each with its PRF, window and the lines at its start that echo the previous beam), `sim.write_ers(directory,
+  col, pos, amp, lat, lon, ..., flavor='esa', missing=(), swst_step=None)` and `sim.write_radarsat1(directory,
+  col, pos, amp, lat, lon, ..., beam=17, missing=(), agc=(8, None), start_step=None)` (auxiliary data, replicas,
+  attenuation steps, inertial state vectors).
+- `sim.write_cphd(path, col, S, lat, lon, height=0.0, heading=0.0, *, ..., pt_ref=None, pn_ref=None, beam=None,
+  ..., domain='FX', sample_format='CF8', sgn=-1, toa_samples=None, toa_osr=1.25)`: a
   simulated collection as a CPHD 1.0.1 file placed on the Earth, with the reference levels PTRef and PNRef and an
   antenna block when they are given (`boresight=` turns the frames written off the scene center, for a file
   whose stated pointing is not the beam's). `domain='TOA'` writes the collection as a time-of-arrival file
   (`toa.from_fx`), `sample_format` `'CI4'` or `'CI2'` as integers scaled per vector by `AmpSF`, `sgn=1` the
   conjugate samples under `SGN` +1. `sim.beam_gain(col, pos, beam)`: the two-way amplitude gain of
-  scatterers under that antenna. `sim.to_ecf(points, lat, lon, height=0.0, heading=0.0)`.
+  scatterers under that antenna. `sim.to_ecf(points, lat, lon, height=0.0, heading=0.0)` and
+  `sim.from_ecf(points, lat, lon, height=0.0, heading=0.0)`: the simulator's frame and ECF;
+  `sim.enu_axes(lat, lon)`: the east, north and up vectors there.
+
+## Environment variables
+
+[performance.md](performance.md#environment-variables) lists the stable variables, which the promise covers, and
+the internal ones, which may change in any release. `FASTSAR_CPU_FLAGS` replaces `FFBP_CPU_FLAGS`, which is read
+with a deprecation warning until 1.0.0.
+
+## Experimental
+
+These warn with `fastsar.ExperimentalWarning` on their first use in a process, and may change or go in any minor
+release ([versioning.md](versioning.md#experimental-features)):
+
+- `io.read_ers` (ERS-1/2 raw data): not compared with a processed product of ESA or ASF.
+- `io.read_radarsat1` (RADARSAT-1 raw data): not run on a real file.
+- Time-of-arrival CPHD files (`io.read_cphd` and everything that reads through it): checked against FastSAR's own
+  writer only, since no public TOA file exists.
+- CPHD 0.3 files: checked on simulated files only.
+- Sentinel-1 EW bursts (`form_sentinel1`, `io.read_sentinel1`): checked against ESA's SLCs, without surveyed
+  reflectors.
+- `ExactFormer(backend='metal')` (Apple GPUs): not run at every release; `'auto'` never chooses it.
+
+## Deprecated
+
+Each works through 0.x with a `fastsar.FastSARDeprecationWarning` and stops working in 1.0.0
+([migrating.md](migrating.md) gives the line to write instead):
+
+- Options given by position, deprecated in 0.5.0: those of `io.read_cphd` after `sicd`; of `io.read_nisar`,
+  `read_palsar`, `read_ers`, `read_radarsat1` and `read_sentinel1` after the path; of `autofocus.pga` after the
+  image and of `autofocus.autofocus` after `e2`; of `stripmap.make_params`, `omegak`, `rda`, `backproject` and
+  `focus_stripmap` (after `algorithm`); of `burst.make_bursts` after `mode`, `burst.backproject` and `focus_burst`
+  (after `algorithm`); of
+  `patches.backproject`, `form_stripmap` and `form_mosaic` (after `e2`); of `quality.point_target` after `d_rg`;
+  of `products.geocode_image` after `data`; of `sim.make_collect` and of the `sim` writers after `heading`; of
+  `remap.amplitude_to_density`; of `rgiqe.area_bounds` after `tasked_rniirs`; of `sentinel1.tops_beam` and of
+  `sentinel1.range_gain` after `polarisation`.
+- `troposphere=None`, in every function that takes `troposphere` (it meant `'auto'` in the CPHD functions and
+  `form_sentinel1`, no correction in the raw-data readers), and `troposphere=True` in `io.read_cphd` (`'file'`).
+- The order (data, path) of `tops.write_ground` and `tops.write_slc`.
+- The key `seconds` of `form_scansar`'s result (`timing['total']`).
+- Keywords beyond the grid's in `products.project`.
+- `ImageFormer(padded=)`.
+- The environment variable `FFBP_CPU_FLAGS` (`FASTSAR_CPU_FLAGS`), and `FASTSAR_PFA_PROGRAM=jax`, the polar-format
+  program of 0.3.0.

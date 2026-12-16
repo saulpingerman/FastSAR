@@ -53,6 +53,7 @@ def _call_sites(monkeypatch):
         raise RuntimeError('recorded')
     monkeypatch.setattr(_build, 'shared_object', record)
     monkeypatch.delenv('FFBP_CPU_FLAGS', raising=False)
+    monkeypatch.delenv('FASTSAR_CPU_FLAGS', raising=False)
     for mod, var, empty, load in ((ffbp_cpu, '_lib', None, ffbp_cpu.lib), (exact, '_cpu_lib', None, exact._cpu),
                                   (bp, '_cpu_lib', None, bp._cpu), (bp, '_cpu_block_lib', None, bp._cpu_blocks),
                                   (pfa2, '_CPU_LIB', None, pfa2._cpu_gather_lib),

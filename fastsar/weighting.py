@@ -267,7 +267,7 @@ def _sva_stream(x, N, axes, joint, before, after, where):
     return out.done()
 
 
-def sva(img, oversample=2, *, axes=(1, 0), joint=True, inplace=False, _cuda=None, _jax=None):
+def sva(img, oversample=2, *, axes=(1, 0), joint=True, inplace=False):
     """Spatially variant apodization of a complex image sampled at `oversample` times its Nyquist rate on the axes
     treated (an integer: 2 for an image at spacings of half the reciprocal of its bandwidth), one axis after the
     other in the order of `axes` (default range, then azimuth, of an image [azimuth, range]).
@@ -279,6 +279,12 @@ def sva(img, oversample=2, *, axes=(1, 0), joint=True, inplace=False, _cuda=None
     img: a NumPy array, a CuPy array or a JAX array; the result is of the same kind, on the same device. A JAX
     array cannot be written to: inplace does nothing there and the result is a new array.
     -> complex64 [n0, n1]."""
+    return _sva(img, oversample, axes=axes, joint=joint, inplace=inplace)
+
+
+def _sva(img, oversample=2, *, axes=(1, 0), joint=True, inplace=False, _cuda=None, _jax=None):
+    """sva's work. _cuda: process_cphd's ramps for a host image (a tuple); _jax: (ramp, ramp after, where the
+    result goes) for an image given up as a list, which crosses JAX's device in blocks."""
     N = int(oversample)
     if N < 1 or N != oversample:
         raise ValueError(f'oversample must be a positive integer (the image at that multiple of Nyquist), got {oversample!r}')

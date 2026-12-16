@@ -42,6 +42,10 @@ import contextlib
 from dataclasses import dataclass
 
 import numpy as np
+from . import _warnings
+
+__all__ = ['StripParams', 'make_params', 'pattern', 'simulate', 'window', 'matched_filter', 'range_compress',
+           'doppler', 'axes', 'omegak', 'rda', 'backproject', 'focus_stripmap', 'irf_width', 'resolution']
 
 C = 299792458.0
 _U3 = 0.4429                    # sinc(u)^2 = 1/2: one-way 3 dB point of a uniform aperture
@@ -49,6 +53,8 @@ _U3 = 0.4429                    # sinc(u)^2 = 1/2: one-way 3 dB point of a unifo
 
 @dataclass
 class StripParams:
+    """A straight-track stripmap collection's parameters (make_params builds them; the fields' comments give their
+    units), with the derived quantities as properties."""
     fc: float           # carrier (Hz)
     B: float            # chirp bandwidth (Hz)
     Tp: float           # pulse length (s)
@@ -91,7 +97,9 @@ class StripParams:
         return self.t0 + np.arange(self.nr) / self.fs
 
 
-def make_params(fc=9.6e9, B=100e6, Tp=2e-6, fs=125e6, prf=650.0, v=200.0, r0=5e3, La=1.5, beamwidth_deg=None,
+@_warnings.positional_options('fc', 'B', 'Tp', 'fs', 'prf', 'v', 'r0', 'La', 'beamwidth_deg', 'squint_deg', 'swath',
+                              'na', 'pattern', 'extent')
+def make_params(*, fc=9.6e9, B=100e6, Tp=2e-6, fs=125e6, prf=650.0, v=200.0, r0=5e3, La=1.5, beamwidth_deg=None,
                 squint_deg=0.0, swath=200.0, na=1024, pattern='sinc2', extent=None):
     """Airborne X-band defaults: nominal resolution c/(2B) = 1.5 m in range and La/2 = 0.75 m in azimuth; the PRF
     exceeds the Doppler bandwidth of the pattern's main lobe, 4 v/La = 533 Hz. The fast-time window covers zero-Doppler
@@ -272,7 +280,9 @@ def _spectrum(data, p, n, cdt):
 
 # ------------------------------------------------------------------ algorithms
 
-def omegak(data, p, compressed=False, rwin=None, awin=None, umax=1.0, r_ref=None, dtype='float32', taps=16):
+
+@_warnings.positional_options('compressed', 'rwin', 'awin', 'umax', 'r_ref', 'dtype', 'taps')
+def omegak(data, p, *, compressed=False, rwin=None, awin=None, umax=1.0, r_ref=None, dtype='float32', taps=16):
     """Omega-k: 2-D FFT, matched filter and bulk compression at r_ref with the exact 2-D phase
     4 pi r_ref sqrt((fc + f_tau)^2 - (c f_eta/2v)^2)/c, Stolt interpolation along range frequency onto
     fc + f' = sqrt((fc + f_tau)^2 - (c f_eta/2v)^2) (Kaiser-windowed sinc on a twice-oversampled spectrum, the
@@ -308,7 +318,8 @@ def omegak(data, p, compressed=False, rwin=None, awin=None, umax=1.0, r_ref=None
     return img, r, x
 
 
-def rda(data, p, compressed=False, rwin=None, awin=None, umax=1.0, r_ref=None, src=True, dtype='float32', taps=16):
+@_warnings.positional_options('compressed', 'rwin', 'awin', 'umax', 'r_ref', 'src', 'dtype', 'taps')
+def rda(data, p, *, compressed=False, rwin=None, awin=None, umax=1.0, r_ref=None, src=True, dtype='float32', taps=16):
     """Range-Doppler algorithm: 2-D FFT, matched filter, windows and stationary-phase amplitude (as in omega-k),
     optional secondary range compression exp(-j pi f_tau^2/Ksrc) with Ksrc = 2 v^2 fc^3 D^3/(c r_ref f_eta^2) and
     D = cos(theta) = sqrt(1 - (c f_eta/2 v fc)^2), range IFFT to twice the sampling rate, RCMC by Kaiser-windowed
@@ -341,7 +352,8 @@ def rda(data, p, compressed=False, rwin=None, awin=None, umax=1.0, r_ref=None, s
     return img, r, x
 
 
-def backproject(data, p, x, r, compressed=False, rwin=None, awin=None, umax=1.0, up=16, taps=8):
+@_warnings.positional_options('compressed', 'rwin', 'awin', 'umax', 'up', 'taps')
+def backproject(data, p, x, r, *, compressed=False, rwin=None, awin=None, umax=1.0, up=16, taps=8):
     """Exact time-domain backprojection in float64 (numpy) at zero-Doppler points (x, r) (any equal shapes). Each
     pulse's range-compressed echo is upsampled by FFT zero padding (by `up`) and read with a Kaiser-windowed sinc,
     which reproduces the band-limited signal to about -120 dB."""
@@ -374,22 +386,23 @@ def backproject(data, p, x, r, compressed=False, rwin=None, awin=None, umax=1.0,
     return out.reshape(shape)
 
 
-def focus_stripmap(data, p, algorithm='omegak', compressed=False, rows=None, cols=None, **kw):
+@_warnings.positional_options('compressed', 'rows', 'cols')
+def focus_stripmap(data, p, algorithm='omegak', *, compressed=False, rows=None, cols=None, **kw):
     """Focus raw echoes (or range-compressed ones, compressed=True) [na, nr] with 'omegak', 'rda' or 'bp'.
     -> (complex image [rows, columns], slant range of each column (m), along-track position of each row (m)).
     Keywords: rwin, awin (see window), umax, r_ref, dtype, taps; src for RDA. For 'bp', rows and cols (index arrays
     into the full grid) restrict the output, which otherwise covers all na x nr points."""
     if algorithm == 'omegak':
-        return omegak(data, p, compressed, **kw)
+        return omegak(data, p, compressed=compressed, **kw)
     if algorithm == 'rda':
-        return rda(data, p, compressed, **kw)
+        return rda(data, p, compressed=compressed, **kw)
     if algorithm != 'bp':
         raise ValueError("algorithm must be 'omegak', 'rda' or 'bp'")
     r, x = axes(p, kw.pop('r_ref', None), data.shape[1], data.shape[0])
     kw.pop('dtype', None)
     r = r if cols is None else r[cols]
     x = x if rows is None else x[rows]
-    return backproject(data, p, x[:, None], r[None, :], compressed, **kw), r, x
+    return backproject(data, p, x[:, None], r[None, :], compressed=compressed, **kw), r, x
 
 
 # ------------------------------------------------------------------ theory
