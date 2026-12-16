@@ -77,8 +77,10 @@
   then terrain corrected), the looks of a beam combined with the azimuth antenna pattern and the beams joined.
   Returns `data` (amplitude, NaN where no burst looks), `transform`, `crs` (the arguments of
   `products.write_geotiff`), `looks`, `beam`, `profiles` (each beam's fitted range profile, leveling and measured
-  azimuth beam center), `bursts`, `notes`, `meta`, `seconds`. `fastsar.scansar` also has `burst_power`,
-  `footprint` and `pattern`.
+  azimuth beam center), `bursts`, `notes`, `meta`, `timing` (seconds: `read` waiting for the reader, `grid`,
+  `profiles`, `kernel`, `accumulate`, `combine`, `total`), `backend` and `seconds` (the total). `backend`: `'cpu'`,
+  `'cuda'`, `'jax'` or `'tpu'` (the JAX program); a burst's range looks are formed in one pass with the receiver
+  moved to each pixel's echo time. `fastsar.scansar` also has `burst_power`, `footprint` and `pattern`.
 - `form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=None, grid='ground', spacing=(10.0, 5.0),
   height=None, backend='auto', window=None, range_hamming=None, troposphere=None, annotation=None, quicklook=None,
   keep_image=True, image=None, progress=None, aux_cal=None, aux_ins=None, overlap='select', strip=1024, dem=None,
@@ -170,6 +172,10 @@
   `beam`: a per-pixel azimuth window for a steered or moving beam (a TOPS burst's: `sentinel1.tops_beam(meta)`), a
   dict of each pulse's direction of flight `d` [P, 3] and beam-center sine `s` [P], the band of the sine `width`
   and the window's coefficient `window`; each pulse then weighs a pixel by the pixel's place in its beam.
+  `receive`: with `rcv`, a raw reader's `meta['receive']` (the receiver's velocity [P, 3] and the delay [P] after
+  each pulse's transmit time at which its position was taken): each pixel's receiver is moved to the time its own
+  echo arrives, so that a target lies where it is at any range (without it, v (r_ref - r) / c along the track from
+  its place, r_ref the reader's mid-swath reference range).
 - `plane_points(nx, ny, spx, spy, e1, e2, height=None)`: the `form_image` grid as points [nx, ny, 3].
   `available_backends()`: backends this machine runs, in `'auto'` order.
 
@@ -224,6 +230,10 @@ the CPU), `'auto'`. Precision: `'float32'`, `'float16'` (CUDA, JAX),
   the receiver's attenuation in the samples. Not yet run on a real file.
 - `read_collection` dispatches a CEOS product (a directory, a zip, or a data file beside its leader) by the mission
   its leader names: `read_ers`, `read_radarsat1` or `read_palsar`.
+- The raw readers (`read_nisar`, `read_palsar`, `read_ers`, `read_radarsat1`, `read_sentinel1`) take each pulse's
+  receiver position at the echo time of its reference point at mid swath; `meta['receive']` (`vel` [P, 3] in the
+  local frame, `delay` [P] in s) lets `backproject(receive=)` move it to each pixel's own echo time, and
+  `form_cphd` and `form_scansar` do so themselves (`patches.form_mosaic(receive=)` per patch).
 - `read_sentinel1(path, polarization=None, meta=False, height=None, band_margin=1.0, block=512, pulses=None,
   swath=None, internal_delay=None, troposphere='model', reference_range=None, orbit=None, burst=None,
   range_calibration=True, aux_ins=None)`:

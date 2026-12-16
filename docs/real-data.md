@@ -328,12 +328,15 @@ reflectors fell 1.8 m along track and 30.6 m across track from the survey, away 
 delay 19.9 m; with JPL's orbit from the RSLC of the pass 10.2 m; with the troposphere model 5.7 m (the defaults,
 given the orbit; the spread over the reflectors is 0.1 m). JPL's own RSLC of the pass places the same reflectors
 3.8 m beyond their geometric slant range, 6 m in ground range, which is the atmosphere its processor does not
-model, the L-band ionosphere mostly: the two images agree to 0.2 m in slant range. The along-track remainder is
-the receiver's position: the readers take it at the echo time of each pulse's reference point at mid swath, so a
-target at range r sits v (r - r_mid) / c along track from its true position, 2.5 m per 100 km of range from the
-reference (0.7 m at the reflectors' range with `reference_range=938e3`, 1.4 m from mid swath, 2.9 m with the
-reference 100 km away); JPL's processor evaluates the delay per pixel from the transmit state and has no such
-term.
+model, the L-band ionosphere mostly: the two images agree to 0.2 m in slant range. The along-track remainder was
+the receiver's position: the readers take it at the echo time of each pulse's reference point at mid swath, so
+that a target at range r sat v (r_mid - r) / c along track from its true position, 2.5 m per 100 km of range from
+the reference (0.7 m at the reflectors' range with `reference_range=938e3`, 1.4 m from mid swath, 2.9 m with the
+reference 100 km away). Since 0.5.0 the readers also give the receiver's velocity and that delay
+(`meta['receive']`), and `form_cphd` (each patch at its center's echo time), `form_scansar` and
+`backproject(receive=)` (each pixel at its own) move the receiver to the echo's arrival, as JPL's processor does: on
+look-alikes of every raw reader with scatterers 20 km of ground either side of mid swath, the edge scatterers lie
+within 0.01 m of their place where the mid-swath receiver put them 0.25 to 0.29 m off.
 
 ## ALOS PALSAR level 1.0
 
@@ -374,21 +377,32 @@ burst period. The chirp is split into `range_looks` sub-bands (four by default: 
 add. Each beam is divided by a range profile fitted to its own median power and the beams are leveled where they
 overlap; this is an empirical flattening, and the result is not radiometrically calibrated.
 
-Checks. The 2008 WB1 scene ALPSRS104252900 (357 bursts, 9,034 by 8,407 pixels at 50 m) forms in 15 minutes with
-the CPU backend on a shared workstation. Formed on the Copernicus 90 m DEM and correlated in 130 tiles against an
-image simulated from that DEM, it lies 0.3 m along the track in the median, with 6 m of spread between tiles and
-no trend from beam to beam. Across the track it lies 13 m farther from the radar (29 m in the nearest beam, under
-1 m in the farthest; 11 m to zero in slant range), for which the reader has no correction and whose cause is
-open. Formed at zero height and compared with JAXA's level 1.5 image of the scene (199 tiles), it lies 41 m west
-and 29 m south in the median, the along-track part running from +75 m to -25 m across the swath; that trend is
-absent against the terrain, and JAXA gives 70 m rms for the geometric accuracy of its ScanSAR products. The
-azimuth pattern model fits the looks to 0.2 to 0.4 dB in every beam. No corner reflector was measured.
+Speed. Each burst's range looks are formed in one pass on the pixels of its footprint (the geometry of a pixel
+and a pulse shared by the looks, the receiver moved to each pixel's echo time), the range profiles stay on the
+device, the map's positions are computed once per scene, and the next bursts are read while one forms. The 2008
+WB1 scene ALPSRS104252900 (357 bursts, 9,374 by 8,796 pixels at 50 m on the Copernicus 90 m DEM) took 28.5 s with
+`backend='cuda'` and 69 s with `'jax'` on one workstation GPU (an RTX PRO 6000 Blackwell), and 141 s on 16 CPU
+threads of the same machine while other jobs ran; 0.4.x took 15 minutes on the CPU, and longer on an L4 GPU than
+on 16 CPU threads. The backends agree to -80 dB. JAX compiles a handful of programs per scene (one per beam's
+profile shape and one per padded pulse count), however many bursts it has.
 
-Two WB1 scenes that played no part in the development (ALPSRS053052900 and ALPSRS211612900) were checked the same
-way before the 0.4.0 release: along the track +1.0 and 0.0 m from the terrain, across it +9.3 and +11.5 m farther
-from the radar (+17.3 and +23.2 m in the nearest beam), against JAXA's level 1.5 images 41 m west and 30 and 25 m
-south, and the `cuda` mosaic within -65.6 to -67.9 dB of the `cpu` one. On an Nvidia L4 (g2-standard-8) a WB1
-mosaic took 811 to 874 s, against 756 to 781 s on the 16 vCPUs of a c4d-highmem-16: the GPU path is not yet faster.
+Accuracy. Against surveyed corner reflectors at Rosamond (JPL's array; ten 2.4 m trihedrals facing descending
+passes) in three WB1 scenes of 2007, 2008 and 2010, imaged at 5 m with one range look: along the track -5.2, -3.4
+and about -0.4 m in the median, across the track +9.0, +6.9 and about +9.7 m farther from the radar (beams 2, 2
+and 1; the spread between reflectors 0.7 m). In slant range that is 3.4 to 4.4 m, of which the L-band ionosphere
+of each date (CODE's global maps) accounts for 2.9 to 3.2 m: FastSAR does not model the ionosphere, so a PALSAR
+image lies about 3 m of slant range (7 to 10 m of ground range) too far from the radar, and within about 1 m once
+the ionosphere is removed. Against the terrain (512-pixel tiles of the mosaic formed on the DEM, correlated with
+an image simulated from the DEM) the 2008 scene lies -0.9 m along the track and +13 m across it in the median of
+130 tiles: +28, +17, +10, +8 and 0 m in beams 1 to 5 against a reference that shades each pixel by its local
+incidence, and +17, +6.5, +7.0, +6.1 and -1.5 m against one that models layover and foreshortening (beams 2 to 4
+then match the ionosphere within 1 m; the steep near-range relief of beam 1 still biases the reference). The two
+WB1 scenes held out for 0.4.0 lie +1.0 and 0.0 m along and +9.3 and +11.5 m across the track (+17.3 and +23.2 m in
+the nearest beam) from the shaded terrain. FastSAR's PALSAR ScanSAR mosaics therefore lie within 15 m along and 35 m
+across the track of the terrain in the median of each beam at 50 m pixels, and within 10 m of surveyed reflectors.
+Against JAXA's level 1.5 images (zero height) they lie 41 m west and 25 to 30 m south in the median, the
+along-track part running from +75 m to -25 m across the 2008 swath; JAXA gives 70 m rms for the geometric accuracy
+of its ScanSAR products. The azimuth pattern model fits the looks to 0.2 to 0.6 dB in every beam.
 
 ## ERS-1 and ERS-2 raw (CEOS)
 

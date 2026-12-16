@@ -20,11 +20,36 @@ was published on PyPI.
 - CI: the CPU suite on macOS with Apple silicon (the modules in groups, one process each, to fit the runner's
   7 GB), and on Python 3.14. A weekly workflow runs the examples on real open collections once it is switched on.
 
+- `fastsar.backproject(receive=)`: with a raw reader's `meta['receive']`, each pixel's receiver is taken where the
+  platform is when that pixel's echo arrives. The NISAR, ALOS PALSAR, ERS and RADARSAT-1 readers now give
+  `meta['receive']`, as the Sentinel-1 reader already did.
+- `form_scansar` returns `timing` (the seconds of each stage) and the `backend` it ran on.
+
 ### Changed
 
+- `form_scansar` is fast on GPUs and TPUs as well as CPUs. It used to be slower on an Nvidia L4 than on 16 CPU
+  threads (811 to 874 s against 756 to 781 s for a WB1 scene), and JAX compiled again for nearly every burst. A
+  burst's range looks are now formed in one pass, the range profiles stay on the device, the map's positions are
+  computed once, and the next bursts are read while one forms. On our workstation the 2008 WB1 scene (357 bursts,
+  50 m pixels) takes 28 s with `backend='cuda'`, 69 s with `'jax'` on the same GPU and 141 s on 16 CPU threads;
+  the code of 0.4.0 and 0.4.1 took 917 s on 12 CPU threads of the same machine. JAX compiles a few programs per
+  scene, whatever the number of bursts. Mosaics differ from 0.4.1's by -59 dB (single-precision kernels, and the
+  receiver fix below).
 - `examples/form_umbra.py` prints the amplitude correlation of its image with the vendor's and saves the image in
   the SICD's layout (rows, columns).
 - The test suite's memory limit works on macOS, where a process's peak memory cannot be reset.
+
+### Fixed
+
+- Images formed from raw data (NISAR, ALOS PALSAR stripmap and ScanSAR, ERS, RADARSAT-1) no longer place targets
+  away from mid swath slightly along the track. The readers took the receiver's position at the echo time of mid
+  swath, which put a target at range r about v (r_mid - r) / c from its place: up to 2.9 m on NISAR, 0.3 to 0.5 m
+  at the edges of PALSAR, ERS and RADARSAT-1 swaths. `form_cphd` now takes the receiver at each patch's own echo
+  time and `form_scansar` at each pixel's; with `fastsar.backproject`, pass `receive=meta['receive']`. Images of
+  CPHD files do not change.
+- `read_sentinel1` reads the polarization of a measurement file whose name is not in ESA's pattern from the file's
+  own packets, where it gave `'?'` and `products.sicd_meta` then failed on the image.
+- `products.read_dem` no longer triggers affine's `PendingDeprecationWarning`.
 
 ## [0.4.1] - 2026-12-14
 
