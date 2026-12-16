@@ -364,9 +364,8 @@ other than `-O` and `-m` ones), the first CPU image raises an error that says so
 CPU image raises the build's error instead of loading a prebuilt object, so that a timing or a test of the native
 build cannot run on other kernels unnoticed. `FASTSAR_KERNELS=prebuilt` likewise never compiles.
 
-`python -m fastsar.doctor` reports which kernels are in use ("native build" or "prebuilt (x86-64-v3)"). In a running
-process, the internal `fastsar._build.USED` lists the object each loaded kernel came from (for the tests; it may
-change in any release).
+`python -m fastsar.doctor` reports which kernels are in use ("native build" or "prebuilt (x86-64-v3)"), and
+`python -m fastsar.doctor --json` gives the same for each family of kernels.
 
 On a 24-core AMD Ryzen Threadripper PRO 7965WX (Zen 4, AVX-512), best of three, native build against the prebuilt
 levels (seconds; the factorized former at 4096 by 4096 pixels from 6482 pulses of 6482 samples, polar format at
