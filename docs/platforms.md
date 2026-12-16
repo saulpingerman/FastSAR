@@ -1,0 +1,72 @@
+# Platforms
+
+What FastSAR runs on, how each platform is tested, and what is left out. A platform is supported when its tests
+run at every release, experimental when it works but is not tested that way, and out when nothing tests it.
+
+## Supported
+
+| Platform | Backends | Tested |
+|---|---|---|
+| Linux on x86-64 | `cpu` (wheels with kernels for x86-64-v2, v3 with AVX2 and v4 with AVX-512) | CI on every push, Python 3.10 to 3.14 and the lowest dependency versions; a c4d-highmem-16 at every release |
+| Linux on x86-64 with an Nvidia GPU | `cuda` (CuPy with the CUDA 12 runtime, installed by default), `jax` (`jax[cuda12]`) | an L4, an A100 and an H100 at every release |
+| Cloud TPU v5e and v6e | `tpu`, `jax` (the `tpu` extra) | a v5e-1 and a v6e-1 at every release |
+| Linux on 64-bit ARM | `cpu` (NEON kernels; the compiler needs GCC 12 or later) | CI on every push (GitHub's ARM runner, 4 cores) |
+| macOS on Apple silicon | `cpu` | CI on every push from 0.5.0 (GitHub's macos-15 runner), split as described below |
+| Python 3.10 to 3.14 | all | CI on Linux for each version; 3.10 is dropped at 1.0.0 (its end of life was October 2026) |
+
+The GPU backend needs an Nvidia driver for CUDA 12 or later; a CUDA 13 driver runs the CUDA 12 runtime that
+FastSAR installs. The wheels carry prebuilt CPU kernels, so no compiler is needed; where one is present the
+kernels are compiled for the exact processor on first use (`python -m fastsar.doctor` says which are in use).
+
+What each function runs on:
+
+| | `cpu` | `cuda` | `jax` | `tpu` |
+|---|---|---|---|---|
+| `form_cphd`, `process_cphd`, `quicklook`, `process_stack`, `ImageFormer`, `form_image` | yes | yes | yes | yes |
+| `ExactFormer`, `backproject` | yes | yes | yes | runs the `jax` program |
+| `form_scansar` | yes | yes (slower than 16 CPU threads at present) | yes | runs the `jax` program, untested |
+| `form_sentinel1`, `tops.BurstFormer` | yes | yes | no | no |
+
+Sentinel-1 bursts are formed on `cpu` and `cuda` only; `jax` and `tpu` are out for 1.0, and a burst former for them
+is planned for 1.1.
+
+## Experimental
+
+- **The Metal backend of `ExactFormer`** (`backend='metal'`, Apple GPUs). It was measured on an M2 MacBook Air at
+  0.1.2 and has not run on real Apple hardware since. GitHub's macOS runners expose only a paravirtual GPU, so CI
+  runs `tests/test_metal.py` there for information and does not gate on it. `backend='auto'` does not choose Metal;
+  ask for it by name. Its first use in a process warns with `fastsar.ExperimentalWarning`.
+
+## Out
+
+| Platform | Why |
+|---|---|
+| Windows | No wheel, never tested. WSL2 runs the Linux build, also untested. |
+| Intel Macs | No wheel. GitHub stops offering x86-64 macOS runners after macOS 15 retires (autumn 2027). |
+| Linux with musl (Alpine) | No wheel. pip builds the source distribution, which needs a C++ compiler for the CPU kernels; untested. |
+| Linux on ARM with an Nvidia GPU (GH200, DGX Spark) | CuPy is not part of the default installation there, and no such machine tests the GPU paths. `pip install "fastsar[cuda]"` may work. |
+| AMD and Intel GPUs | No kernels. JAX on those devices is untested. |
+| The CUDA 13 runtime (`cupy-cuda13x`) | The CUDA 12 runtime runs under CUDA 13 drivers. Ask in an issue if you need it. |
+| TPU v4, v5p, v7 | Untested. The `tpu` and `jax` backends may well run there. |
+| Python 3.15 | Added once JAX, CuPy and sarpy publish wheels for it. |
+
+## The macOS CI job
+
+GitHub's standard macOS runner has 3 cores of an M1 and 7 GB of memory. Run in one process, the CPU suite's
+memory grows as it goes, because what each module leaves resident adds up: to 5.7 GB at `test_sentinel1_tops.py`
+on the 16 GB ARM runner, and to 8.7 GB on a 16-vCPU c4d. No module needs more than 2.6 GB on its own. The job
+therefore runs `nox -s macos`, which runs the modules in groups of eight, one process per group, with a limit of
+5 GB per test.
+
+Left out of that job (`MACOS_SKIP` in `noxfile.py`):
+
+| Module | Why | Where it runs instead |
+|---|---|---|
+| `tests/test_metal.py` | The Metal backend is experimental and the runner's GPU is paravirtual | An informational step of the same job, which does not fail it |
+
+Every other module runs.
+
+## Measured speed by platform
+
+Times for each device are in [performance.md](performance.md). They are measured at the release they describe;
+the ARM and Apple silicon figures there date from 0.1.2 and will be measured again at 1.0.0.

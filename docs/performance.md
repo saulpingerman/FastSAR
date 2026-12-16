@@ -352,7 +352,7 @@ CPU image raises the build's error instead of loading a prebuilt object, so that
 build cannot run on other kernels unnoticed. `FASTSAR_KERNELS=prebuilt` likewise never compiles.
 
 `python -m fastsar.doctor` reports which kernels are in use ("native build" or "prebuilt (x86-64-v3)"), and
-`fastsar._build.USED` lists, in a running process, the object each loaded kernel came from.
+`python -m fastsar.doctor --json` gives the same for each family of kernels.
 
 On a 24-core AMD Ryzen Threadripper PRO 7965WX (Zen 4, AVX-512), best of three, native build against the prebuilt
 levels (seconds; the factorized former at 4096 by 4096 pixels from 6482 pulses of 6482 samples, polar format at
@@ -390,7 +390,8 @@ Run scripts and records: [sar-accel-study](https://github.com/saulpingerman/sar-
 The factorized kernel's vectors are four lanes on ARM (NEON) and sixteen on x86, and the final tile stage is
 templated on the vectors per table row; the exact kernel evaluates its sines by vectorizable polynomials on every
 target (faster than glibc's vector library on x86, and the only vector option on macOS and ARM). On the synthetic collection of `oss/bench_cpu_synth.py` in sar-accel-study (5,794 pulses by
-5,794 samples at 0.5 m, a 4096 by 4096 image at 0.4 m; best of two warm calls):
+5,794 samples at 0.5 m, a 4096 by 4096 image at 0.4 m; best of two warm calls). These times were measured at
+0.1.2 and are to be measured again at 1.0.0; the Metal backend is experimental ([platforms.md](platforms.md)):
 
 | machine | threads | factorized float32 | exact 1024 by 1024 |
 |---|---|---|---|
@@ -512,8 +513,8 @@ smaller cuts.
 
 `form_image(algorithm='pfa')` on the `cpu` and `cuda` backends runs the same stages
 ([algorithms.md](algorithms.md#polar-format)). On full-resolution slant grids along the line of sight, with the
-history in memory, seconds to the complex image on the host for the stages on the CPU, on the GPU, and for the JAX
-program of `fastsar.pfa2` on the CPU (`FASTSAR_PFA_PROGRAM=jax`), all second calls on the machine above:
+history in memory, seconds to the complex image on the host for the stages on the CPU, on the GPU, and for 0.3.0's JAX
+program on the CPU (`FASTSAR_PFA_PROGRAM=jax`, deprecated), all second calls on the machine above:
 
 | History and grid | Stages, CPU | Stages, GPU | JAX program |
 |---|---|---|---|
@@ -547,14 +548,14 @@ mid-aperture.
 
 ### On a TPU
 
-`fastsar/quick_jax.py` holds polar format's stages for a JAX device. Its building blocks were measured on a TPU
+Polar format's stages for a JAX device are built from blocks measured on a TPU
 v6e (one chip, 44 host vCPUs) by `tests/bench_tpu_blocks.py`, at 12,288 by 9,216 (113 million values):
 
 | Block | Seconds |
 |---|---|
 | 2-D transform, complex64 / as two float32 planes | 0.040 / 0.031 |
 | One resampling pass (16 taps): an indexed load per tap | 119 |
-| The same by window rows and selects (`fastsar/resample_jax.py`'s blocks) | 0.61 |
+| The same by window rows and selects (the JAX resampler's blocks) | 0.61 |
 | The same by window rows and a product of each block of 32 outputs with its weights | 0.19 |
 | The same by a chirp-z transform / by one dense matrix for all rows | 0.38 / 0.047 |
 | The final read as two passes: indexed loads / window rows and products | 167 / 0.68 |
@@ -594,9 +595,9 @@ avoid. The positions of a read fused with its weights: the read along the column
 67 s (Capella), the azimuth stage for 15 s; with the positions formed apart (an optimization barrier) they compile
 in 2 to 4 s and run as fast. Transforms of many rows: 2,688 rows of 18,432 samples compile in 7.3 s, 16 rows in
 0.8 s, and a loop over chunks of 16 rows runs within 4% of the whole; at 40,960 samples the loop runs 1.5 times as
-long as the whole and compiles in 2.6 s instead of 11.1 s. The stages transform in chunks of 16 rows
-(`quick_jax.CHUNK`) and read in chunks of at most 128 rows (`quick_jax.DENSE_ROWS`, which also runs the read
-along the columns faster: 1.6 ms against 2.6 ms for 1,088 rows). Seconds of the first calls by program on the
+long as the whole and compiles in 2.6 s instead of 11.1 s. The stages transform in chunks of 16 rows and read in
+chunks of at most 128 rows (which also runs the read along the columns faster: 1.6 ms against 2.6 ms for 1,088
+rows). Seconds of the first calls by program on the
 v6e, Panama, before and after: the read along the columns 54.6 and 2.4, along the rows 15.2 and 2.3, the azimuth
 stage 16.4 and 2.7, the range stage 9.7 and 2.2, the azimuth transform 8.5 and 1.2, the range transform 8.3 and
 1.0, the joins of the large arrays' blocks 1.1 and (written in place) 0.8; all programs 107 and 17. The Capella
