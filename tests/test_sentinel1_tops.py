@@ -506,6 +506,29 @@ def _line_orbit(path):
     return tt, c[0] + (tt - tc)[:, None] * c[1], np.repeat(c[1][None], len(tt), 0)
 
 
+def test_write_slc_is_fast(tops, tmp_path):
+    """Writing a burst's SICD takes a fraction of a second: 0.4 computed the 3 dB width of each window by summing
+    82 million cosines (650 MB of temporaries), 3 s per file on a quiet machine and over 20 s on a busy one; the
+    widths now come from the response's closed form, with the same values."""
+    import time
+    from fastsar import _sicdxml
+    col, meta = io.read_sentinel1(tops['path'], swath='IW2', burst=0, meta=True, height=h0, troposphere=False,
+                                  orbit=_line_orbit(tops['path']))
+    g = ftops.native_grid(meta, height=h0)
+    pts = ftops.zero_doppler_grid(meta, g['times'], g['ranges'], height=h0)
+    img = np.zeros(pts.shape[:2], np.complex64)
+    img[img.shape[0] // 2, img.shape[1] // 2] = 1.0
+    res = dict(image=img, grid=g, burst=meta['burst'], notes=meta['notes'], meta=meta, points=pts)
+    _sicdxml.hamming_width.cache_clear()
+    t0 = time.perf_counter()
+    files = ftops.write_slc(str(tmp_path / 'burst'), res, formats=('sicd',), height=h0)
+    dt = time.perf_counter() - t0
+    print(f'  write_slc of a {img.shape[0]} x {img.shape[1]} burst: {dt:.3f} s')
+    assert dt < 1.0 and os.path.getsize(files[0]) > img.size * 8
+    assert _sicdxml.hamming_width(1.0) == 0.886 and _sicdxml.hamming_width(0.54) == pytest.approx(1.303)
+    assert _sicdxml.hamming_width(0.75) == pytest.approx(1.0006)
+
+
 def test_slc_burst_and_deramp(tops, tmp_path):
     """The burst on its native SLC grid with ESA's processing; the target's azimuth spectrum is centered where
     slc_doppler says (modulo the line rate); write_slc's GeoTIFF and sidecar read back."""

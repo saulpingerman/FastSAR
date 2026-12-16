@@ -124,6 +124,9 @@ Each still works through 0.x, with a `FastSARDeprecationWarning`, and stops work
 - `read_sentinel1` reads the polarization of a measurement file whose name is not in ESA's pattern from the file's
   own packets, where it gave `'?'` and `products.sicd_meta` then failed on the image.
 - `products.read_dem` no longer triggers affine's `PendingDeprecationWarning`.
+- Writing a SICD with a Hamming or uniform window (`tops.write_slc`, `products.sicd_meta`) took seconds to tens of
+  seconds: the window's 3 dB width was integrated numerically over 82 million points. It now comes from the closed
+  form, with the same values; a Sentinel-1 burst's SICD writes in a tenth of a second.
 
 ### Migrating from 0.4
 

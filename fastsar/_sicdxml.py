@@ -27,6 +27,8 @@ coordinates (row, col) of the full image (ImageData.FirstRow and FirstCol are su
 bool or str; dates are their XML text ('2026-01-02T03:04:05.250000Z')."""
 import xml.etree.ElementTree as ET
 
+import functools
+
 import numpy as np
 
 from ._xmlmeta import Node, Spec, parse, text
@@ -303,26 +305,28 @@ def _arp(sm, t, order=0):
 def weight_function(name, parameters=None, size=WEIGHT_SIZE):
     """Samples of a named aperture weighting (Grid.Row/Col.WgtType) across the processed band, peak about 1 (512;
     32 ones for UNIFORM), or None for a name without a closed form here. TAYLOR: NBAR and SLL (dB, either sign)."""
-    from scipy.signal import windows
     name = str(name).upper()
     p = parameters or {}
+    # scipy.signal's symmetric windows; all but Taylor in NumPy (importing scipy.signal takes half a second)
+    hamming = lambda a: a - (1 - a) * np.cos(2 * np.pi * np.arange(size) / (size - 1))
     if name == 'TAYLOR':
+        from scipy.signal import windows
         nbar, sll = int(float(p.get('NBAR', 4))), abs(float(p.get('SLL', -30)))
         return windows.taylor(size, nbar=nbar, sll=sll, norm=True, sym=True)
     if name == 'HANNING':
-        return windows.general_hamming(size, 0.5, sym=True)
+        return hamming(0.5)
     if name == 'HAMMING':
         try:
             a = float(next(iter(p.values()))) if p else 0.54
         except ValueError:
             a = 0.54
-        return windows.general_hamming(size, a, sym=True)
+        return hamming(a)
     if name == 'KAISER':
         try:
             beta = float(next(iter(p.values()))) if p else 14.0
         except ValueError:
             beta = 14.0
-        return windows.kaiser(size, beta, sym=True)
+        return np.kaiser(size, beta)
     if name == 'UNIFORM':
         return np.ones(32)
     return None
@@ -469,12 +473,16 @@ def build(f):
     return derive(SICD(root))
 
 
+@functools.lru_cache(maxsize=64)
 def hamming_width(a):
     """The 3 dB width of the impulse response of a band weighted by a + (1 - a) cos(2 pi x), |x| <= 1/2, times the
-    bandwidth (0.886 for a = 1, 1.30 for the Hamming window a = 0.54)."""
-    x = np.linspace(-0.5, 0.5, 4097)
+    bandwidth (0.886 for a = 1, 1.30 for the Hamming window a = 0.54): the first k of a grid of 1e-4 where the
+    response a sinc(k) + (1 - a) / 2 (sinc(k - 1) + sinc(k + 1)) falls below its peak over the square root of two,
+    times two. (The closed form of the integral that earlier releases summed numerically over 20,001 by 4,097
+    points, seconds of work per SICD written; the same values.)"""
+    a = float(a)
     k = np.linspace(0, 2, 20001)
-    h = np.abs(np.trapezoid((float(a) + (1 - float(a)) * np.cos(2 * np.pi * x))[None] * np.cos(2 * np.pi * k[:, None] * x[None]), x, axis=1))
+    h = np.abs(a * np.sinc(k) + 0.5 * (1 - a) * (np.sinc(k - 1) + np.sinc(k + 1)))
     return float(2 * k[np.argmax(h < h[0] / np.sqrt(2))])
 
 
