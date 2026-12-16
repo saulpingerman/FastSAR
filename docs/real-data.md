@@ -223,14 +223,19 @@ twelve brightest returns of the sliding spotlight's cut are 0.35 to 0.65 m long 
 [product-options.md](product-options.md#real-collections), whose long returns were explained there as specular
 up to 0.4.0.
 
-**Moving beams of processor 3.10 to 3.15.** The Capella stripmaps and sliding spotlights of processor 3.10 to 3.15
-examined (3.10.0, 3.13.0 and 3.15.0) hold phase histories that do not agree with their own per-vector geometry. On
-a stripmap of 3.15 each point's envelope walks 38 to 51 m/s against its range history while its phase follows it,
-with a Doppler rate error of about 150 Hz/s besides; on one of 3.10 the phase wanders by radians, with jumps. No
-field of the file accounts for either, and `form_cphd`, and `process_cphd` with its quadratic autofocus, leave
-these images smeared along the track. `read_cphd` warns for such a file (`io.capella_moving_beam_note`, from the
-version the XML gives in its `capella_software_version` parameter) and reads it as it is. Moving beams of 2.59 to
-2.67 and of 3.20 focus; those of 3.0 to 3.9 and 3.16 to 3.19 have not been examined.
+**Moving beams of processor 3.10 to 3.19.** The Capella stripmaps and sliding spotlights of processor 3.10 to 3.16
+examined (3.10.0, 3.13.0, 3.15.0 and 3.16.2) hold phase histories that do not agree with their own per-vector
+geometry. On a stripmap of 3.15 each point's envelope walks 38 to 51 m/s against its range history while its phase
+follows it, with a Doppler rate error of about 150 Hz/s besides; on one of 3.10 the phase wanders by radians, with
+jumps. No field of the file accounts for either, and `form_cphd`, and `process_cphd` with its quadratic autofocus,
+leave these images smeared along the track: with Capella's SICD for the band (`process_cphd(sicd=)`), the twelve
+brightest returns are 5.2 times as long along the track as in Capella's image on the 3.15 stripmap and 3.2 times
+on the 3.16 sliding spotlight (the only moving beam of 3.16 in the open archive), where moving beams of other
+versions measure 0.96 to 1.10 times (three stripmaps of 3.0.0, one of 3.20.1; a 2024 sliding spotlight 1.04).
+`read_cphd` warns for a moving beam of 3.10 to 3.19 (`io.capella_moving_beam_note`, from the version the XML gives
+in its `capella_software_version` parameter) and reads it as it is; the open archive holds no moving beam of 3.1 to
+3.9 or 3.17 to 3.19, and 3.20 is the first version after 3.16 found consistent. Moving beams of 2.59 to 2.67, 3.0
+and 3.20 focus.
 
 ### Capella dynamic stripmap of 2022
 

@@ -836,22 +836,25 @@ def _capella_version(r):
 
 
 def capella_moving_beam_note(collector, version, mode):
-    """A note for a Capella moving beam (stripmap, dynamic stripmap or sliding spotlight) from processor 3.10 to 3.15,
+    """A note for a Capella moving beam (stripmap, dynamic stripmap or sliding spotlight) from processor 3.10 to 3.19,
     whose phase history does not agree with its own per-vector geometry: on a stripmap of processor 3.15 (2026) each
     point's envelope walks 38 to 51 m/s against its range history while its phase follows the history, with a
     Doppler rate error of about 150 Hz/s besides; on one of 3.10 (2025) the phase wanders by radians with jumps. No
     field of the file accounts for either; form_cphd and process_cphd with its quadratic autofocus leave the 3.15
-    stripmap smeared along the track. Moving beams of 2.59 to 2.67 and 3.20 focus; those of 3.0 to 3.9 and 3.16 to
-    3.19 have not been examined. version: a tuple (from the XML's capella_software_version) or None.
-    -> the note, or None."""
+    stripmap smeared along the track. Against Capella's own images (the twelve brightest returns' length along the
+    track, process_cphd with the vendor's SICD): 5.2 times Capella's on that 3.15 stripmap, 3.2 times on the one
+    sliding spotlight of 3.16 in the open archive (2026), and 0.96 to 1.10 on the three stripmaps of 3.0 there and
+    one of 3.20. The open archive holds no moving beam of 3.1 to 3.9 or of 3.17 to 3.19; the note covers 3.10 up to
+    3.20, the first version found consistent after them. version: a tuple (from the XML's capella_software_version)
+    or None. -> the note, or None."""
     if not str(collector or '').lower().startswith('capella') or version is None:
         return None
     if str(mode or '').upper() not in ('STRIPMAP', 'DYNAMIC STRIPMAP'):
         return None
-    if not (3, 10) <= tuple(version[:2]) <= (3, 15):
+    if not (3, 10) <= tuple(version[:2]) <= (3, 19):
         return None
     return (f'Capella moving beam from processor {".".join(map(str, version))}: the moving beams of Capella\'s '
-            'processor 3.10 to 3.15 examined hold phase histories that do not agree with their own per-vector '
+            'processor 3.10 to 3.16 examined hold phase histories that do not agree with their own per-vector '
             'geometry (an envelope that walks against the range history while the phase follows it, phase errors of '
             'radians), which no field of the file explains; their images are smeared along the track, and this file '
             'is read as it is')

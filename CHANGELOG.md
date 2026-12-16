@@ -53,6 +53,10 @@ was published on PyPI.
 - `backend='auto'` no longer fails on short cuts of wide-band collections, whose plan the `cuda` former's final
   stage cannot hold in the GPU's shared memory: the image is formed on the `cpu` backend, with a note.
   `backend='cuda'` still refuses such a plan and names the other backends.
+- The warning for Capella stripmaps and sliding spotlights whose phase histories do not agree with their geometry
+  now covers processor 3.10 to 3.19, not 3.10 to 3.15: the one sliding spotlight of 3.16 in the open archive (2026)
+  is as smeared as those of 3.15 (its brightest returns 3.2 times as long along the track as in Capella's image),
+  while the three stripmaps of 3.0 focus as Capella's do. The open archive holds no moving beam of 3.17 to 3.19.
 - A `float16` image that overflows the half range is formed again at `float32` on the same backend, with a note.
   The `cuda` former raised an error there, and the `jax` and `tpu` formers returned an image with non-finite pixels.
 

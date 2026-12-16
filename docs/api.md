@@ -257,7 +257,7 @@ the CPU), `'auto'`. Precision: `'float32'`, `'float16'` (CUDA, JAX),
   over all K samples, where a Capella file states a grid wider than its band and the samples' power [K] (or a
   function returning it) has no edge at the stated band; else the file's own, and a note
   ([real-data.md](real-data.md#capellas-older-cphd-files)). `capella_moving_beam_note(collector, version, mode)`:
-  the warning for a Capella stripmap or sliding spotlight of processor 3.10 to 3.15, or None.
+  the warning for a Capella stripmap or sliding spotlight of processor 3.10 to 3.19, or None.
 
 ## `fastsar.products`
 
