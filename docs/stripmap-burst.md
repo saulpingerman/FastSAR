@@ -35,6 +35,7 @@ omega-k differ by -125 dB. On four CPU threads omega-k takes 0.3 s and RDA 0.1 s
 
 ## Long apertures and arbitrary tracks
 
+<!-- snippet: straight-track -->
 ```python
 from fastsar import patches
 img, r, x = patches.form_stripmap(raw, p, rwin='taylor')       # straight track, the grid of focus_stripmap

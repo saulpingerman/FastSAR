@@ -35,6 +35,7 @@ grid that is ([real-data.md](real-data.md#reading-cphd)).
 
 Lower-level calls:
 
+<!-- snippet: sicd-pixels -->
 ```python
 img = fastsar.form_image(**col, backend='cuda')                          # spotlight on the vendor's grid
 former = fastsar.ImageFormer(col['ant'], col['fmin'], col['df'], col['S'].shape[1], col['nx'], col['ny'],
@@ -59,6 +60,7 @@ S_fixed = col['S'] * np.exp(-1j * phi)[:, None]
 
 ## 4. Detection, interferometry, polarimetry
 
+<!-- snippet: two-images -->
 ```python
 from fastsar import products
 power = products.multilook(img, 2, 2)                     # mean |img|^2 over 2 by 2 pixels
@@ -70,6 +72,7 @@ rgb = products.pauli(hh, hv, vv)                          # quad polarization on
 
 ## 5. Geolocate and geocode
 
+<!-- snippet: pixel -->
 ```python
 lat, lon, h = products.geolocate(out, i, j)                 # pixel (i, j) on the image plane
 dem = products.read_dem('dem.tif', offset=geoid)            # DEM GeoTIFF -> dem(lat, lon); geoid height in m

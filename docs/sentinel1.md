@@ -30,6 +30,7 @@ open ([status and known limits](#status-and-known-limits)).
 
 ## Calling it
 
+<!-- snippet: sentinel1 -->
 ```python
 import fastsar
 

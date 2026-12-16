@@ -218,9 +218,11 @@ host memory when a patch's profiles exceed it. Each fallback issues a `MemoryWar
 hold the history and one first-level child raises `MemoryError` with the memory those two need; on CUDA, a
 first-level child that does not fit through the levels even alone raises `MemoryError` naming the remedies.
 
+<!-- snippet: former -->
 ```python
 import warnings
-former = fastsar.ImageFormer(...)
+former = fastsar.ImageFormer(col['ant'], col['fmin'], col['df'], col['S'].shape[1], col['nx'], col['ny'],
+                             col['spx'], col['spy'], col['e1'], col['e2'], backend='cuda')
 former.memory()     # bytes: {'backend': 'cuda', 'needed': ..., 'available': ..., 'full_speed': True, 'parts': {...}}
 warnings.simplefilter('ignore', fastsar.MemoryWarning)   # silence the fallback warnings
 ```
