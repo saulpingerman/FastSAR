@@ -417,6 +417,7 @@ class ImageFormer:
                         raise
                     nlev += 1
         plan, nlev = planned(col, nlev)
+        ungated = (col, plan, nlev)                          # (a cuda-only gate is undone where 'auto' takes the cpu)
         self.range_gate = None
         why = None
         if range_gate == 'auto' and self.backend == 'cuda' and aperture_weight is None:
@@ -440,6 +441,10 @@ class ImageFormer:
             from . import ffbp_cuda
             if not ffbp_cuda.final_fits(plan):
                 self.backend = 'cpu'
+                if self.range_gate is not None and range_gate == 'auto':
+                    # the gate was for the cuda first level's shared memory: the cpu former takes the history whole
+                    col, plan, nlev = ungated
+                    self.range_gate = None
                 f32 = precision != 'float32'
                 precision = self.precision = 'float32'
                 self.fallback = (f"backend 'auto': the cuda final stage's tables for {plan['final']['K']} frequency "

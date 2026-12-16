@@ -157,7 +157,8 @@ def test_quicklook_of_a_train_with_slots(files):
 
 @pytest.mark.cuda
 def test_quicklook_on_the_gpu_converts_on_the_host(files):
-    q = fastsar.quicklook(files['gaps'], size=256, backend='cuda')
-    host = fastsar.quicklook(files['gaps'], size=256, backend='cpu')
+    q = fastsar.quicklook(files['gaps'], size=256, backend='cuda', complex_image=True)
+    host = fastsar.quicklook(files['gaps'], size=256, backend='cpu', complex_image=True)
     assert any('slots without a vector' in n for n in q['notes'])
-    assert np.abs(q['display'].astype(int) - host['display'].astype(int)).max() <= 2
+    a, b = q['image'].astype(np.complex128), host['image'].astype(np.complex128)
+    assert 20 * np.log10(np.abs(a - b).max() / np.abs(b).max()) < -60.0       # the backends' rounding
