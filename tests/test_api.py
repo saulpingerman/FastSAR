@@ -465,3 +465,20 @@ def test_float16_overflow_is_formed_again_at_float32(backend, monkeypatch):
     ref = fastsar.ImageFormer(*args, **GRID, backend=backend, precision='float32', T=f16.T, levels=f16.levels)(S)
     assert np.array_equal(img, ref)
     assert rel_db(plain, ref) < -40                                  # (the float16 image it stands in for)
+
+
+def test_auto_leaves_the_tpu_when_jax_is_put_on_its_cpu(monkeypatch):
+    """On a TPU VM a caller who puts JAX on its CPU (jax.default_device) gets 'auto' off the TPU: the TPU programs run
+    on JAX's default device, where Pallas kernels cannot run. Without such a setting the TPU is offered first. (JAX's
+    device list stands in for a TPU VM's here, so this runs on any machine.)"""
+    import jax
+    from types import SimpleNamespace
+    from fastsar import api
+    real = jax.devices
+    monkeypatch.setattr(jax, 'devices', lambda *a: [SimpleNamespace(platform='tpu')] if not a else real(*a))
+    assert api.available_backends()[0] == 'tpu'
+    with jax.default_device(real('cpu')[0]):
+        assert 'tpu' not in api.available_backends()
+    with jax.default_device('cpu'):
+        assert 'tpu' not in api.available_backends()
+    assert api.available_backends()[0] == 'tpu'
