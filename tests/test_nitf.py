@@ -141,8 +141,11 @@ def test_sicd_against_sarpy(scene, monkeypatch):
 def test_map_closes_while_a_worker_keeps_its_task(scene, monkeypatch):
     """A worker of the row pool keeps its last task for a moment after the task's result is in. The file's memory
     map must close all the same (a view of it held by the task raised BufferError on a loaded host), and the
-    pixels must be in the file."""
+    pixels must be in the file. Where the platform has no os.posix_fallocate (macOS) the writer maps nothing and
+    writes with os.pwrite, so only the pixels are checked there."""
+    import os
     from fastsar import patches
+    mapped = hasattr(os, 'posix_fallocate') and os.environ.get('FASTSAR_NITF_MMAP', '1') != '0'
     kept, rows = [], patches._rows
 
     def keeping(fn, n, chunk=256):                                    # the task outlives the call, as in a worker
@@ -151,7 +154,7 @@ def test_map_closes_while_a_worker_keeps_its_task(scene, monkeypatch):
     monkeypatch.setattr(patches, '_rows', keeping)
     path = scene.tmp / 'kept.nitf'
     n = _nitf.write_sicd(path, scene.a, scene.sicd_xml)
-    assert kept and n == path.stat().st_size
+    assert (kept or not mapped) and n == path.stat().st_size
     monkeypatch.undo()
     f = _nitf.read(path)
     assert np.array_equal(f.pixels(native=True), scene.a) and f.xml('SICD') == [scene.sicd_xml]

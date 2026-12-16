@@ -168,6 +168,11 @@ def _proc_rss(pid):
     return total if seen else None
 
 
+# the platform as the process started: tests patch sys.platform (test_doctor.py sets 'linux'), and the watchdog's
+# thread reads the units of getrusage's peak while they run
+_DARWIN = sys.platform == 'darwin'
+
+
 def _hwm():
     """Peak resident memory (bytes) of this process since the last _reset_hwm (VmHWM), or since its start
     (getrusage) where /proc is unavailable."""
@@ -179,7 +184,7 @@ def _hwm():
     except OSError:
         pass
     r = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    return r if sys.platform == 'darwin' else r * 1024
+    return r if _DARWIN else r * 1024                       # macOS gives bytes, Linux kilobytes
 
 
 def _reset_hwm():
@@ -199,7 +204,7 @@ class _Watchdog:
     def __init__(self, kill, config):
         self.kill, self.config, self.peak, self.test = kill, config, 0, None
         self.proc = _proc_rss(os.getpid()) is not None
-        if self.proc or sys.platform == 'darwin':           # macOS: the peak (getrusage), children not counted
+        if self.proc or _DARWIN:                            # macOS: the peak (getrusage), children not counted
             threading.Thread(target=self._run, daemon=True, name='fastsar-rss').start()
 
     def reset(self, test):
