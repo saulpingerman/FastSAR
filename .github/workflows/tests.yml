@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ['3.10', '3.11', '3.12', '3.13']
+        python: ['3.10', '3.11', '3.12', '3.13', '3.14']
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e   # v6
@@ -51,6 +51,29 @@ jobs:
       - run: uv tool install nox
       - run: nox -s tests-3.12 -- --durations=15
 
+  # Apple silicon (macos-15: 3 cores of an M1, 7 GB). nox's macos session runs the suite in groups of modules, one
+  # process each, at most 5 GB per test, and leaves out the modules of noxfile.py's MACOS_SKIP (the experimental
+  # Metal backend, which the next step runs without gating the job). The CPU kernels compile with Apple's clang.
+  macos:
+    name: CPU, macOS on Apple silicon
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e   # v6
+        with:
+          enable-cache: true
+      - run: clang++ --version && sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
+      - run: uv python install 3.12
+      - run: uv tool install nox
+      - run: nox -s macos -- --durations=15
+      - name: Metal backend (experimental; informational, the runner's GPU is paravirtual)
+        if: always()
+        continue-on-error: true
+        env:
+          KMP_DUPLICATE_LIB_OK: 'TRUE'
+        run: .nox/macos/bin/python -m pytest -rs tests/test_metal.py
+
   lowest:
     name: CPU, lowest dependency versions
     runs-on: ubuntu-latest
@@ -75,10 +98,10 @@ jobs:
       - run: uv build
       - run: uvx twine check dist/*
       - run: uvx check-wheel-contents dist/*.whl
-      # the wheel as a user installs it, with the io and geo extras, imported from site-packages (the repository
-      # directory is not on sys.path): the C++ source must ship and compile, and the example chain must run
+      # the wheel as a user installs it, with the io, geo and raw extras, imported from site-packages (the
+      # repository directory is not on sys.path): the C++ source must ship and compile, and every example must run
       - run: uv venv wheel-env
-      - run: uv pip install --python wheel-env/bin/python "$(ls dist/*.whl)[io,geo]"
+      - run: uv pip install --python wheel-env/bin/python "$(ls dist/*.whl)[io,geo,raw]"
       - run: |
           cd /tmp
           $GITHUB_WORKSPACE/wheel-env/bin/python -c "
@@ -91,4 +114,14 @@ jobs:
           assert np.isfinite(img).all() and np.abs(img).max() > 0
           print('cpu kernels compiled from the installed wheel; fastsar', fastsar.__version__)
           "
-      - run: $GITHUB_WORKSPACE/wheel-env/bin/python examples/chain.py --simulate /tmp/chain-out
+      # each script of examples/ in its --simulate mode (examples/_simulate.py writes the input; without finufft in
+      # this environment it simulates exactly, more slowly); a deprecation warning raised in a script fails it
+      - name: every example, simulated, from the installed wheel
+        run: |
+          mkdir -p /tmp/examples
+          for f in examples/[!_]*.py; do
+            echo "::group::$f"
+            JAX_PLATFORMS=cpu "$GITHUB_WORKSPACE/wheel-env/bin/python" -W error::DeprecationWarning:__main__ \
+              -W error::DeprecationWarning:_simulate "$f" --simulate "/tmp/examples/$(basename "$f" .py)"
+            echo "::endgroup::"
+          done
