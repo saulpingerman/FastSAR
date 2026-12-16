@@ -71,7 +71,7 @@ The same calls then make the same products, and with the vendor's SICD the image
 
 <!-- snippet: umbra -->
 ```python
-fastsar.quicklook('umbra_CPHD.cphd', 'umbra_look.png')                     # about a second
+fastsar.quicklook('umbra_CPHD.cphd', 'umbra_look.png')
 fastsar.process_cphd('umbra_CPHD.cphd', 'umbra_SIDD.nitf', product='sidd')
 img = fastsar.form_image(**fastsar.io.read_cphd('umbra_CPHD.cphd', sicd='umbra_SICD.nitf'))
 ```
@@ -99,7 +99,7 @@ mode that writes a small look-alike input first, so it runs without data; CI run
 ```bash
 git clone https://github.com/saulpingerman/FastSAR && cd FastSAR
 python examples/chain.py --simulate out
-python examples/form_umbra.py umbra_CPHD.cphd umbra_SICD.nitf umbra
+python examples/form_umbra.py ../umbra_CPHD.cphd ../umbra_SICD.nitf umbra     # the files of step 4
 ```
 
 ## When something goes wrong
