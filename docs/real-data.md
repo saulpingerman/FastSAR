@@ -355,9 +355,9 @@ Checks of 0.5.0, against JAXA's level 1.1 SLCs and Rosamond's corner reflectors,
 Doppler-centroid geometry: a line holds the targets whose beam centroid (130.02 Hz less 0.0573 Hz per km of slant
 range, in the leader's cross-track terms: 79 to 82 Hz here) passes at its time, not those at zero Doppler, and the
 range band is unweighted. Formed by exact backprojection on the points of JAXA's grid, FastSAR's image agrees with
-JAXA's in four 1024 by 1024 blocks across the swath at a block coherence of 0.945 to 0.953 (FBD HH) and 0.889 to
-0.939 (FBS), 0.75 in the block at the far edge of the swath (median of the four 0.948 and 0.900), and to 0.2 to 0.5 m
-in slant range. Along the track JAXA's images lie 15 to 18 m from FastSAR's. FastSAR places the thirteen
+JAXA's in four 1024 by 1024 blocks across the swath at a block coherence of 0.945 to 0.953 (FBD HH), 0.878 to
+0.928 (FBD HV) and 0.889 to 0.939 (FBS), 0.70 to 0.75 in the block at the far edge of the swath (median of the four
+0.948, 0.888 and 0.900), and to 0.2 to 1.2 m in slant range. Along the track JAXA's images lie 15 to 18 m from FastSAR's. FastSAR places the thirteen
 reflectors that face the pass within 0.2 m of their survey along the track in both scenes. In slant range it places
 them +0.5 m (FBD) and -5.3 m (FBS) from the survey, as JAXA's images do to 0.5 m; the L-band ionosphere of the two
 dates (2.7 and 2.8 m one way, CODE's maps) is not removed. The FBS mode's ranges are thus about 8 m short once the
