@@ -623,7 +623,8 @@ Each works through 0.x with a `fastsar.FastSARDeprecationWarning` and stops work
 - Options given by position, deprecated in 0.5.0: those of `io.read_cphd` after `sicd`; of `io.read_nisar`,
   `read_palsar`, `read_ers`, `read_radarsat1` and `read_sentinel1` after the path; of `autofocus.pga` after the
   image and of `autofocus.autofocus` after `e2`; of `stripmap.make_params`, `omegak`, `rda`, `backproject` and
-  `focus_stripmap`; of `burst.make_bursts` after `mode`, `burst.backproject` and `focus_burst`; of
+  `focus_stripmap` (after `algorithm`); of `burst.make_bursts` after `mode`, `burst.backproject` and `focus_burst`
+  (after `algorithm`); of
   `patches.backproject`, `form_stripmap` and `form_mosaic` (after `e2`); of `quality.point_target` after `d_rg`;
   of `products.geocode_image` after `data`; of `sim.make_collect` and of the `sim` writers after `heading`; of
   `remap.amplitude_to_density`; of `rgiqe.area_bounds` after `tasked_rniirs`; of `sentinel1.tops_beam` and of
