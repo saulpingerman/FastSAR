@@ -1,0 +1,54 @@
+# Migrating from 0.4 to 0.5
+
+0.5.0 settles the API that 1.0.0 freezes ([versioning.md](versioning.md)). Code written for 0.4 keeps working in
+0.5: every call that changed still runs, with a `fastsar.FastSARDeprecationWarning` at your line that names the
+replacement. Those old forms stop working in 1.0.0. To find them all, run your scripts once with the warning turned
+into an error:
+
+```bash
+python -W error::DeprecationWarning your_script.py
+```
+
+or, in a test suite, `warnings.simplefilter('error', fastsar.FastSARDeprecationWarning)`.
+
+## Calls
+
+| 0.4 | 0.5 |
+|---|---|
+| options passed by position: `io.read_cphd(path, None, 'VV', True)` | by keyword: `io.read_cphd(path, channel='VV', meta=True)`. The readers (`io.read_*`), the simulators (`sim.write_*`) and other functions with many options take their leading data positionally and every option by keyword |
+| `tops.write_ground(out, 'scene')`, `tops.write_slc(slc, 'burst0')` | the path first, as every other writer: `tops.write_ground('scene', out)`, `tops.write_slc('burst0', slc)` |
+| `troposphere=None` | an explicit value with one meaning everywhere: `'auto'` (the default), `'file'` (the delay the file states), `'model'` (a standard atmosphere) or `False` (none). `None` still means what it meant in each function |
+| `form_scansar(...)['seconds']` | `['timing']['total']`, as every other product |
+| extra keywords to `products.project`, ignored | left out (they warn) |
+| `FFBP_CPU_FLAGS=...` | `FASTSAR_CPU_FLAGS=...` |
+| `FASTSAR_PFA_PROGRAM=jax` (0.3.0's polar format program) | nothing: the program goes in 1.0.0 |
+
+## Warnings
+
+FastSAR's warnings now have classes. Filter them by class instead of by their text, which may change in any
+release: `warnings.simplefilter('ignore', fastsar.DataWarning)` in place of
+`warnings.filterwarnings('ignore', message=...)`.
+
+| Class | Raised for |
+|---|---|
+| `fastsar.FastSARWarning` | the base of the classes below except the last |
+| `fastsar.MemoryWarning` | a slower path taken for lack of memory (as before) |
+| `fastsar.TerrainWarning` | a DEM that disagrees with the collection (now exported at the top level) |
+| `fastsar.DataWarning` | an anomaly of a vendor's file that the reader works around (a band off its sample grid, a Capella moving beam of processor 3.10 to 3.15, an ERS-2 Doppler centroid that may be ambiguous) |
+| `fastsar.ExperimentalWarning` | the first use in a process of an experimental feature |
+| `fastsar.FastSARDeprecationWarning` | a call that stops working in 1.0.0 |
+
+## Behavior
+
+- Experimental features warn once per process with `ExperimentalWarning`: the ERS and RADARSAT-1 raw readers,
+  time-of-arrival CPHD files, CPHD 0.3, Sentinel-1 EW and the Metal backend. They work as in 0.4; the warning says
+  they sit outside the stability promise.
+- `backend='auto'` no longer picks the Metal backend of `ExactFormer` on a Mac. Ask for it with `backend='metal'`.
+- Names outside a module's `__all__` are internal. Modules that had no `__all__` (io, sim, sentinel1, tops,
+  products and five others) now have one; the rest of their names may change in any release.
+
+## Platforms
+
+Python 3.14 is supported and tested. Python 3.10 still is, for the last time: 1.0.0 needs 3.11 or later. CI now
+also runs the CPU suite on macOS with Apple silicon. [platforms.md](platforms.md) lists what is supported,
+experimental and out.

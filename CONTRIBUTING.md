@@ -46,16 +46,21 @@ records; `FASTSAR_CPHD03_FILE`, a CPHD 0.3 file) and are skipped elsewhere.
 `uv sync --group dev`):
 
 ```bash
-nox                  # tests on Python 3.10 to 3.13, and lowest: numpy, scipy and jax at their lower bounds
+nox                  # tests on Python 3.10 to 3.14, and lowest: numpy, scipy and jax at their lower bounds
 nox -s tests-3.12    # one Python
+nox -s macos         # the suite in groups of modules, one process each, as the macOS CI job runs it
 nox -s cuda          # on a machine with an Nvidia GPU: installs the cuda extra, runs with --require cuda
 nox -s tpu           # on a Cloud TPU VM: installs the tpu extra, runs with --require tpu
 nox -s tests-3.12 -- -k exact -s     # arguments after -- go to pytest
 ```
 
-The nox sessions pass `--require io`. GitHub Actions runs `tests` on each Python, the Python 3.12 tests on 64-bit ARM Linux, `lowest`, and a packaging job
-(sdist and wheel built and checked, the wheel installed with the `io` and `geo` extras, its CPU kernel compiled
-from site-packages and `examples/chain.py --simulate` run) on every push and pull request, and weekly (CPU only). `python tests/run_all.py` remains for scripts written for
+The nox sessions pass `--require io`. GitHub Actions runs `tests` on each Python, the Python 3.12 tests on 64-bit ARM
+Linux, `macos` on Apple silicon (the modules left out of it, and why, are `MACOS_SKIP` in `noxfile.py` and
+[docs/platforms.md](docs/platforms.md#the-macos-ci-job)), `lowest`, and a packaging job (sdist and wheel built and
+checked, the wheel installed with the `io`, `geo` and `raw` extras, its CPU kernel compiled from site-packages and
+every script of `examples/` run with `--simulate`) on every push and pull request, and weekly (CPU only). The
+`real data` workflow runs the examples on real open collections once a week, when switched on
+(`.github/workflows/real-data.yml` says how). `python tests/run_all.py` remains for scripts written for
 the former runner: it runs pytest with the same options (`-t` seconds per test, `--max-rss-gb`, `--require`,
 module names to select, `-v` for every test's output) and, as before, fails when a test package is missing;
 `run_all.py -t` overrides the 600 s limit per test as `pytest --timeout` does.
@@ -90,6 +95,8 @@ module names to select, `-v` for every test's output) and, as before, fails when
 | `test_range_window.py` | the slant range a file's samples hold: the reader's window, mosaics and spotlights formed beyond it |
 | `test_combined.py` | features that meet in one call: a TOA file under the range window, slant-plane products beyond it, `backend='auto'` on a TOA file, a ScanSAR burst under the beam window |
 | `test_metal.py` | Metal `ExactFormer` against the CPU kernel (Apple GPUs; skipped elsewhere) |
+| `test_docs.py` | every Python block of README.md and docs/*.md, a page's blocks in order, on small simulated files (`tests/docs_data.py`); a block whose prose assumes names it does not define names a stand-in in an HTML comment before it |
+| `test_examples.py` | every script of `examples/` in its `--simulate` mode, in a subprocess |
 
 `test_ffbp_cpu.py`, `test_ffbp_cuda.py` and the three `test_pallas_*.py` modules compare each error with a limit
 set about 5 dB above the value measured when the limit was set. A test that checks several cases reports every

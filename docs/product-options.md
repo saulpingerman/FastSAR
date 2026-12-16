@@ -929,6 +929,7 @@ enter geolocation as before.
 the exact kernel's cost. `terrain.surface_points` gives the surface point each pixel shows, and the result is the
 image on the same pixel grid with every scatterer of the surface focused:
 
+<!-- snippet: pixel-block -->
 ```python
 import numpy as np
 import fastsar
@@ -1640,7 +1641,7 @@ default. A uint8 image is taken as display values already.
 
 `write_sidd(path, out, *, remap='nrl', remap_args=None, valid=None, shadows_down=True, version=3,
 product_name=None, classification='UNCLASSIFIED', sicd=None)` writes those pixels as a MONO8I SIDD
-and returns the SIDD metadata (a light object over the XML, `fastsar._siddxml.SIDD`). It takes products on the
+and returns the SIDD metadata (a light object over the XML, with attribute access by the SIDD's element names). It takes products on the
 ground plane and on the slant plane ([below](#the-slant-plane-sidd)). The metadata are:
 
 - Measurement: a plane projection (reference point at the center pixel, sample spacings, row and column unit
