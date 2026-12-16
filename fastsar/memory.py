@@ -12,10 +12,11 @@ profiles on the device. Each fallback that FastSAR chooses raises a MemoryWarnin
 warnings.simplefilter('ignore', fastsar.MemoryWarning)."""
 import os
 import threading
-import warnings
+
+from ._warnings import FastSARWarning
 
 
-class MemoryWarning(UserWarning):
+class MemoryWarning(FastSARWarning):
     """FastSAR fell back to a slower path because the device or host lacked memory."""
 
 
@@ -29,7 +30,8 @@ def _nchildren(n):
 
 
 def _warn(msg):
-    warnings.warn(msg, MemoryWarning, stacklevel=3)
+    from ._warnings import warn
+    warn(msg, MemoryWarning)                 # at the caller's line, outside the package
 
 
 def _env_number(name, least, kind=int):

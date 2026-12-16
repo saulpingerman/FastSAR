@@ -44,6 +44,7 @@ import functools
 import numpy as np
 
 from . import _xp
+from . import _warnings
 
 __all__ = ['density', 'brighter', 'darker', 'highcontrast', 'pedf', 'nrl', 'log', 'linear', 'remap', 'REMAPS',
            'amplitude_to_density', 'percentile']
@@ -600,7 +601,8 @@ def _scale(x, valid, dmin, mmult, mean):
     return m, f(dmin) - m * np.log10(cl, dtype=f)
 
 
-def amplitude_to_density(x, dmin=30.0, mmult=40.0, mean=None, valid=None):
+@_warnings.positional_options('dmin', 'mmult', 'mean', 'valid')
+def amplitude_to_density(x, *, dmin=30.0, mmult=40.0, mean=None, valid=None):
     """amplitudetodensity.m: density values (float32, not clipped) of the amplitude of x. The amplitude 0.8 times
     the mean maps to dmin and mmult times that to 255, logarithmically. mean: the amplitude's mean, when it is
     known (default: over the finite pixels, or the finite valid ones)."""

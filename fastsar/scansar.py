@@ -49,6 +49,9 @@ import time
 import numpy as np
 
 from . import io
+from . import _warnings
+
+__all__ = ['form_scansar', 'burst_power', 'footprint', 'pattern']
 
 C = 299792458.0
 ANTENNA_LENGTH = {'ALOS': 8.9}          # m, azimuth length of the antenna, by collector
@@ -235,8 +238,8 @@ def _cpu():
     global _cpu_lib
     if _cpu_lib is None:
         import ctypes
-        from ._build import shared_object
-        so = shared_object('scansar_cpu', _CPU_SRC, os.environ.get('FFBP_CPU_FLAGS', '-O3 -march=native').split()
+        from ._build import shared_object, cpu_flags_env
+        so = shared_object('scansar_cpu', _CPU_SRC, (cpu_flags_env() or '-O3 -march=native').split()
                            + ['-fno-math-errno', '-fno-trapping-math'])
         L = ctypes.CDLL(so)
         f32 = np.ctypeslib.ndpointer(np.float32, flags='C_CONTIGUOUS')
@@ -605,7 +608,9 @@ def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams
     looks; row 0 north), transform (affine: rasterio's Affine, or its six coefficients without rasterio; pixel
     corners), crs, looks [rows, cols] float32 (the sum of the pattern weights of the looks), beam [rows, cols] int8
     (the beam with the largest weight, 0 none), profiles ({beam: dict(range, db, fit, offset)}), bursts (the entries
-    formed, each with seconds and pixels), notes, meta (collector, scene, polarization, wavelength), seconds)."""
+    formed, each with seconds and pixels), notes, meta (collector, scene, polarization, wavelength), timing (seconds:
+    read (waiting for the reader), grid, profiles, kernel, accumulate, combine, total), backend (the one that ran), and
+    seconds, the same total (deprecated: read timing['total'])."""
     from .api import _backend
     t_start = time.time()
     timing = dict(read=0.0, grid=0.0, profiles=0.0, kernel=0.0, accumulate=0.0, combine=0.0)
@@ -967,7 +972,8 @@ def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams
         notes.append('beams flattened by fitted range profiles and leveled in their overlaps (empirical, not a calibration)')
     timing['combine'] = time.perf_counter() - t_comb
     timing['total'] = time.time() - t_start
-    return dict(data=data, transform=transform, crs=crs, looks=looks, beam=beam, profiles=profiles, bursts=done, notes=notes,
-                meta=dict(collector=meta0.get('collector'), scene=meta0.get('core_name'), polarization=meta0.get('polarization'),
-                          wavelength=lam, start=meta0.get('start'), antenna_length=La),
-                seconds=timing['total'], timing=timing, backend=backend)
+    return _warnings.DeprecatedKeys(dict(
+        data=data, transform=transform, crs=crs, looks=looks, beam=beam, profiles=profiles, bursts=done, notes=notes,
+        meta=dict(collector=meta0.get('collector'), scene=meta0.get('core_name'), polarization=meta0.get('polarization'),
+                  wavelength=lam, start=meta0.get('start'), antenna_length=La),
+        timing=timing, backend=backend, seconds=timing['total']), old=dict(seconds="out['timing']['total']"))

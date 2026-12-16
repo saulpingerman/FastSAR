@@ -1,5 +1,7 @@
-"""The Metal backend of ExactFormer (Apple GPUs): the same image as the CPU kernel, both interpolations; skipped
-where Metal is not available."""
+"""The Metal backend of ExactFormer (Apple GPUs, experimental): the same image as the CPU kernel, both
+interpolations; skipped where Metal is not available."""
+import warnings
+
 import numpy as np
 import pytest
 
@@ -24,7 +26,9 @@ def test_metal_matches_cpu(interp):
     ant, f0, df = np.asarray(col.ant, np.float64), float(col.fmin), float(col.df)
     K = S.shape[1]
     cpu = fastsar.ExactFormer(ant, f0, df, K, 256, 256, 0.4, 0.4, backend='cpu', interp=interp)(S)
-    gpu_former = fastsar.ExactFormer(ant, f0, df, K, 256, 256, 0.4, 0.4, backend='metal', interp=interp)
+    with warnings.catch_warnings():                     # (the warning itself: test_api_surface.py)
+        warnings.simplefilter('ignore', fastsar.ExperimentalWarning)
+        gpu_former = fastsar.ExactFormer(ant, f0, df, K, 256, 256, 0.4, 0.4, backend='metal', interp=interp)
     gpu = gpu_former(S)
     assert gpu_former.backend == 'metal'
     assert np.isfinite(gpu).all()
@@ -32,9 +36,10 @@ def test_metal_matches_cpu(interp):
     assert np.abs(gpu).max() / np.median(np.abs(gpu)) > 1e3
 
 
-def test_auto_picks_metal_for_exact():
+def test_auto_does_not_pick_metal():
+    """Metal is experimental: 'auto' takes the CPU on a Mac, and Metal only when asked for."""
     col = sim.make_collect(res=1.0, scene=60.0, r0=20e3)
     f = fastsar.ExactFormer(np.asarray(col.ant), float(col.fmin), float(col.df), int(col.K), 64, 64, 0.8, 0.8)
-    assert f.backend == 'metal'
+    assert f.backend == 'cpu'
     g = fastsar.ImageFormer(np.asarray(col.ant), float(col.fmin), float(col.df), int(col.K), 64, 64, 0.8, 0.8, backend='metal')
     assert g.backend == 'cpu'                 # the factorized former has no Metal kernels

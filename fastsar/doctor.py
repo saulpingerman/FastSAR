@@ -268,6 +268,9 @@ def report(c):
 
 
 def main(argv=None):
+    """The command `python -m fastsar.doctor` (also `fastsar-doctor`): the check as a report, or as JSON with --json;
+    --install runs the pip commands that complete the installation, --no-probe leaves CuPy and JAX unimported. -> the
+    exit code: 0 when some backend runs, 1 when none does."""
     import argparse
     ap = argparse.ArgumentParser(prog='python -m fastsar.doctor', description=__doc__.split('\n\n')[0])
     ap.add_argument('--install', action='store_true', help='run the pip commands that complete the installation')

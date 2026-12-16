@@ -52,6 +52,7 @@ import threading
 
 import numpy as np
 
+from . import _warnings
 from . import memory as _mem
 from .sim import Collect
 
@@ -334,7 +335,8 @@ class ImageFormer:
     equals the ungated one to the former's accuracy. On the cuda backend the gate runs on the device in blocks
     sized to the memory that is free, and on the host on all cores when other work has filled the device (the
     note then says so). former.range_gate: None, or dict(K, kept, note).
-    padded: (first, count, pulse) when ant is an aperture of `count` pulses from pulse `first` with zero pulses
+    padded (deprecated outside FastSAR: internal to patches.form_mosaic, whose plans it needs; it leaves the
+    signature in 1.0.0): (first, count, pulse) when ant is an aperture of `count` pulses from pulse `first` with zero pulses
     added around it (a mosaic pads a JAX or TPU patch to a pulse count that patches share a compiled program at) and
     aperture_weight is to cut that aperture where the former of the aperture alone cuts it: a weight with a step (a
     rectangle over a pixel's band) is applied per final subaperture, so two formers agree on it only if their
@@ -343,11 +345,14 @@ class ImageFormer:
     then averaged over the aperture's pulses alone, and the jax and tpu backends apply it in the form of the cpu and
     cuda final stages, (w0 + gx dx)(1 + gy / w0 dy), in one final stage (without padded: w0 + gx dx + gy dy, three)."""
 
+    _mosaic = False             # _MosaicFormer: padded= from patches.form_mosaic
+
     def __init__(self, ant, fmin, df, K, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), *, backend='auto',
                  precision='float32', window=True, T='auto', levels=None, pmax=0.4, target_db=-40.0, aperture_weight=None,
                  ref=None, range_gate='auto', padded=None):
         from . import ffbp2
-        import warnings
+        if padded is not None and not self._mosaic:
+            _warnings.deprecated('ImageFormer(padded=): it is internal to patches.form_mosaic, whose plans it needs')
         self.ant = _check_positions(ant)
         self.P, self.K = self.ant.shape[0], int(K)
         if self.K < 2:
@@ -366,13 +371,13 @@ class ImageFormer:
             if self.backend == 'cuda' and precision == 'float16':
                 T, err = 32, ffbp2.final_phase_error(self.ant, fmax, nx, ny, spx, spy, e1, e2, 32)
                 if err > target_db:
-                    warnings.warn(f'cuda float16 needs T=32, predicted error {err:.1f} dB misses target {target_db:.1f} dB; '
-                                  "use precision='float32' for this geometry")
+                    _warnings.warn(f'cuda float16 needs T=32, predicted error {err:.1f} dB misses target {target_db:.1f} dB; '
+                                   "use precision='float32' for this geometry")
             else:
                 T, err = ffbp2.choose_T(self.ant, fmax, nx, ny, spx, spy, e1, e2, target_db)
                 if err > target_db:
-                    warnings.warn(f'predicted error {err:.1f} dB at T={T} misses target {target_db:.1f} dB '
-                                  '(short range for this pixel size)')
+                    _warnings.warn(f'predicted error {err:.1f} dB at T={T} misses target {target_db:.1f} dB '
+                                   '(short range for this pixel size)')
                 if self.backend == 'cpu' and T == 32 and platform.machine() in ('arm64', 'aarch64'):
                     # NEON's four lanes make the 32-pixel tile's final stage the slower one; 16 is also more accurate
                     T, err = 16, ffbp2.final_phase_error(self.ant, fmax, nx, ny, spx, spy, e1, e2, 16)
@@ -682,6 +687,11 @@ class ImageFormer:
         return hit
 
 
+class _MosaicFormer(ImageFormer):
+    """ImageFormer for the patches of patches.form_mosaic, which pass padded=."""
+    _mosaic = True
+
+
 def form_image(S, ant, fmin, df, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), *, algorithm='ffbp',
                backend='auto', precision='float32', window=True, T='auto', levels=None, pmax=0.4, pfa_guard=300.0, pfa_support='union', target_db=-40.0,
                ref=None, interp=None, upsample=None, center=None, range_gate='auto'):
@@ -735,6 +745,9 @@ def _pfa_stages(backend, support, samples=None):
     v = os.environ.get('FASTSAR_PFA_PROGRAM', '').strip().lower() or 'auto'
     if v not in ('auto', 'jax', 'stages'):
         raise ValueError(f"FASTSAR_PFA_PROGRAM must be 'jax', 'stages' or 'auto', got {v!r}")
+    if v == 'jax':
+        _warnings.deprecated('FASTSAR_PFA_PROGRAM=jax (the polar format program of 0.3.0): unset it for the stages '
+                             'every backend runs')
     if support not in ('union', 'inscribed'):
         raise ValueError(f"support must be 'union' or 'inscribed', not {support!r}")
     if backend == 'auto' and v != 'jax':

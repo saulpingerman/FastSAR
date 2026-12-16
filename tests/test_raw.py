@@ -252,6 +252,23 @@ def test_sentinel1_polarization_from_packets(sentinel1, tmp_path):
     assert sm.ImageFormation.TxRcvPolarizationProc == 'H:H' and arr.size > 0
 
 
+def test_sentinel1_wave_is_experimental(sentinel1, tmp_path):
+    """A wave-mode Level-0 file (ESA's measurement name s1a-wv1-raw-...) reads with an ExperimentalWarning, once per
+    process; a stripmap file reads without one."""
+    import shutil
+    import warnings
+    from fastsar import _warnings
+    path = str(tmp_path / 's1z-wv1-raw-s-hh-sim.dat')
+    shutil.copy(sentinel1['path'], path)
+    _warnings._SEEN.discard('sentinel1_wave')
+    with pytest.warns(fastsar.ExperimentalWarning, match='wave'):
+        io.read_sentinel1(path, meta=True, height=h0, pulses=(0, 32))
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', fastsar.ExperimentalWarning)
+        io.read_sentinel1(path, meta=True, height=h0, pulses=(0, 32))                  # once per process
+        io.read_sentinel1(sentinel1['path'], meta=True, height=h0, pulses=(0, 32))
+
+
 def test_read_sentinel1_receiver_gain(sentinel1, tmp_path):
     """The receiver's gain variation of a stripmap swath (S1, receiving H) divided out: a gain 2 dB down over the
     whole window makes every sample 2 dB larger; another swath's coefficients are not taken."""
@@ -319,7 +336,7 @@ def test_nisar_product_options(nisar, tmp_path):
     assert np.abs(meta2['tx'] - meta0['tx']).max() < 1e-6
     with pytest.raises(ValueError, match='spans'):
         io.read_nisar(path, orbit=(ot + 60.0, op, ov))
-    _, meta3 = io.read_nisar(path, meta=True, reference_range=float(meta0['ref'].mean()) + 500.0, troposphere=None)
+    _, meta3 = io.read_nisar(path, meta=True, reference_range=float(meta0['ref'].mean()) + 500.0, troposphere=False)
     assert any('reference points at' in n for n in meta3['notes']) and not any('troposphere' in n for n in meta3['notes'])
     assert any('troposphere delay removed' in n for n in meta0['notes'])            # the model by default
 
@@ -796,7 +813,7 @@ def wide_swath(tmp_path_factory):
 
 
 def _read_wide(case, name):
-    opts = dict(meta=True, height=case['height'], troposphere=None)
+    opts = dict(meta=True, height=case['height'], troposphere=False)
     if name in ('ers', 'radarsat1'):
         opts['doppler'] = 0.0
     return io.read_collection(case['path'], **opts)
@@ -856,7 +873,7 @@ def test_factorized_receiver_per_patch(wide_swath, name):
     scatterers at the swath's edges lie within 0.15 m of their place along the track."""
     case = wide_swath[name]
     out = fastsar.form_cphd(case['path'], backend='cpu', spacing=(0.5, 1.0), extent=(200.0, 42000.0), height=case['height'],
-                            troposphere=None)
+                            troposphere=False)
     img = np.abs(out['image'])
     lat, lon, hh = io.ecf_to_geodetic(case['truth'])
     errs = []

@@ -319,7 +319,7 @@ from September 2026 (products processed in August 2026 carry -53.24 m for A; the
 the file has them. The L0B's own orbit is a forecast (`orbitType` FOE), 10 m off radially on a September 2026 pass,
 which moves an image 14 m in ground range; `read_nisar(orbit=)` takes JPL's medium or precise orbit from an RSLC or
 GCOV product of the pass instead (or state vectors given). The standard atmosphere's delay is removed by default
-(`troposphere='model'`; JPL's processor applies a dry troposphere model); `troposphere=None` keeps it.
+(`troposphere='model'`; JPL's processor applies a dry troposphere model); `troposphere=False` keeps it.
 
 Checked against the surveyed corner reflectors of JPL's Rosamond calibration site (eleven 2.4 m trihedrals facing
 the pass) on NISAR's descending track 13 of 2026-09-19, each reflector imaged by exact backprojection on a 1 m
@@ -528,7 +528,10 @@ lie SWST plus the latch offset, about 123 µs or 0.8 m of track, before the phys
 an azimuth bias of about 2 m in Level-1 stripmap products of that era and 0.15 m when they processed the Level-0 data
 themselves. The reader keeps the physical convention. A 15 s stripmap file
 (28,065 echo packets of 25,670 samples) decodes at about 35 million samples per second on one core; 1,500 pulses
-read in 4 s and form a 6 by 20 km patch in 8 s on 8 cores. Stripmap (S1 to S6) and wave products are read whole;
+read in 4 s and form a 6 by 20 km patch in 8 s on 8 cores. Stripmap (S1 to S6) and wave products are read whole
+(wave reads are experimental and warn: neither ASF nor the Copernicus Data Space distributes wave Level-0 data,
+so none has been compared with ESA's WV SLC; a wave file's imagettes of the swath read come as one collection,
+and `pulses=` picks one);
 an IW or EW product is read one burst at a time (`burst=`, `io.sentinel1_bursts`) and formed by
 `fastsar.form_sentinel1` ([sentinel1.md](sentinel1.md)).
 
@@ -545,7 +548,7 @@ calibration found against surveyed corner reflectors (`sentinel1.echo_delay_corr
 [sentinel1.md](sentinel1.md)). The packets' position records agree with ESA's precise orbit to 1.4 m on a 2014 San
 Francisco stripmap datatake; `read_sentinel1(orbit=)` takes an ESA orbit file (AUX_POEORB or
 AUX_RESORB, `sentinel1.orbit_from_file`) or state vectors instead. The standard atmosphere's delay is removed by
-default (`troposphere=None` keeps it, as ESA's products do).
+default (`troposphere=False` keeps it, as ESA's products do).
 
 Checked against ESA's SLC of the same datatake in the SLC's own coordinates (each SLC pixel's zero-Doppler time and
 slant range mapped to a ground point through ESA's annotation, our image formed on those points by exact

@@ -26,6 +26,12 @@ import ctypes
 import os
 
 import numpy as np
+from . import _warnings
+
+__all__ = ['tops_beam', 'burst_id', 'orbit_from_file', 'read_aux_cal', 'read_aux_cal_azimuth', 'read_aux_pp1',
+           'read_aux_ins', 'beta_constant', 'beam_gain', 'elevation_nadir', 'element_gain', 'range_gain',
+           'receiver_gain', 'echo_delay_correction', 'replica_delay', 'fit_steering', 'doppler_centroid',
+           'sampling_frequency', 'chirp', 'BETA_CALIBRATION', 'ESA_PROCESSING', 'DN_SCALE']
 
 C = 299792458.0
 F_REF = 37.53472224e6                       # Hz, the instrument's reference frequency
@@ -775,7 +781,8 @@ def burst_id(t_mid, t_anx, relative_orbit, mode='IW'):
     return int(1 + np.floor((dt - BURST_ID_PRE[mode]) / BURST_CYCLE[mode]))
 
 
-def tops_beam(meta, bandwidth=None, window=0.75, antenna_length=12.3, moving_receiver=True, doppler_shift=True):
+@_warnings.positional_options('bandwidth', 'window', 'antenna_length', 'moving_receiver', 'doppler_shift')
+def tops_beam(meta, *, bandwidth=None, window=0.75, antenna_length=12.3, moving_receiver=True, doppler_shift=True):
     """fastsar.backproject's beam argument for a TOPS burst read by io.read_sentinel1(..., burst=k, meta=True): each
     pulse weighs a pixel by the pixel's place in the steered beam, the window spanning the band of look angles in
     which a target's Doppler sweeps `bandwidth` Hz (default ESA's processed band of the subswath,
@@ -929,7 +936,8 @@ def receiver_gain(coefficients, swst, pulse_length, n, fs):
     return 10.0 ** ((trend + over) / 20.0)
 
 
-def range_gain(meta, points, aux_cal, aux_ins, polarisation, reference_range=800e3, spreading=True, height=None, nadir=None):
+@_warnings.positional_options('reference_range', 'spreading', 'height', 'nadir')
+def range_gain(meta, points, aux_cal, aux_ins, polarisation, *, reference_range=800e3, spreading=True, height=None, nadir=None):
     """ESA's range-dependent gain correction at points [..., 3] (local frame) of a burst (Level 1 Detailed Algorithm
     Definition, 6.1.2, 9.5, 9.6): the reciprocal of the complex elevation antenna pattern with the square root taken
     of its modulus only, the pattern (aux_cal: read_aux_cal's dict or a path) at the look angle from nadir in the

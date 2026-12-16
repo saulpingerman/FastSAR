@@ -23,7 +23,10 @@ from .quick import quicklook  # noqa: F401
 from . import sentinel1, tops  # noqa: F401
 from .tops import form_sentinel1  # noqa: F401
 from .memory import MemoryWarning  # noqa: F401
+from .terrain import TerrainWarning  # noqa: F401
+from ._warnings import FastSARWarning, DataWarning, ExperimentalWarning, FastSARDeprecationWarning  # noqa: F401
 
 __all__ = ['form_image', 'available_backends', 'ImageFormer', 'ExactFormer', 'form_cphd', 'form_scansar', 'form_sentinel1', 'process_cphd', 'process_stack', 'quicklook',
-           'backproject', 'plane_points', 'MemoryWarning', 'io', 'autofocus', 'stripmap', 'burst', 'patches', 'quality', 'products', 'sim', 'planes', 'weighting',
+           'backproject', 'plane_points', 'FastSARWarning', 'MemoryWarning', 'TerrainWarning', 'DataWarning',
+           'ExperimentalWarning', 'FastSARDeprecationWarning', 'io', 'autofocus', 'stripmap', 'burst', 'patches', 'quality', 'products', 'sim', 'planes', 'weighting',
            'remap', 'sidd', 'resample', 'rgiqe', 'moving', 'terrain', 'stack', 'quick', 'toa', 'scansar', 'sentinel1', 'tops']

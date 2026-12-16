@@ -196,10 +196,26 @@ def test_polarization_counts_disagree(files):
     assert m['polarization'] is None
 
 
-def test_troposphere_true_refused(files):
+def test_experimental_warning(files, monkeypatch):
+    """CPHD 0.3 is experimental: its first read in a process warns, once (fastsar._warnings.experimental)."""
+    import warnings
+    from fastsar import _warnings
+    monkeypatch.setattr(_warnings, '_SEEN', set())
+    _, p1, p3 = files
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', fastsar.ExperimentalWarning)
+        io.read_cphd(p1)                                                 # a 1.0.1 file: none
+    with pytest.warns(fastsar.ExperimentalWarning, match='CPHD 0.3'):
+        io.read_cphd(p3)
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', fastsar.ExperimentalWarning)
+        io.read_cphd(p3)
+
+
+def test_troposphere_file_refused(files):
     _, _, p3 = files
     with pytest.raises(ValueError, match='TropoSRP'):
-        io.read_cphd(p3, troposphere=True)
+        io.read_cphd(p3, troposphere='file')
 
 
 def test_sarcastic_style(files):

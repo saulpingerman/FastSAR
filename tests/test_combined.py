@@ -171,6 +171,7 @@ def test_toa_vectors_place_the_range_window(swath):
     s = swath
     with warnings.catch_warnings():
         warnings.simplefilter('error')
+        warnings.simplefilter('ignore', fastsar.ExperimentalWarning)    # (TOA files are experimental)
         col, meta = io.read_cphd(s['cut'], meta=True)
         _, whole = io.read_cphd(s['toa'], meta=True)
         _, fx = io.read_cphd(s['fx'], meta=True)
@@ -257,6 +258,7 @@ def test_band_in_a_wider_array_as_a_toa_file(band):
     col = band['col']
     with warnings.catch_warnings():
         warnings.simplefilter('error')                              # no word about the grid, or the window
+        warnings.simplefilter('ignore', fastsar.ExperimentalWarning)    # (TOA files are experimental)
         c, m = io.read_cphd(band['toa'], meta=True)
         right = fastsar.form_cphd(band['right'], backend='cpu')
     assert m['domain'] == 'TOA' and c['S'].shape == (col.Np, col.K)

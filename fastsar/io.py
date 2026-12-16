@@ -30,10 +30,10 @@ stated: a band off the grid (ICEYE's dwell files, band_on_grid), or a grid wider
 the band over all of them (Capella's files of processor 2.45 to 2.58, band_over_samples). Both are read with a
 warning that says what was changed.
 
-troposphere (default None: when the file gives a nonzero delay) removes the per-pulse troposphere delay at the
-scene reference point (PVP TDTropoSRP); False keeps it, True notes its absence; 'model' removes the delay of a
-standard atmosphere (troposphere_delay) for files that give none, such as ICEYE's, whose own images include the
-correction and lie about 6 m in ground range from an uncorrected image at 26 degrees of incidence. An uncorrected
+troposphere ('auto', the default: where the file gives a nonzero delay) removes the per-pulse troposphere delay at
+the scene reference point (PVP TDTropoSRP); 'file' does the same and notes a delay's absence; False keeps it; 'model'
+removes the delay of a standard atmosphere (troposphere_delay) for files that give none, such as ICEYE's, whose own
+images include the correction and lie about 6 m in ground range from an uncorrected image at 26 degrees of incidence. An uncorrected
 delay displaces scatterers in range, by 3.8 m on the Umbra Panama collection (25.1 ns mean), 1.4 m at Silver Peak,
 Nevada (9.1 ns), where the correction moves FastSAR's geocoded image 2 m toward its position in Sentinel-2 and NAIP
 imagery. Removing it also
@@ -44,6 +44,16 @@ which places it 5.9 m from ICEYE's SICD in ground range.
 """
 import numpy as np
 from . import _deps
+
+__all__ = ['read_cphd', 'read_collection', 'read_nisar', 'nisar_product', 'NISAR_RANGE_DELAY', 'read_palsar',
+           'palsar_bursts', 'read_ers', 'ERS_CHIRP_RATE', 'read_radarsat1', 'read_sentinel1', 'sentinel1_bursts',
+           'sentinel1_manifest', 'sentinel1_slc_delay', 'gps_seconds', 'read_sicd', 'SICDMetadata', 'sicd_points',
+           'local_to_ecf', 'ecf_to_local', 'ecf_to_geodetic', 'geodetic_to_ecf', 'troposphere_delay', 'rereference',
+           'range_window', 'band_on_grid', 'band_over_samples', 'capella_moving_beam_note']
+
+from ._sicdxml import SICD as SICDMetadata  # noqa: E402  (the type of read_sicd's and products.sicd_meta's metadata)
+from .raw import ERS_CHIRP_RATE  # noqa: E402  (read_ers's default chirp rate, Hz/s)
+from . import _warnings  # noqa: E402
 
 C = 299792458.0
 
@@ -883,7 +893,9 @@ def range_window(toa1, toa2, df, P):
                          'point, and form_cphd leaves an image empty beyond it')
 
 
-def read_cphd(cphd, sicd=None, channel=0, meta=False, regrid_tol=1e-3, drop_flagged=False, troposphere=None, phase_sign=None,
+@_warnings.positional_options('channel', 'meta', 'regrid_tol', 'drop_flagged', 'troposphere', 'phase_sign',
+                              'ref_freq', 'pulses', 'samples')
+def read_cphd(cphd, sicd=None, *, channel=0, meta=False, regrid_tol=1e-3, drop_flagged=False, troposphere='auto', phase_sign=None,
               ref_freq=None, pulses=None, samples=None):
     """-> dict(S, ant, fmin, df[, nx, ny, spx, spy, e1, e2]) ready for form_image(**d), and with meta=True also a
     dict: tx, rcv [P, 3] (local frame, m), ref [P] (the one-way range each pulse is compensated to after this
@@ -919,6 +931,7 @@ def read_cphd(cphd, sicd=None, channel=0, meta=False, regrid_tol=1e-3, drop_flag
     that do not fit the file, a compressed signal array, a time-of-arrival file of CPHD 0.3 or one whose vectors
     are sampled more coarsely than their band) raises a ValueError that starts with the file's path."""
     from ._xmlmeta import reading
+    troposphere = _warnings.troposphere(troposphere, 'auto', 'io.read_cphd', true_means='file')
     with reading(cphd, 'CPHD file', wrap=False):
         return _read_cphd(cphd, sicd, channel, meta, regrid_tol, drop_flagged, troposphere, phase_sign, ref_freq,
                           pulses, samples)
@@ -1060,10 +1073,13 @@ def _read_cphd(cphd, sicd, channel, meta, regrid_tol, drop_flagged, troposphere,
     if domain not in ('FX', 'TOA'):
         raise ValueError(f'Global.DomainType is {domain!r}: neither FX (frequency) nor TOA (time of arrival)')
     tg = None
+    if v03:
+        _warnings.experimental('cphd03')
     if domain == 'TOA':
         if v03:
             raise ValueError('a time-of-arrival (TOA) CPHD 0.3 file is not read; of time-of-arrival files, those of '
                              'CPHD 1.0.1 and 1.1.0 are')
+        _warnings.experimental('toa')
         if getattr(r, 'compression', None) is not None:
             r.signal_map(channel)                   # (raises: a compressed signal block)
         tg = _toa_grid(r, channel, int(K))
@@ -1075,9 +1091,9 @@ def _read_cphd(cphd, sicd, channel, meta, regrid_tol, drop_flagged, troposphere,
     (pa, pb), (k0, k1) = _selection(pulses, P, 'pulses'), _selection(samples, K, 'samples')
     ka, kb = k0, k1
     if v03:
-        if troposphere is True:
-            raise ValueError("troposphere=True: CPHD 0.3's TropoSRP does not define its units, so it cannot be applied; "
-                             "use troposphere='model' or None")
+        if troposphere == 'file':
+            raise ValueError("troposphere='file': CPHD 0.3's TropoSRP does not define its units, so it cannot be "
+                             "applied; use troposphere='model', 'auto' or False")
         pv, read_rows = _cphd03_channel(r, m, arrays, channel, (pa, pb) if sel else None)
     elif sel:
         if hasattr(r, 'read_pvp_rows'):                 # those vectors' parameters alone
@@ -1301,8 +1317,10 @@ def _read_cphd(cphd, sicd, channel, meta, regrid_tol, drop_flagged, troposphere,
         elif drop_flagged:
             S[flagged] = 0
         notes.append(f'{int(flagged.sum())} pulses flagged SIGNAL=0 (not normal): ' + ('zeroed' if drop_flagged else 'kept'))
-    if troposphere not in (None, True, False, 'model'):
-        raise ValueError(f"troposphere must be None, True, False or 'model', not {troposphere!r}")
+    if troposphere is None:                      # (internal callers: the default)
+        troposphere = 'auto'
+    if troposphere not in ('auto', 'file', 'model', False):
+        raise ValueError(f"troposphere must be 'auto', 'file', 'model' or False, not {troposphere!r}")
     if not v03:
         fx1, fx2 = pv('FX1'), pv('FX2')
         if fx1 is not None and fx2 is not None:
@@ -1315,14 +1333,12 @@ def _read_cphd(cphd, sicd, channel, meta, regrid_tol, drop_flagged, troposphere,
                 None if tg is not None else
                 (lambda: _mean_power(r, channel, Kfile, pa + lo, pa + hi, S if whole else None)))
             if onote:
-                import warnings
-                warnings.warn(onote)
+                _warnings.warn(onote, _warnings.DataWarning)
                 notes.append(onote)
             sc0, gnote = band_on_grid(sc0, scss, np.asarray(fx1, np.float64)[lo:hi], np.asarray(fx2, np.float64)[lo:hi],
                                       Kfile, S if whole else None)
             if gnote:
-                import warnings
-                warnings.warn(gnote)
+                _warnings.warn(gnote, _warnings.DataWarning)
                 notes.append(gnote)
     td = pv('TDTropoSRP') if troposphere is not False and not v03 else None
     td = None if td is None else np.asarray(td, np.float64)[lo:hi]
@@ -1342,7 +1358,7 @@ def _read_cphd(cphd, sicd, channel, meta, regrid_tol, drop_flagged, troposphere,
     else:
         what = 'the troposphere delay'
     if td is None or not np.any(td):
-        if troposphere:
+        if troposphere == 'file':
             notes.append('no troposphere delay in the file (TDTropoSRP absent or zero): not applied')
     else:
         # the data hold the SRP's echo at its tropospheric delay td beyond the geometric one: exp(+j 2 pi f td)
@@ -1368,8 +1384,7 @@ def _read_cphd(cphd, sicd, channel, meta, regrid_tol, drop_flagged, troposphere,
     if td is not None and np.any(td):           # the delay removed above moved every echo c td / 2 nearer
         woff = woff - 0.5 * C * td
     if wnote:
-        import warnings
-        warnings.warn(wnote)
+        _warnings.warn(wnote, _warnings.DataWarning)
         notes.append(wnote)
     # u - k is linear in k for each pulse, so its largest magnitude is at the first or the last sample
     a_, b_ = (f0 - sc0) / scss, df / scss - 1.0
@@ -1397,8 +1412,7 @@ def _read_cphd(cphd, sicd, channel, meta, regrid_tol, drop_flagged, troposphere,
                 collector=_opt(m, f'{cpath}.CollectorName'), core_name=_opt(m, f'{cpath}.CoreName'))
     cnote = None if v03 else capella_moving_beam_note(info['collector'], _capella_version(r), info['mode'])
     if cnote:
-        import warnings
-        warnings.warn(cnote)
+        _warnings.warn(cnote, _warnings.DataWarning)
         notes.append(cnote)
     if not sel:
         return _assemble(S, tx, rcv, srp, f0, df, notes, sicd, meta, info)
@@ -1466,12 +1480,16 @@ def read_collection(path, **kw):
 
 
 def _tropo(troposphere, tx, rcv, srp, notes):
-    """The two-way troposphere delay [P] (s) a raw reader subtracts from its echoes' delays: 'model' the standard
-    atmosphere of troposphere_delay, None or False nothing."""
-    if troposphere in (None, False):
+    """The two-way troposphere delay [P] (s) a raw reader subtracts from its echoes' delays: 'model' or 'auto' the
+    standard atmosphere of troposphere_delay, False nothing (None, deprecated: nothing)."""
+    troposphere = _warnings.troposphere(troposphere, False, "a raw-data reader's")
+    if troposphere == 'auto':
+        troposphere = 'model'
+    if troposphere is False:
         return 0.0
     if troposphere != 'model':
-        raise ValueError(f"troposphere must be 'model' or None for a raw collection, not {troposphere!r}")
+        raise ValueError("troposphere must be 'model', 'auto' or False for raw data, which states no delay of its "
+                         f"own, not {troposphere!r}")
     td = troposphere_delay(tx, rcv, srp)
     notes.append(f'modeled troposphere delay removed ({td.mean() * C / 2:.2f} m one way, standard atmosphere)')
     return td
@@ -1541,7 +1559,9 @@ def _orbit_given(orbit, epoch):
     return t, p, v, (str(parts[3]) if len(parts) == 4 else epoch), 'given', 'the orbit argument'
 
 
-def read_nisar(path, frequency=None, polarization=None, meta=False, height=None, band_margin=1.0, block=1024, range_delay=None,
+@_warnings.positional_options('frequency', 'polarization', 'meta', 'height', 'band_margin', 'block', 'range_delay',
+                              'troposphere', 'orbit', 'reference_range')
+def read_nisar(path, *, frequency=None, polarization=None, meta=False, height=None, band_margin=1.0, block=1024, range_delay=None,
                troposphere='model', orbit=None, reference_range=None):
     """A NISAR L0B RRSD granule (HDF5) as read_cphd returns a CPHD: dict(S, ant, fmin, df) with the raw echoes of one
     frequency ('A' or 'B', default the file's first) and polarization ('HH', 'HV', 'VH', 'VV', default the first)
@@ -1555,7 +1575,7 @@ def read_nisar(path, frequency=None, polarization=None, meta=False, height=None,
     instrument's range delay in meters, subtracted from the file's slant ranges as JPL's processors subtract their
     calibrated common delay: a number, the path of an RSLC or GCOV product to take the value from (nisar_product),
     or by default NISAR_RANGE_DELAY for the frequency (57.125 m for A); 0 removes none. troposphere: 'model' (the
-    default, as JPL's processor) removes the standard atmosphere's delay (troposphere_delay); None keeps it.
+    default, as JPL's processor) removes the standard atmosphere's delay (troposphere_delay), and False keeps it.
     orbit: state vectors in place of the L0B's, which are a forecast (10 m off radially on a September 2026 pass):
     the path of an RSLC or GCOV product of the pass (JPL's medium or precise orbit), or (time, position, velocity[,
     epoch]) in ECF with the times in seconds since the epoch ('YYYY-MM-DDThh:mm:ss', default the L0B's).
@@ -1774,7 +1794,9 @@ def _palsar_burst_list(scene):
     return out
 
 
-def read_palsar(path, polarization=None, meta=False, height=None, band_margin=1.0, block=512, troposphere='model', reference_range=None,
+@_warnings.positional_options('polarization', 'meta', 'height', 'band_margin', 'block', 'troposphere',
+                              'reference_range', 'burst')
+def read_palsar(path, *, polarization=None, meta=False, height=None, band_margin=1.0, block=512, troposphere='model', reference_range=None,
                 burst=None):
     """An ALOS PALSAR level 1.0 product (raw signal data in CEOS format: a directory or zip holding the LED- leader
     and IMG- image files, or one IMG- file beside its leader) as read_cphd returns a CPHD: the 8-bit I and Q samples
@@ -1944,12 +1966,14 @@ def _ers_gyroless(lead):
     return mission.startswith('ERS2') and day is not None and tuple(int(v) for v in day) >= (2000, 2, 11)
 
 
-def read_ers(path, meta=False, height=None, band_margin=1.0, block=1024, troposphere='model', reference_range=None, pulses=None,
+@_warnings.positional_options('meta', 'height', 'band_margin', 'block', 'troposphere', 'reference_range', 'pulses',
+                              'range_delay', 'time_bias', 'doppler', 'orbit', 'chirp_rate')
+def read_ers(path, *, meta=False, height=None, band_margin=1.0, block=1024, troposphere='model', reference_range=None, pulses=None,
              range_delay=None, time_bias=0.0, doppler='auto', orbit=None, chirp_rate=None):
     """An ERS-1 or ERS-2 SAR raw product in CEOS format (the data file and its leader: ESA's DAT_01.001 and
     LEA_01.001, or the .raw and .ldr files of ASF's level 0 frames; a directory or zip holding them, or the data
     file) as read_cphd returns a CPHD: the 5-bit I and Q samples with their mean removed, range compressed with a
-    linear FM replica (chirp_rate: Hz/s, default raw.ERS_CHIRP_RATE, 4.18988e11, whatever the leader annotates: on
+    linear FM replica (chirp_rate: Hz/s, default ERS_CHIRP_RATE, 4.18988e11, whatever the leader annotates: on
     seven ERS-2 frames, ESA's of 1999 and ASF's of 2008 to 2011, isolated points come out 4 to 9% narrower in range
     and 0.1 to 0.4 dB brighter with it than with the 4.17788e11 of ESA's leaders, which ASF's leave out; the
     leader's pulse length), taken to the frequency domain over the chirp's band and compensated to a ground point
@@ -1978,6 +2002,7 @@ def read_ers(path, meta=False, height=None, band_margin=1.0, block=1024, troposp
     Format: ESA, ERS SAR.RAW CCT and EXABYTE format specifications, ER-IS-EPO-GS-5902.1, issue 3.0, 1998 (signal
     data record, Table 11; leader, Tables 5 and 7). Timing constants: J. J. Mohr and S. N. Madsen, Geometric
     calibration of ERS satellite SAR images, IEEE TGRS 39(4), 2001."""
+    _warnings.experimental('ers')
     from . import raw
     led, data, name = _ceos_pair(path, _CEOS_LEADERS, _CEOS_DATA)
     lead = raw.ers_leader(led)
@@ -2048,12 +2073,11 @@ def read_ers(path, meta=False, height=None, band_margin=1.0, block=1024, troposp
             ot = tt
             osrc += f', the orbit integrated from it over up to {far:.0f} s (central gravity and J2)'
             if far > 600.0:
-                import warnings
                 orbit_note = (f"the leader's orbit lies up to {far:.0f} s from the pulses: integrated that far it is only as good as its "
                               'vector, which can be hundreds of meters off (on orbit 23528 of 1999, 420 m along the track and 250 m '
                               'radially against the DEOS precise orbit, and the image 0.7 km from the terrain); give a precise orbit '
                               '(orbit=) where geolocation matters')
-                warnings.warn(orbit_note)
+                _warnings.warn(orbit_note, _warnings.DataWarning)
     else:
         ot, op, ov = (np.asarray(a, np.float64) for a in orbit)
         osrc = f'{len(ot)} state vectors given'
@@ -2097,13 +2121,12 @@ def read_ers(path, meta=False, height=None, band_margin=1.0, block=1024, troposp
         fdc = float(np.angle(np.vdot(z[:-1], z[1:])) / (2.0 * np.pi * pri))
         notes.append(f'Doppler centroid {fdc:.0f} Hz from the echoes (within half a PRF of zero): reference points at the beam center')
         if _ers_gyroless(lead):
-            import warnings
             msg = (f"ERS-2 was piloted on one gyroscope from February 2000 and without gyroscopes from 2001 (data of "
                    f"{lead['sv_day'][0]:04d}-{lead['sv_day'][1]:02d}-{lead['sv_day'][2]:02d}): its Doppler centroid can lie one or more PRFs ({1.0 / pri:.0f} Hz) from zero, and "
                    f"doppler='auto' finds it only within half a PRF ({fdc:.0f} Hz). At the wrong ambiguity the image forms some "
                    "5.7 km along the track from its place for each PRF, and blurred: give doppler= in Hz with the ambiguity "
                    "resolved")
-            warnings.warn(msg)
+            _warnings.warn(msg, _warnings.DataWarning)
             notes.append(msg)
     else:
         fdc = 0.0 if doppler is None else float(doppler)
@@ -2266,7 +2289,10 @@ def sentinel1_bursts(path, polarization=None):
     return out
 
 
-def read_sentinel1(path, polarization=None, meta=False, height=None, band_margin=1.0, block=512, pulses=None, swath=None,
+@_warnings.positional_options('polarization', 'meta', 'height', 'band_margin', 'block', 'pulses', 'swath',
+                              'internal_delay', 'troposphere', 'reference_range', 'orbit', 'burst',
+                              'range_calibration', 'aux_ins')
+def read_sentinel1(path, *, polarization=None, meta=False, height=None, band_margin=1.0, block=512, pulses=None, swath=None,
                    internal_delay=None, troposphere='model', reference_range=None, orbit=None, burst=None,
                    range_calibration=True, aux_ins=None):
     """A Sentinel-1 Level-0 product (a .SAFE directory or its zip, or one measurement .dat file) as read_cphd returns
@@ -2277,7 +2303,7 @@ def read_sentinel1(path, polarization=None, meta=False, height=None, band_margin
     given height, the antenna positions interpolated (Hermite) from the position and velocity records
     sub-commutated in the packets, at the transmit time of each echo (the packet time, latched 1.439 us before the
     packet's own transmit pulse, less RANK pulse intervals).
-    pulses: (first, last) packet indices among the echo packets to read a part of the collection. swath: the swath
+    pulses: (first, last + 1) packet indices among the echo packets to read a part of the collection. swath: the swath
     number to keep when the file holds several (default the most frequent). internal_delay: the instrument's
     internal time delay (s, two way) subtracted from the echoes' delays as ESA's processor subtracts it; default
     estimated from the product's calibration packets (fastsar.sentinel1.internal_delay, about 0.43 us), 0 none, or
@@ -2288,7 +2314,7 @@ def read_sentinel1(path, polarization=None, meta=False, height=None, band_margin
     aux_ins: ESA's AUX_INS product of the mission (a path, or sentinel1.read_aux_ins's dict): the receiver's gain variation over the
     sampling window is divided out of the raw samples as ESA's processor does (sentinel1.receiver_gain; half a dB
     across an IW subswath of Sentinel-1A). troposphere: 'model' (default) removes the standard atmosphere's delay
-    (troposphere_delay), None keeps it (ESA's products do). reference_range: as read_nisar. orbit: state vectors in place of the packets' own records (which
+    (troposphere_delay), and False keeps it (as ESA's products do). reference_range: as read_nisar. orbit: state vectors in place of the packets' own records (which
     agree with ESA's precise orbit to 1.4 m on a 2014 datatake): the path of an ESA orbit file (AUX_POEORB or
     AUX_RESORB .EOF, fastsar.sentinel1.orbit_from_file) or (time, position, velocity) in GPS seconds and ECEF.
     Stripmap (S1 to S6) and wave products, and one burst of an IW product at a time:
@@ -2323,6 +2349,12 @@ def read_sentinel1(path, polarization=None, meta=False, height=None, band_margin
         swath = int(vals[np.argmax(counts)])
     swath = int(swath)
     tops = swath in s1.SWATH_NAMES
+    if tops and s1.SWATH_NAMES[swath].startswith('EW'):
+        _warnings.experimental('sentinel1_ew')
+    # wave mode (ESA's names: S1A_WV_RAW__0S..., s1a-wv1-raw-s-vv-...): no wave Level-0 product is distributed, so none
+    # has been compared with ESA's WV SLC; its imagettes are read as one stripmap swath
+    if '-wv' in base.lower() or '_wv_' in os.path.basename(str(path).rstrip('/')).lower():
+        _warnings.experimental('sentinel1_wave')
     binfo = None
     if tops or burst is not None:
         bl = [b for b in opened['bursts'] if b['swath'] == swath]
@@ -2542,7 +2574,9 @@ def read_sentinel1(path, polarization=None, meta=False, height=None, band_margin
     return out
 
 
-def read_radarsat1(path, meta=False, height=None, band_margin=1.0, block=1024, troposphere='model', reference_range=None, pulses=None,
+@_warnings.positional_options('meta', 'height', 'band_margin', 'block', 'troposphere', 'reference_range', 'pulses',
+                              'range_delay', 'time_bias', 'doppler', 'orbit', 'chirp', 'agc', 'rank')
+def read_radarsat1(path, *, meta=False, height=None, band_margin=1.0, block=1024, troposphere='model', reference_range=None, pulses=None,
                    range_delay=None, time_bias=0.0, doppler='auto', orbit=None, chirp='replica', agc=True, rank=None):
     """A RADARSAT-1 raw signal product in CEOS format (the data file and its leader: dat_01.001 and lea_01.001 of
     the Canadian processing facility's RAW product, or the .raw and .ldr files of a level 0 frame; a directory or
@@ -2574,6 +2608,7 @@ def read_radarsat1(path, meta=False, height=None, band_margin=1.0, block=1024, t
     4.2 and Appendix B (signal data record B-18, platform position B-13); the auxiliary data's bits as the readers
     of ASF's MapReady and of Cumming and Wong's CD (Digital Processing of Synthetic Aperture Radar Data, 2005,
     Appendix A) decode the X-band interface document, which is not public."""
+    _warnings.experimental('radarsat1')
     import datetime
     from . import raw
     led, data, name = _ceos_pair(path, _CEOS_LEADERS, _CEOS_DATA)
@@ -2828,7 +2863,7 @@ def orbit_type(orb):
 
 
 def read_sicd(path, native=False):
-    """A SICD file (NITF 2.1) -> (pixels [rows, cols], metadata). metadata: fastsar._sicdxml.SICD, attribute access
+    """A SICD file (NITF 2.1) -> (pixels [rows, cols], metadata). metadata: SICDMetadata, attribute access
     by the SICD XML's element names (meta.Grid.Row.SS, meta.GeoData.SCP.ECF.get_array()) and the SICD's projection
     (project_image_to_ground, project_ground_to_image). pixels: a read-only memory map in the file's big-endian
     type (complex64 for RE32F_IM32F; [rows, cols, 2] for RE16I_IM16I and AMP8I_PHS8I), or with native=True an array
@@ -2863,6 +2898,7 @@ def local_to_ecf(points, meta):
 
 
 def ecf_to_local(points, meta):
+    """ECF points [..., 3] (m) -> read_cphd's local frame of meta (local_to_ecf's inverse)."""
     return (np.asarray(points, np.float64) - meta['origin']) @ meta['R'].T
 
 
@@ -2880,6 +2916,8 @@ def ecf_to_geodetic(ecf):
 
 
 def geodetic_to_ecf(lat, lon, h):
+    """Latitude, longitude (degrees) and height above the WGS-84 ellipsoid (m), arrays of one shape -> ECF [..., 3]
+    (m)."""
     a, f = 6378137.0, 1 / 298.257223563
     e2 = f * (2 - f)
     lat, lon = np.radians(lat), np.radians(lon)

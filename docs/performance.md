@@ -291,13 +291,16 @@ megapixel from 35 to 1,155 Mpx.
 
 ## Environment variables
 
+The variables of this table are stable: from 1.0.0 they keep their names and documented values, as the rest of the
+public API does ([versioning.md](versioning.md)).
+
 | Variable | Default | Effect |
 |---|---|---|
 | `CXX` | `g++` on Linux, `clang++` on macOS | CPU kernel compiler |
 | `FASTSAR_KERNELS` | unset: the native build where there is a compiler, else the prebuilt kernels | `native`: only the kernels compiled on this machine (a missing compiler or a failed build is an error: no fallback to the prebuilt kernels); `prebuilt`: only the kernels a platform wheel carries. See [CPU kernels](#cpu-kernels-native-and-prebuilt) |
 | `FASTSAR_CACHE_DIR` | `$XDG_CACHE_HOME/fastsar`, else `~/.cache/fastsar` | where natively compiled CPU kernels are cached (one shared object per source, compiler, flags and CPU) |
 | `XLA_PYTHON_CLIENT_PREALLOCATE` | set to `false` by `import fastsar` unless already set | JAX otherwise reserves 75% of a GPU's memory on first use, which the CUDA kernels and JAX programs then could not share; set it before the import to keep JAX's default |
-| `FFBP_CPU_FLAGS` | `-O3 -march=native`, with `-mprefer-vector-width=512` on x86-64 (`-O3 -mcpu=native` on macOS); the factorized kernel adds `-funroll-loops`; `backproject`: `-O3 -march=native` | compiler flags; `ExactFormer` always adds `-ffast-math`, at compile time only: the shared objects are linked without it, so loading them leaves the process's floating-point mode alone. Builds are cached per source, compiler, flags and CPU. The prebuilt kernels have fixed flags; with options here other than `-O` and `-m` ones they are not used |
+| `FASTSAR_CPU_FLAGS` (formerly `FFBP_CPU_FLAGS`, read with a deprecation warning until 1.0.0) | `-O3 -march=native`, with `-mprefer-vector-width=512` on x86-64 (`-O3 -mcpu=native` on macOS); the factorized kernel adds `-funroll-loops`; `backproject`: `-O3 -march=native` | compiler flags; `ExactFormer` always adds `-ffast-math`, at compile time only: the shared objects are linked without it, so loading them leaves the process's floating-point mode alone. Builds are cached per source, compiler, flags and CPU. The prebuilt kernels have fixed flags; with options here other than `-O` and `-m` ones they are not used |
 | `FASTSAR_CPU_GROUP_GB` | a quarter of available memory | CPU first-level group budget (GB) |
 | `FASTSAR_CUDA_GROUP` | from free memory: 8 at full speed | CUDA first-level children per group |
 | `FASTSAR_TPU_GROUP` | from the device's memory: 4 at full speed | TPU first-level children per group |
@@ -317,11 +320,23 @@ megapixel from 35 to 1,155 Mpx.
 | `FASTSAR_JAX_BLOCK_MB` | nine tenths of the device memory not in use, where the device reports it (a TPU; JAX on a CPU does not, and holds every image) | megabytes of JAX's device the stages after formation count on, on the jax and tpu backends: `process_cphd` keeps on the host the images of a product that do not fit (an image written on the device is there twice while its blocks are joined) and passes them through the device in blocks, with a note; a stage's own blocks take a quarter of it, at most 2048 (by default a sixteenth of the device's memory) |
 | `FASTSAR_FINAL` | `tc3` | `fp32` keeps the cuda float32 final stage on the CUDA cores instead of three bfloat16 tensor-core passes |
 
-Numeric settings out of range raise `ValueError`. The `FFBP_` prefix is a legacy name. `FASTSAR_CPU_BLOCKED` (`1`
-forces the CPU's pulse blocks, `0` forbids them), `FASTSAR_PROFILE_WINDOW_ROWS`, `FASTSAR_FIRP` (`smem` or `global`; `FASTSAR_FIRP_GLOBAL` as before), the cuda launch parameters `FASTSAR_CUDA_PB`, `FASTSAR_CUDA_JT`, `FASTSAR_FIRP_SMEM`, `FASTSAR_FINAL_PPS`, `FASTSAR_FINAL_COLB`, `FASTSAR_TC_KERNEL`, `FASTSAR_TC_PPS`, `FASTSAR_TC_MW`, `FASTSAR_TC_SPEC`, `FASTSAR_TC_NH`,
+Numeric settings out of range raise `ValueError`.
+
+The others the package reads are internal: switches for the tests, the benchmarks, the wheel builds and the
+kernels' launch parameters, which may change or go in any release. `FASTSAR_CPU_BLOCKED` (`1` forces the CPU's pulse
+blocks, `0` forbids them), `FASTSAR_PROFILE_WINDOW_ROWS`, `FASTSAR_FIRP` (`smem` or `global`; `FASTSAR_FIRP_GLOBAL`
+as before), the cuda launch parameters `FASTSAR_CUDA_PB`, `FASTSAR_CUDA_JT`, `FASTSAR_CUDA_SMEM_KB`,
+`FASTSAR_FIRP_SMEM`, `FASTSAR_FINAL_PPS`, `FASTSAR_FINAL_COLB`, `FASTSAR_TC_KERNEL`, `FASTSAR_TC_PPS`,
+`FASTSAR_TC_MW`, `FASTSAR_TC_SPEC`, `FASTSAR_TC_NH`, `FASTSAR_UNROLL`, `FASTSAR_POLY_SINCOS`,
+`FASTSAR_CUDA_RAWREG`, `FASTSAR_CUDA_DEBUG`, `FASTSAR_BEAM_GATE`, the kernel choices `FASTSAR_IO_KERNEL`,
+`FASTSAR_RESAMPLE_KERNEL`, `FASTSAR_REMAP_KERNEL`, `FASTSAR_PFA_GATHER`, `FASTSAR_PFA_CZT`, `FASTSAR_NITF_MMAP`,
+`FASTSAR_PAR_POOL`, `FASTSAR_JAX_PROGRAMS`, `FASTSAR_JAX_PFA_BLOCK_MB`, `FASTSAR_QUICKLOOK_JAX` (`ffbp` forms the
+quick look by the factorized former on the jax and tpu backends), `FASTSAR_QUICKLOOK_DISPLAY`,
+`FASTSAR_PFA_PROGRAM` (`jax`, the polar-format program of 0.3.0, is deprecated and goes in 1.0.0),
 `FFBP_FORCE_TPU_KERNELS`, `FASTSAR_KERNEL_LEVEL` (one level of the prebuilt kernels: `v2`, `v3` or `v4` on x86-64,
-`neon` on Linux ARM, `apple` on macOS; an error if the processor lacks the level) and `FASTSAR_TEST_MAX_GB` (the
-default of the tests' `--max-rss-gb` option) exist for the tests only.
+`neon` on Linux ARM, `apple` on macOS; an error if the processor lacks the level), the wheel builds'
+`FASTSAR_PREBUILT` and `FASTSAR_PREBUILT_OPENMP`, and `FASTSAR_TEST_MAX_GB` (the default of the tests'
+`--max-rss-gb` option).
 
 ## CPU kernels: native and prebuilt
 
@@ -344,7 +359,7 @@ CPUs the process may run on); the other OpenMP variables do not apply to them.
 With `FASTSAR_KERNELS` unset, a native build is used where there is a compiler (or a cached native object), and
 the prebuilt object otherwise, or when the native build fails; a failed build leaves a note next to the cache
 entry so that it is not attempted by every later process. If there is neither a compiler nor a prebuilt object
-(an installation from the source distribution on a machine without a compiler, or `FFBP_CPU_FLAGS` with options
+(an installation from the source distribution on a machine without a compiler, or `FASTSAR_CPU_FLAGS` with options
 other than `-O` and `-m` ones), the first CPU image raises an error that says so.
 
 `FASTSAR_KERNELS=native` asks for the native build alone: without a compiler, or when the build fails, the first
