@@ -30,9 +30,20 @@ calibrated.
 
 Burst interface. A reader supplies `bursts(path)` (a list of dicts with index, beam, prf and valid) and
 `read(path, index)` -> (col, meta) with meta's tx, rcv, ref, tx_velocity (local frame), slant_range (near, far) and
-burst (the list's entry): io.palsar_bursts and io.read_palsar(burst=) by default, another pair through reader=.
-The beam center is one value per burst (a fixed beam); a beam steered within the burst needs it per pulse.
+burst (the list's entry), and optionally receive (the raw readers' receiver motion, fastsar.backproject's
+receive=): io.palsar_bursts and io.read_palsar(burst=) by default, another pair through reader=. The beam center is
+one value per burst (a fixed beam); a beam steered within the burst needs it per pulse.
+
+Speed. The map pixels' positions on the surface are computed once for the scene (the projection's inverse on a
+coarse grid, interpolated; the surface's heights once per pixel). A burst's range looks are formed in one pass:
+the geometry of a pixel and a pulse (both legs, the receiver moved to the pixel's own echo time) is shared by the
+looks, which differ only in the sub-band's profile and carrier phase; the profiles stay on the device ('cuda',
+'jax') and so do the map's positions and the sums of the looks on 'cuda'. Pixels go to the kernels in blocks of
+256 (16 by 16 on square pixels); on 'jax' in batches of a fixed number of blocks and pulses padded to a multiple of
+64, so that a scene compiles a handful of programs whatever its bursts' pixel counts. The next burst is read on a
+worker thread while the current one forms.
 """
+import os
 import time
 
 import numpy as np
@@ -44,6 +55,318 @@ __all__ = ['form_scansar', 'burst_power', 'footprint', 'pattern']
 
 C = 299792458.0
 ANTENNA_LENGTH = {'ALOS': 8.9}          # m, azimuth length of the antenna, by collector
+MAX_LOOKS = 8                           # range looks the kernels hold at once
+JAX_BLOCKS = 512                        # blocks of 256 pixels per JAX program call
+JAX_PULSES = 64                         # a burst's pulses padded to a multiple of this on JAX
+
+# One block of 256 pixels per task: per pulse the block center's terms in float64 (both legs, the range bin, the
+# carrier phase of each look), the pixels' offsets in float32 (|w + d| - |w| in the cancellation-free form), the
+# receiver moved on by v dtau at each pixel's own delay (zero velocity: no move), then for each look the profile read
+# at the shared range bin and its own carrier phase. Out: the sum over the looks of |sum over pulses|^2.
+_CPU_SRC = r"""
+#include <algorithm>
+#include <cmath>
+#include "par.hpp"
+namespace {
+inline void sincos2pi(float x, float& s, float& c) {
+  const float ax = std::fabs(x);
+  const bool fold = ax > 0.25f;
+  const float xf = fold ? std::copysign(0.5f, x) - x : x;
+  const float y = 6.283185307f * xf, y2 = y * y;
+  s = y * (1.f + y2 * (-1.f/6 + y2 * (1.f/120 + y2 * (-1.f/5040 + y2 * (1.f/362880)))));
+  const float cc = 1.f + y2 * (-0.5f + y2 * (1.f/24 + y2 * (-1.f/720 + y2 * (1.f/40320 + y2 * (-1.f/3628800)))));
+  c = fold ? -cc : cc;
+}
+}
+extern "C" void scansar_looks_f32(const float* rc, int L, int P, int nfft, const double* tx, const double* rcv,
+                                  const double* ref, const double* cen, const float* d, long nb, double inv_dr,
+                                  const double* kcyc, const double* rvel, const double* rdel, float* out) {
+  const int B = 256, mask = nfft - 1;                       // nfft is a power of two
+  const float inv_c = 3.3356409519815204e-9f, f_inv_dr = (float)inv_dr;
+  float f_kc[8];
+  for (int l = 0; l < L; ++l) f_kc[l] = (float)kcyc[l];
+  par::for_dynamic(nb, 4, [&](long b) {
+    const double cx = cen[3*b], cy = cen[3*b+1], cz = cen[3*b+2];
+    const float* db = d + (long)b * B * 3;
+    alignas(64) float dx[B], dy[B], dz[B], dd[B], fr[B], dl[B], cs[B], sn[B];
+    alignas(64) int ix[B];
+    alignas(64) float are[8][B], aim[8][B];
+    for (int j = 0; j < B; ++j) {
+      dx[j] = db[3*j]; dy[j] = db[3*j+1]; dz[j] = db[3*j+2];
+      dd[j] = dx[j]*dx[j] + dy[j]*dy[j] + dz[j]*dz[j];
+    }
+    for (int l = 0; l < L; ++l)
+      for (int j = 0; j < B; ++j) { are[l][j] = 0.f; aim[l][j] = 0.f; }
+    for (int p = 0; p < P; ++p) {
+      const double* a = tx + 3*p;
+      const double* q = rcv + 3*p;
+      const double wx = cx - a[0], wy = cy - a[1], wz = cz - a[2];
+      const double vx = cx - q[0], vy = cy - q[1], vz = cz - q[2];
+      const double rt_d = std::sqrt(wx*wx + wy*wy + wz*wz), rr_d = std::sqrt(vx*vx + vy*vy + vz*vz);
+      const double dR = 0.5 * (rt_d + rr_d) - ref[p];
+      const float wtx = (float)wx, wty = (float)wy, wtz = (float)wz, rt = (float)rt_d;
+      const float wrx = (float)vx, wry = (float)vy, wrz = (float)vz, rr = (float)rr_d;
+      const float rvx = (float)rvel[3*p], rvy = (float)rvel[3*p+1], rvz = (float)rvel[3*p+2];
+      const float dtau0 = (float)((rt_d + rr_d) / 299792458.0 - rdel[p]);
+      const double t0 = dR * inv_dr + (nfft / 2), tfl = std::floor(t0);
+      const int ti = (int)((long)tfl & mask);
+      const float tf0 = (float)(t0 - tfl);
+      float ph0[8];
+      for (int l = 0; l < L; ++l) {
+        const double ph = kcyc[l] * dR;
+        ph0[l] = (float)(ph - std::nearbyint(ph));
+      }
+      #pragma omp simd
+      for (int j = 0; j < B; ++j) {
+        const float dw = dx[j]*wtx + dy[j]*wty + dz[j]*wtz;
+        const float del1 = (2.f*dw + dd[j]) / (std::sqrt(std::max(rt*rt + 2.f*dw + dd[j], 0.f)) + rt);
+        const float dv = dx[j]*wrx + dy[j]*wry + dz[j]*wrz;
+        float del2 = (2.f*dv + dd[j]) / (std::sqrt(std::max(rr*rr + 2.f*dv + dd[j], 0.f)) + rr);
+        const float dtau = dtau0 + (del1 + del2) * inv_c;
+        const float vb = (rvx*(wrx + dx[j]) + rvy*(wry + dy[j]) + rvz*(wrz + dz[j])) / (rr + del2);
+        del2 -= vb * dtau;
+        const float del = 0.5f * (del1 + del2);
+        const float tt = tf0 + del * f_inv_dr, fl = std::floor(tt);
+        ix[j] = ti + (int)fl;
+        fr[j] = tt - fl;
+        dl[j] = del;
+      }
+      for (int l = 0; l < L; ++l) {
+        const float* pc = rc + 2 * ((long)l * P + p) * nfft;
+        const float kc = f_kc[l], p0 = ph0[l];
+        #pragma omp simd
+        for (int j = 0; j < B; ++j) {
+          float ph = p0 + kc * dl[j];
+          ph -= std::nearbyint(ph);
+          sincos2pi(ph, sn[j], cs[j]);
+        }
+        float* ar = are[l];
+        float* ai = aim[l];
+        for (int j = 0; j < B; ++j) {
+          const int i = ix[j] & mask, i1 = (i + 1) & mask;
+          const float vre = pc[2*i] + fr[j] * (pc[2*i1] - pc[2*i]), vim = pc[2*i+1] + fr[j] * (pc[2*i1+1] - pc[2*i+1]);
+          ar[j] += vre * cs[j] - vim * sn[j];
+          ai[j] += vre * sn[j] + vim * cs[j];
+        }
+      }
+    }
+    for (int j = 0; j < B; ++j) {
+      float s = 0.f;
+      for (int l = 0; l < L; ++l) s += are[l][j] * are[l][j] + aim[l][j] * aim[l][j];
+      out[b*B + j] = s;
+    }
+  });
+}
+"""
+
+# The same on the GPU: one thread block per block of pixels, the center terms of 256 pulses at a time in shared
+# memory, the looks' sums in registers (NL, the number of looks, is fixed at compile time).
+_CUDA_SRC = r"""
+extern "C" __global__ void scansar_looks(const float2* rc, int P, int nfft, const double* tx, const double* rcv,
+                                         const double* ref, const double* cen, const float* d, double inv_dr,
+                                         const double* kcyc, const double* rvel, const double* rdel, float* out) {
+  __shared__ float s_wt[256][3], s_rt[256], s_wr[256][3], s_rr[256], s_tf[256], s_rv[256][3], s_dtau[256];
+  __shared__ float s_ph[NL][256];
+  __shared__ int s_ti[256];
+  const int b = blockIdx.x, j = threadIdx.x;
+  const double cx = cen[3*b], cy = cen[3*b+1], cz = cen[3*b+2];
+  const float dx = d[(b*256 + j)*3], dy = d[(b*256 + j)*3 + 1], dz = d[(b*256 + j)*3 + 2];
+  const float dd = dx*dx + dy*dy + dz*dz;
+  float are[NL], aim[NL], kc[NL];
+  #pragma unroll
+  for (int l = 0; l < NL; ++l) { are[l] = 0.f; aim[l] = 0.f; kc[l] = (float)kcyc[l]; }
+  for (int p0 = 0; p0 < P; p0 += 256) {
+    const int p = p0 + j;
+    if (p < P) {
+      const double* a = tx + 3*p;
+      const double* q = rcv + 3*p;
+      double wx = cx - a[0], wy = cy - a[1], wz = cz - a[2];
+      double vx = cx - q[0], vy = cy - q[1], vz = cz - q[2];
+      double rt = sqrt(wx*wx + wy*wy + wz*wz), rr = sqrt(vx*vx + vy*vy + vz*vz);
+      double dR = 0.5 * (rt + rr) - ref[p];
+      s_wt[j][0] = (float)wx; s_wt[j][1] = (float)wy; s_wt[j][2] = (float)wz; s_rt[j] = (float)rt;
+      s_wr[j][0] = (float)vx; s_wr[j][1] = (float)vy; s_wr[j][2] = (float)vz; s_rr[j] = (float)rr;
+      s_rv[j][0] = (float)rvel[3*p]; s_rv[j][1] = (float)rvel[3*p+1]; s_rv[j][2] = (float)rvel[3*p+2];
+      s_dtau[j] = (float)((rt + rr) / 299792458.0 - rdel[p]);
+      double t = dR * inv_dr + (nfft / 2), tf = floor(t);
+      s_ti[j] = (int)tf; s_tf[j] = (float)(t - tf);
+      #pragma unroll
+      for (int l = 0; l < NL; ++l) { double ph = kcyc[l] * dR; s_ph[l][j] = (float)(ph - rint(ph)); }
+    }
+    __syncthreads();
+    const int np = min(256, P - p0);
+    for (int k = 0; k < np; ++k) {
+      float dw = dx*s_wt[k][0] + dy*s_wt[k][1] + dz*s_wt[k][2];
+      float del1 = (2.f*dw + dd) / (sqrtf(fmaxf(s_rt[k]*s_rt[k] + 2.f*dw + dd, 0.f)) + s_rt[k]);
+      float dv = dx*s_wr[k][0] + dy*s_wr[k][1] + dz*s_wr[k][2];
+      float del2 = (2.f*dv + dd) / (sqrtf(fmaxf(s_rr[k]*s_rr[k] + 2.f*dv + dd, 0.f)) + s_rr[k]);
+      float dtau = s_dtau[k] + (del1 + del2) * 3.3356409519815204e-9f;
+      float vb = (s_rv[k][0]*(s_wr[k][0] + dx) + s_rv[k][1]*(s_wr[k][1] + dy) + s_rv[k][2]*(s_wr[k][2] + dz)) / (s_rr[k] + del2);
+      del2 -= vb * dtau;
+      float del = 0.5f * (del1 + del2);
+      float t = s_tf[k] + del * (float)inv_dr, tf = floorf(t);
+      int i = (s_ti[k] + (int)tf) % nfft;
+      if (i < 0) i += nfft;
+      const int i1 = (i + 1 == nfft) ? 0 : i + 1;
+      float w = t - tf;
+      #pragma unroll
+      for (int l = 0; l < NL; ++l) {
+        const float2* row = rc + ((long)l * P + p0 + k) * nfft;
+        float2 r0 = row[i], r1 = row[i1];
+        float vre = r0.x + w * (r1.x - r0.x), vim = r0.y + w * (r1.y - r0.y);
+        float ph = s_ph[l][k] + kc[l] * del;
+        float s, c;
+        sincospif(2.f * (ph - rintf(ph)), &s, &c);
+        are[l] += vre * c - vim * s;
+        aim[l] += vre * s + vim * c;
+      }
+    }
+    __syncthreads();
+  }
+  float sum = 0.f;
+  #pragma unroll
+  for (int l = 0; l < NL; ++l) sum += are[l]*are[l] + aim[l]*aim[l];
+  out[b*256 + j] = sum;
+}
+"""
+_cpu_lib = None
+_cuda_kernels = {}
+_jax_programs = {}
+
+
+def _cpu():
+    global _cpu_lib
+    if _cpu_lib is None:
+        import ctypes
+        from ._build import shared_object, cpu_flags_env
+        so = shared_object('scansar_cpu', _CPU_SRC, (cpu_flags_env() or '-O3 -march=native').split()
+                           + ['-fno-math-errno', '-fno-trapping-math'])
+        L = ctypes.CDLL(so)
+        f32 = np.ctypeslib.ndpointer(np.float32, flags='C_CONTIGUOUS')
+        f64 = np.ctypeslib.ndpointer(np.float64, flags='C_CONTIGUOUS')
+        c64 = np.ctypeslib.ndpointer(np.complex64, flags='C_CONTIGUOUS')
+        ci, dbl = ctypes.c_int, ctypes.c_double
+        L.scansar_looks_f32.argtypes = [c64, ci, ci, ci, f64, f64, f64, f64, f32, ctypes.c_long, dbl, f64, f64, f64, f32]
+        _cpu_lib = L
+    return _cpu_lib
+
+
+def _cuda_kernel(nl):
+    if nl not in _cuda_kernels:
+        import cupy as cp
+        _cuda_kernels[nl] = cp.RawKernel(f'#define NL {nl}\n' + _CUDA_SRC, 'scansar_looks', options=('-use_fast_math',))
+    return _cuda_kernels[nl]
+
+
+def _jax_program(nl, nfft):
+    """The JAX program for nl looks and profiles of nfft bins: (rc [Pp, nl, nfft] complex64, ti [Pp, nb] int32, tf,
+    rt, rr, dtc [Pp, nb] and ph [Pp, nl, nb] float32 (the block centers' terms, computed in float64 on the host),
+    cen [nb, 3], tx, rcv, rv [Pp, 3], pw [Pp] float32, d [nb, 256, 3] float32, kc [nl], inv_dr) -> power [nb, 256].
+    The center-to-antenna vectors are formed on the device in float32 (they only set directions: centimeters at
+    orbital range move a pixel's range by micrometers). Compiled once per (nl, nfft) and the shapes of its
+    arguments, which form_scansar keeps to a few."""
+    key = (nl, nfft)
+    if key not in _jax_programs:
+        import jax
+        import jax.numpy as jnp
+
+        @jax.jit
+        def run(rc, ti, tf, ph, rt, rr, dtc, cen, tx, rcv, rv, pw, d, kc, inv_dr):
+            q = (d * d).sum(-1)
+
+            def one(acc, xs):
+                rcp, ti_, tf_, ph_, rt_, rr_, dtc_, tx_, rcv_, rv_, pw_ = xs
+                wt_, wr_ = cen - tx_, cen - rcv_
+                dw = (d * wt_[:, None, :]).sum(-1)
+                de1 = (2 * dw + q) / (jnp.sqrt(jnp.maximum(rt_[:, None] ** 2 + 2 * dw + q, 0)) + rt_[:, None])
+                dv = (d * wr_[:, None, :]).sum(-1)
+                de2 = (2 * dv + q) / (jnp.sqrt(jnp.maximum(rr_[:, None] ** 2 + 2 * dv + q, 0)) + rr_[:, None])
+                dtau = dtc_[:, None] + (de1 + de2) / C
+                vb = ((wr_[:, None, :] + d) * rv_[None, None, :]).sum(-1) / (rr_[:, None] + de2)
+                de = 0.5 * (de1 + de2 - vb * dtau)
+                t = tf_[:, None] + de * inv_dr
+                fl = jnp.floor(t)
+                i = jnp.mod(ti_[:, None] + fl.astype(jnp.int32), nfft)
+                w = t - fl
+                v = rcp[:, i] * (1 - w)[None] + rcp[:, jnp.mod(i + 1, nfft)] * w[None]          # [nl, nb, 256]
+                p = ph_[:, :, None] + kc[:, None, None] * de[None]
+                p = p - jnp.round(p)
+                return acc + pw_ * v * jnp.exp(2j * jnp.pi * p), None
+            acc = jnp.zeros((nl,) + d.shape[:2], jnp.complex64)
+            acc, _ = jax.lax.scan(one, acc, (rc, ti, tf, ph, rt, rr, dtc, tx, rcv, rv, pw))
+            return (acc.real ** 2 + acc.imag ** 2).sum(0)
+        _jax_programs[key] = run
+    return _jax_programs[key]
+
+
+def _jax_profiles(nfft):
+    """The looks' range profiles on the device: Sl [Pp, nl, Kl] (windowed sub-bands) -> [Pp, nl, nfft] complex64,
+    bp.range_compress's layout (zero delay at nfft // 2, the sum of the samples). Compiled per shape."""
+    key = ('profiles', nfft)
+    if key not in _jax_programs:
+        import jax
+        import jax.numpy as jnp
+
+        @jax.jit
+        def run(Sl):
+            K = Sl.shape[-1]
+            h = K // 2
+            pad = jnp.zeros(Sl.shape[:-1] + (nfft,), jnp.complex64)
+            pad = pad.at[..., :K - h].set(Sl[..., h:]).at[..., nfft - h:].set(Sl[..., :h])
+            return (jnp.fft.fftshift(jnp.fft.ifft(pad, axis=-1), axes=-1) * nfft).astype(jnp.complex64)
+        _jax_programs[key] = run
+    return _jax_programs[key]
+
+
+def _looks(col, range_looks, upsample):
+    """The range looks of a burst: (L, Kl, first sample of each look, nfft, inv_dr, kcyc [L])."""
+    K = col['S'].shape[1]
+    L = max(1, min(int(range_looks), MAX_LOOKS))
+    Kl = K // L
+    if Kl < 2:
+        raise ValueError(f'range_looks={range_looks}: the burst has {K} frequency samples, too few for so many looks')
+    nfft = 1 << int(np.ceil(np.log2(upsample * Kl)))
+    df = float(col['df'])
+    k0s = [(K - L * Kl) // 2 + l * Kl for l in range(L)]
+    kcyc = np.array([2.0 * (float(col['fmin']) + (k0 + Kl // 2) * df) / C for k0 in k0s])
+    return L, Kl, k0s, nfft, 2.0 * df * nfft / C, kcyc
+
+
+def _receiver(meta):
+    """tx, rcv, ref [P], receiver velocity [P, 3] and delay [P] (zero velocity without meta['receive']), float64."""
+    tx = np.ascontiguousarray(meta['tx'], np.float64)
+    rcv = np.ascontiguousarray(tx if meta.get('rcv') is None else meta['rcv'], np.float64)
+    rec = meta.get('receive')
+    P = len(tx)
+    rv = np.zeros((P, 3)) if rec is None else np.asarray(rec['vel'], np.float64)
+    rd = (np.linalg.norm(tx, axis=1) + np.linalg.norm(rcv, axis=1)) / C if rec is None else np.asarray(rec['delay'], np.float64)
+    return dict(tx=tx, rcv=rcv, ref=np.ascontiguousarray(meta['ref'], np.float64), rv=np.ascontiguousarray(rv),
+                rd=np.ascontiguousarray(rd))
+
+
+def _jax_terms(col, meta, cen, range_looks, upsample):
+    """The JAX program's host terms of a burst's blocks (float64 arithmetic, single-precision results), the pulses
+    padded to a multiple of JAX_PULSES and the blocks to one of JAX_BLOCKS by repeating the last."""
+    L, Kl, k0s, nfft, inv_dr, kcyc = _looks(col, range_looks, upsample)
+    g = _receiver(meta)
+    P, nb = len(g['tx']), len(cen)
+    Pp = -(-P // JAX_PULSES) * JAX_PULSES
+    nbp = -(-nb // JAX_BLOCKS) * JAX_BLOCKS
+    padp = lambda a: np.concatenate([a, np.repeat(a[-1:], Pp - P, 0)]) if Pp > P else a
+    tx, rcv, ref, rv, rd = (padp(g[k]) for k in ('tx', 'rcv', 'ref', 'rv', 'rd'))
+    c = np.concatenate([cen, np.repeat(cen[-1:], nbp - nb, 0)]) if nbp > nb else np.asarray(cen, np.float64)
+    # |c - a| from |c|^2 - 2 c.a + |a|^2 (relative error 1e-16 of |a|^2: picometers)
+    cc = (c * c).sum(1)
+    rt = np.sqrt(np.maximum((tx * tx).sum(1)[:, None] - 2.0 * tx @ c.T + cc[None], 0.0))
+    rr = np.sqrt(np.maximum((rcv * rcv).sum(1)[:, None] - 2.0 * rcv @ c.T + cc[None], 0.0))
+    dR = 0.5 * (rt + rr) - ref[:, None]
+    t = dR * inv_dr + nfft // 2
+    ti = np.floor(t)
+    ph = kcyc[None, :, None] * dR[:, None, :]
+    f32 = lambda a: np.ascontiguousarray(a, np.float32)
+    return dict(Pp=Pp, nb=nb, ti=np.mod(ti, nfft).astype(np.int32), tf=f32(t - ti), ph=f32(ph - np.round(ph)), rt=f32(rt),
+                rr=f32(rr), dtc=f32((rt + rr) / C - rd[:, None]), cen=f32(c), tx=f32(tx), rcv=f32(rcv), rv=f32(rv),
+                pw=(np.arange(Pp) < P).astype(np.float32))
 
 
 def _taylor(n, sll=35.0, nbar=4):
@@ -122,6 +445,146 @@ def _robust_quadratic(x, y, iterations=6):
     return c
 
 
+def _map_grid(xmin, ymax, sx, sy, rows, cols, inv, surface, step=16):
+    """The map pixels' centers on the surface, ECF: (center [3] float64, offsets [rows, cols, 3] float32 from it). The
+    projection's inverse on every step-th pixel, bilinear between (its curvature leaves centimeters at 16 pixels of
+    50 m); the surface's heights at every pixel, in row blocks."""
+    from scipy.ndimage import map_coordinates
+    ri = np.unique(np.r_[np.arange(0, rows, step), rows - 1])
+    ci = np.unique(np.r_[np.arange(0, cols, step), cols - 1])
+    X, Y = np.meshgrid(xmin + (ci + 0.5) * sx, ymax - (ri + 0.5) * sy)
+    lon_c, lat_c = inv(X, Y)
+    lon_c = np.unwrap(np.radians(lon_c), axis=1)
+    lat_c = np.asarray(lat_c, np.float64)
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from .exact import _threads
+    rr = np.interp(np.arange(rows), ri, np.arange(len(ri)))
+    cc = np.interp(np.arange(cols), ci, np.arange(len(ci)))
+    la, lo = np.radians(lat_c[len(ri) // 2, len(ci) // 2]), lon_c[len(ri) // 2, len(ci) // 2]
+    center = io.geodetic_to_ecf(np.degrees(la), np.degrees(lo), 0.0)
+    off = np.empty((rows, cols, 3), np.float32)
+    lock = threading.Lock()                        # the surface function is called one block at a time
+
+    def rows_(r0, r1):
+        g0, g1 = np.meshgrid(rr[r0:r1], cc, indexing='ij')
+        lat = map_coordinates(lat_c, [g0, g1], order=1, mode='nearest')
+        lon = np.degrees(map_coordinates(lon_c, [g0, g1], order=1, mode='nearest'))
+        lon = (lon + 180.0) % 360.0 - 180.0
+        with lock:
+            h = surface(lat, lon)
+        off[r0:r1] = io.geodetic_to_ecf(lat, lon, np.broadcast_to(np.asarray(h, np.float64), lat.shape)) - center
+    blk = max(1, min(-(-rows // (2 * _threads())), (1 << 21) // max(cols, 1)))
+    with ThreadPoolExecutor(_threads()) as pool:
+        list(pool.map(lambda r0: rows_(r0, min(rows, r0 + blk)), range(0, rows, blk)))
+    return center, off
+
+
+class _BurstLooks:
+    """One burst's range looks on a backend: the sub-band profiles (on the device for 'cuda' and 'jax') and the
+    pulses' geometry, then the power of the looks summed at blocks of 256 points (the block centers [nb, 3] float64,
+    the points' offsets [nb, 256, 3] float32; CuPy arrays on 'cuda'; on 'jax' with the host terms _jax_terms)."""
+
+    def __init__(self, col, meta, backend, range_looks, window, upsample, timing):
+        t0 = time.perf_counter()
+        self.backend = backend
+        S = col['S']
+        P = S.shape[0]
+        L, Kl, k0s, nfft, self.inv_dr, self.kcyc = _looks(col, range_looks, upsample)
+        wp = _taylor(P) if window else np.ones(P, np.float32)
+        wk = _taylor(Kl) if window else np.ones(Kl, np.float32)
+        self.P, self.L, self.nfft = P, L, nfft
+        self.geo = _receiver(meta)
+        w2 = (wp[:, None] * wk[None, :]).astype(np.float32)
+        h = Kl // 2
+        if backend == 'cuda':
+            import cupy as cp
+            Sd = cp.asarray(S, cp.complex64)
+            w2d = cp.asarray(w2)
+            pad = cp.zeros((L, P, nfft), cp.complex64)
+            for l, k0 in enumerate(k0s):                  # bp.range_compress, the looks side by side
+                blk = Sd[:, k0:k0 + Kl] * w2d
+                pad[l, :, :Kl - h] = blk[:, h:]
+                pad[l, :, nfft - h:] = blk[:, :h]
+            self.rc = cp.fft.fftshift(cp.fft.ifft(pad, axis=-1), axes=-1)
+            self.rc *= nfft
+            del pad
+            self.dev = {k: cp.asarray(v) for k, v in self.geo.items()}
+            self.kc_dev = cp.asarray(self.kcyc)
+            cp.cuda.Device().synchronize()
+        elif backend == 'jax':
+            import jax.numpy as jnp
+            Pp = -(-P // JAX_PULSES) * JAX_PULSES
+            Sl = np.zeros((Pp, L, Kl), np.complex64)
+            for l, k0 in enumerate(k0s):
+                Sl[:P, l] = S[:, k0:k0 + Kl] * w2
+            self.rc = _jax_profiles(nfft)(jnp.asarray(Sl))
+            self.rc.block_until_ready()
+        else:
+            import scipy.fft
+            from .exact import _threads
+            pad = np.zeros((L, P, nfft), np.complex64)
+            for l, k0 in enumerate(k0s):                  # bp.range_compress, the looks side by side
+                blk = S[:, k0:k0 + Kl] * w2
+                pad[l, :, :Kl - h] = blk[:, h:]
+                pad[l, :, nfft - h:] = blk[:, :h]
+            pad[:, :, 1:Kl - h:2] *= -1
+            t0_ = nfft - h
+            pad[:, :, t0_ + (1 - t0_ % 2)::2] *= -1
+            self.rc = scipy.fft.ifft(pad, axis=-1, norm='forward', workers=_threads(), overwrite_x=True)
+        timing['profiles'] += time.perf_counter() - t0
+
+    def power(self, cen, d, terms=None):
+        """The looks' summed power at the blocks [nb, 256]: float32 (CuPy on 'cuda')."""
+        nb = len(cen)
+        g = self.geo
+        if self.backend == 'cuda':
+            import cupy as cp
+            out = cp.empty(nb * 256, cp.float32)
+            if nb:
+                k = _cuda_kernel(self.L)
+                k((nb,), (256,), (self.rc, np.int32(self.P), np.int32(self.nfft), self.dev['tx'], self.dev['rcv'], self.dev['ref'],
+                                  cp.ascontiguousarray(cp.asarray(cen, cp.float64)), cp.ascontiguousarray(cp.asarray(d, cp.float32)),
+                                  np.float64(self.inv_dr), self.kc_dev, self.dev['rv'], self.dev['rd'], out))
+            return out.reshape(nb, 256)
+        if self.backend == 'jax':
+            return self._jax(np.asarray(d, np.float32), terms)
+        out = np.empty(nb * 256, np.float32)
+        if nb:
+            _cpu().scansar_looks_f32(self.rc, self.L, self.P, self.nfft, g['tx'], g['rcv'], g['ref'], np.ascontiguousarray(cen, np.float64),
+                                     np.ascontiguousarray(d, np.float32), nb, self.inv_dr, self.kcyc, g['rv'], g['rd'], out)
+        return out.reshape(nb, 256)
+
+    def _jax(self, d, T):
+        """Batches of JAX_BLOCKS blocks with the host terms T (_jax_terms)."""
+        import jax.numpy as jnp
+        nb = T['nb']
+        out = np.empty((nb, 256), np.float32)
+        if nb == 0:
+            return out
+        run = _jax_program(self.L, self.nfft)
+        nbp = len(T['cen'])
+        dp = np.concatenate([d, np.repeat(d[-1:], nbp - nb, 0)]) if nbp > nb else d
+        per = (jnp.asarray(T['tx']), jnp.asarray(T['rcv']), jnp.asarray(T['rv']), jnp.asarray(T['pw']))
+        kc, idr = jnp.asarray(self.kcyc.astype(np.float32)), np.float32(self.inv_dr)
+        res = []
+        for b0 in range(0, nbp, JAX_BLOCKS):
+            sl = slice(b0, b0 + JAX_BLOCKS)
+            res.append(run(self.rc, jnp.asarray(T['ti'][:, sl]), jnp.asarray(T['tf'][:, sl]), jnp.asarray(T['ph'][:, :, sl]),
+                           jnp.asarray(T['rt'][:, sl]), jnp.asarray(T['rr'][:, sl]), jnp.asarray(T['dtc'][:, sl]),
+                           jnp.asarray(T['cen'][sl]), per[0], per[1], per[2], per[3], jnp.asarray(dp[sl]), kc, idr))
+        for k, r in enumerate(res):                    # the batches queued on the device first, then read back
+            n = min(JAX_BLOCKS, nb - k * JAX_BLOCKS)
+            out[k * JAX_BLOCKS:k * JAX_BLOCKS + n] = np.asarray(r)[:n]
+        return out
+
+
+def _tiles(sx, sy):
+    """Block shape (a rows, b columns), a * b = 256, about square in meters."""
+    a = min((2 ** k for k in range(9)), key=lambda a: max(a * sy, (256 // a) * sx))
+    return a, 256 // a
+
+
 def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams=None, bursts=None, polarization=None,
                  range_looks=4, azimuth_fraction=0.8, squint=0.0, antenna_length=None, window=True, flatten=True,
                  backend='auto', troposphere='model', upsample=8, reader=None, progress=None):
@@ -146,11 +609,20 @@ def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams
     corners), crs, looks [rows, cols] float32 (the sum of the pattern weights of the looks), beam [rows, cols] int8
     (the beam with the largest weight, 0 none), profiles ({beam: dict(range, db, fit, offset)}), bursts (the entries
     formed, each with seconds and pixels), notes, meta (collector, scene, polarization, wavelength), timing (seconds:
-    total), and seconds, the same total (deprecated: read timing['total'])."""
+    read (waiting for the reader), grid, profiles, kernel, accumulate, combine, total), backend (the one that ran), and
+    seconds, the same total (deprecated: read timing['total'])."""
+    from .api import _backend
     t_start = time.time()
+    timing = dict(read=0.0, grid=0.0, profiles=0.0, kernel=0.0, accumulate=0.0, combine=0.0)
+    backend = _backend(backend)
+    if backend == 'tpu':
+        backend = 'jax'
+    if backend not in ('cpu', 'cuda', 'jax'):
+        raise ValueError(f"form_scansar runs on 'cpu', 'cuda', 'jax' or 'tpu', not {backend!r}")
     if reader is None:
-        list_bursts = lambda p: io.palsar_bursts(p, polarization)
-        read = lambda p, i: io.read_palsar(p, polarization=polarization, burst=i, meta=True, troposphere=troposphere)
+        scene = io._PalsarScene(path, polarization)          # the file parsed once for all its bursts
+        list_bursts = lambda p: io._palsar_burst_list(scene)
+        read = lambda p, i: io._read_palsar(scene, burst=i, meta=True, troposphere=troposphere)
     else:
         list_bursts, read = reader
     table = list_bursts(path)
@@ -227,69 +699,174 @@ def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams
         raise ValueError(f'bounds {bounds!r} hold no pixel at spacing {spacing!r}')
     from . import memory as _mem
     used = sorted({b['beam'] for b in sel})
-    need = 4 * rows * cols * (3 * len(used) + 4)
+    need = 4 * rows * cols * (3 * len(used) + 4) + 12 * rows * cols
     if need > 0.8 * _mem.host_available():
         raise MemoryError(f'the {rows} x {cols} map of {len(used)} beams needs about {need / 2**30:.0f} GiB of host memory: '
                           'give a coarser spacing= or smaller bounds=')
     notes.append(f'map grid {rows} x {cols} at {sx:g} x {sy:g} ({crs}), {len(sel)} bursts of beams {used}, {range_looks} range looks, '
                  f'azimuth band {azimuth_fraction:.2f} of the PRF, antenna {La:g} m')
+    t0 = time.perf_counter()
+    gcen, goff = _map_grid(xmin, ymax, sx, sy, rows, cols, inv, surface)
+    timing['grid'] = time.perf_counter() - t0
+    xp, on_dev = np, False
+    if backend == 'cuda':
+        import cupy as xp
+        # the map's positions and the sums of the looks stay on the device when they fit in half its free memory
+        on_dev = (12 + 12 * len(used)) * rows * cols < 0.5 * xp.cuda.Device().mem_info[0]
+    goff_d = xp.asarray(goff) if on_dev else None
+    acc = xp if backend == 'cuda' and on_dev else np
     # per beam: the sum of the looks' powers, of their pattern weights, and of the weights times the slant range
-    num = {k: np.zeros((rows, cols), np.float32) for k in used}
-    den = {k: np.zeros((rows, cols), np.float32) for k in used}
-    rsum = {k: np.zeros((rows, cols), np.float32) for k in used}
+    num = {k: acc.zeros((rows, cols), np.float32) for k in used}
+    den = {k: acc.zeros((rows, cols), np.float32) for k in used}
+    rsum = {k: acc.zeros((rows, cols), np.float32) for k in used}
     span = {}
     done = []
     nu = 48                                               # bins of the look sine across the band used, per beam
     upow = {k: np.zeros(nu) for k in used}
     ucnt = {k: np.zeros(nu) for k in used}
     uhalf = {}
-    for nb, b in enumerate(sel):
-        t0 = time.time()
-        col, meta = (col0, meta0) if b['index'] == meta0['burst']['index'] else read(path, b['index'])
+    ta, tb = _tiles(sx, sy)
+    guard = 2.0 * C / (2.0 * K0 * col0['df']) * range_looks          # two range cells of a look inside the window
+
+    def prepare(b, col, meta, dx, src):
+        """A burst's footprint on the map: the blocks of ta x tb pixels that hold a pixel inside it, their centers
+        [n, 3] float64 and the pixels' offsets [n, 256, 3] float32 (local frame of the burst), and for the pixels
+        inside, in the blocks' order: the block slots (mask [n, 256]), map rows and columns, pattern weight, weight
+        times slant range and bin of the look sine. dx: NumPy, or CuPy with src on the device."""
         (rn, rf), (ul, uh) = footprint(meta, lam, azimuth_fraction, sq(b['beam']))
-        span[b['beam']] = (min(rn, span.get(b['beam'], (rn, rf))[0]), max(rf, span.get(b['beam'], (rn, rf))[1]))
         x, y = corners_of(meta)
         j0, j1 = max(0, int(np.floor((x.min() - xmin) / sx))), min(cols, int(np.ceil((x.max() - xmin) / sx)) + 1)
         i0, i1 = max(0, int(np.floor((ymax - y.max()) / sy))), min(rows, int(np.ceil((ymax - y.min()) / sy)) + 1)
-        entry = dict(b, seconds=0.0, pixels=0)
-        done.append(entry)
+        out = dict(rn=rn, rf=rf, ul=ul, uh=uh, blocks=0)
         if j1 - j0 < 1 or i1 - i0 < 1:
-            continue
-        # the block's pixel centers on the surface, in the burst's local frame
-        X, Y = np.meshgrid(xmin + (np.arange(j0, j1) + 0.5) * sx, ymax - (np.arange(i0, i1) + 0.5) * sy)
-        lon, lat = inv(X, Y)
-        pts = io.ecf_to_local(io.geodetic_to_ecf(lat.ravel(), lon.ravel(), surface(lat, lon).ravel()), meta)
+            return out
+        n0, n1 = i1 - i0, j1 - j0
+        m0, m1 = -(-n0 // ta) * ta, -(-n1 // tb) * tb
+        ri = dx.minimum(dx.arange(i0, i0 + m0), i1 - 1)          # padded to whole blocks by repeating the edge
+        ci = dx.minimum(dx.arange(j0, j0 + m1), j1 - 1)
+        # the block's pixel centers in the burst's local frame, single precision (centimeters at orbital range)
+        Rm = dx.asarray(meta['R'], np.float32)
+        c0 = dx.asarray((gcen - meta['origin']) @ meta['R'].T, np.float32)
+        blk = src[i0:i1, j0:j1]
+        pts = (blk[dx.minimum(dx.arange(m0), n0 - 1)][:, dx.minimum(dx.arange(m1), n1 - 1)] @ Rm.T + c0)
         m = len(meta['tx']) // 2
-        a = 0.5 * (meta['tx'][m] + meta['rcv'][m])
-        v = meta['tx_velocity'][m] / np.linalg.norm(meta['tx_velocity'][m])
-        w = pts - a
-        r = np.linalg.norm(w, axis=1)
-        u = (w @ v) / r
-        guard = 2.0 * C / (2.0 * K0 * col0['df']) * range_looks              # two range cells of a look inside the window
-        keep = np.nonzero((r > rn + guard) & (r < rf - guard) & (u >= ul) & (u <= uh))[0]
-        if keep.size == 0:
-            continue
-        p = burst_power(col, meta, pts[keep], range_looks=range_looks, window=window, backend=backend, upsample=upsample)
-        g = pattern(u[keep] - sq(b['beam']), lam, La).astype(np.float32)
-        ii, jj = np.divmod(keep, j1 - j0)
-        k = b['beam']
-        uhalf[k] = 0.5 * (uh - ul)
-        q = np.clip(((u[keep] - ul) / (uh - ul) * nu).astype(np.int64), 0, nu - 1)
-        upow[k] += np.bincount(q, p, nu)
-        ucnt[k] += np.bincount(q, None, nu)
-        num[k][i0 + ii, j0 + jj] += p
-        den[k][i0 + ii, j0 + jj] += g
-        rsum[k][i0 + ii, j0 + jj] += g * r[keep].astype(np.float32)
-        entry.update(seconds=time.time() - t0, pixels=int(keep.size))
-        if progress is not None:
-            progress(nb + 1, len(sel))
-    # each beam's estimate, flattened by its range profile; the beams leveled in their overlaps and joined
+        a = dx.asarray(0.5 * (meta['tx'][m] + (meta['tx'] if meta.get('rcv') is None else meta['rcv'])[m]), np.float32)
+        v = dx.asarray(meta['tx_velocity'][m] / np.linalg.norm(meta['tx_velocity'][m]), np.float32)
+        w0_, w1_, w2_ = pts[..., 0] - a[0], pts[..., 1] - a[1], pts[..., 2] - a[2]
+        r = dx.sqrt(w0_ * w0_ + w1_ * w1_ + w2_ * w2_)
+        u = (w0_ * v[0] + w1_ * v[1] + w2_ * v[2]) / r
+        del w0_, w1_, w2_
+        keep = (r > rn + guard) & (r < rf - guard) & (u >= ul) & (u <= uh)
+        keep[n0:] = False
+        keep[:, n1:] = False
+        nt1 = m1 // tb
+        tile = lambda z: z.reshape((m0 // ta, ta, nt1, tb) + z.shape[2:]).swapaxes(1, 2).reshape((-1, 256) + z.shape[2:])
+        kb = tile(keep)
+        tsel = dx.nonzero(kb.any(1))[0]
+        if len(tsel) == 0:
+            return out
+        kb = kb[tsel]
+        pb = tile(pts)[tsel]
+        cen = 0.5 * (pb[:, 0].astype(np.float64) + pb[:, 255].astype(np.float64))      # the block's diagonal's midpoint
+        doff = (pb - cen[:, None, :]).astype(np.float32)
+        tt, ss = dx.nonzero(kb)
+        t_ = tsel[tt]
+        I = (t_ // nt1) * ta + ss // tb                   # rows and columns in the padded block
+        J = (t_ % nt1) * tb + ss % tb
+        uk, rk = u[I, J], r[I, J]
+        I, J = ri[I], ci[J]
+        g = (dx.sinc(La * (uk - sq(b['beam'])) / lam) ** 4).astype(np.float32)
+        q = dx.clip(((uk - ul) / (uh - ul) * nu).astype(np.int32), 0, nu - 1)
+        out.update(blocks=len(tsel), cen=cen, doff=doff, mask=kb, I=I, J=J, g=g, gr=g * rk, q=q, pixels=int(len(I)))
+        if backend == 'jax':                              # the program's float64 terms, here on the reader's thread
+            out['terms'] = _jax_terms(col, meta, cen, range_looks, upsample)
+        return out
+
+    from collections import deque
+    from concurrent.futures import ThreadPoolExecutor
+    # readers ahead of the formation: one on the cpu backend (whose kernel takes every core) and for a reader= of the
+    # caller's (which need not be safe to call from two threads at once), two for a device
+    ahead = 1 if backend == 'cpu' or reader is not None else 2
+    pool = ThreadPoolExecutor(ahead)
+    mid0 = meta0['burst']['index']
+    host_prep = not (backend == 'cuda' and on_dev)
+
+    def fetch(b):
+        """The burst read and, off the device, its footprint prepared (on the worker, while the last one forms)."""
+        col, meta = (col0, meta0) if b['index'] == mid0 else read(path, b['index'])
+        return col, meta, (prepare(b, col, meta, np, goff) if host_prep else None)
+    queue = deque(pool.submit(fetch, b) for b in sel[:ahead])
+    try:
+        for nb, b in enumerate(sel):
+            t0 = time.perf_counter()
+            col, meta, prep = queue.popleft().result()
+            if nb + ahead < len(sel):
+                queue.append(pool.submit(fetch, sel[nb + ahead]))
+            timing['read'] += time.perf_counter() - t0
+            t0 = time.time()
+            ta0 = time.perf_counter()
+            if prep is None:
+                prep = prepare(b, col, meta, xp, goff_d)
+            k = b['beam']
+            span[k] = (min(prep['rn'], span.get(k, (prep['rn'], prep['rf']))[0]), max(prep['rf'], span.get(k, (prep['rn'], prep['rf']))[1]))
+            entry = dict(b, seconds=0.0, pixels=0)
+            done.append(entry)
+            timing['accumulate'] += time.perf_counter() - ta0
+            if prep['blocks'] == 0:
+                continue
+            looks = _BurstLooks(col, meta, backend, range_looks, window, upsample, timing)
+            tk = time.perf_counter()
+            pw = looks.power(prep['cen'], prep['doff'], prep.get('terms'))
+            if backend == 'cuda':
+                xp.cuda.Device().synchronize()
+            timing['kernel'] += time.perf_counter() - tk
+            ta0 = time.perf_counter()
+            if backend == 'cuda' and host_prep:
+                pw = pw.get()
+            dx = xp if not host_prep else np
+            p_ = pw[prep['mask']]
+            I, J, q = prep['I'], prep['J'], prep['q']
+            uhalf[k] = 0.5 * (prep['uh'] - prep['ul'])
+            bp_, bc_ = dx.bincount(q, p_, minlength=nu), dx.bincount(q, None, minlength=nu)
+            upow[k] += bp_.get() if dx is not np else bp_
+            ucnt[k] += bc_.get() if dx is not np else bc_
+            num[k][I, J] += p_
+            den[k][I, J] += prep['g']
+            rsum[k][I, J] += prep['gr']
+            if backend == 'cuda':
+                xp.cuda.Device().synchronize()
+            timing['accumulate'] += time.perf_counter() - ta0
+            entry.update(seconds=time.time() - t0, pixels=prep['pixels'])
+            del looks, prep
+            if progress is not None:
+                progress(nb + 1, len(sel))
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+    t_comb = time.perf_counter()
+    if acc is not np:                                     # the sums to the host for the combination
+        num, den, rsum = ({k: v.get() for k, v in dd.items()} for dd in (num, den, rsum))
+        del goff_d
+    # each beam's estimate, flattened by its range profile; the beams leveled in their overlaps and joined. The
+    # arithmetic runs in row bands on threads (the same values as on the whole arrays at once)
+    from .exact import _threads
+    nthr = _threads()
+    band = max(16, -(-rows // (4 * nthr)))
+    starts = list(range(0, rows, band))
+
+    def bands(fn):
+        with ThreadPoolExecutor(nthr) as ex:
+            return list(ex.map(lambda r0: fn(r0, min(rows, r0 + band)), starts))
     floor = 0.02                                          # least sum of pattern weights for a pixel to count
     est, rng, profiles = {}, {}, {}
     for k in used:
-        ok = den[k] > floor
-        est[k] = np.where(ok, num[k] / np.where(ok, den[k], 1.0), np.nan).astype(np.float32)
-        rng[k] = np.where(ok, rsum[k] / np.where(ok, den[k], 1.0), np.nan).astype(np.float32)
+        est[k], rng[k] = np.empty((rows, cols), np.float32), np.empty((rows, cols), np.float32)
+
+        def f(r0, r1, k=k):
+            ok = den[k][r0:r1] > floor
+            dk = np.where(ok, den[k][r0:r1], 1.0)
+            est[k][r0:r1] = np.where(ok, num[k][r0:r1] / dk, np.nan)
+            rng[k][r0:r1] = np.where(ok, rsum[k][r0:r1] / dk, np.nan)
+        bands(f)
         del num[k], rsum[k]
         profiles[k] = dict(offset=0.0)
         if k in uhalf and np.all(ucnt[k] > 0):
@@ -300,55 +877,91 @@ def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams
             cost = [np.var(pdb - 10.0 * np.log10(pattern(uc - sq(k) - t, lam, La))) for t in trial]
             profiles[k].update(u=uc, u_db=pdb - pdb.max(), beam_center=float(sq(k) + trial[int(np.argmin(cost))]),
                                beam_fit_db=float(np.sqrt(np.min(cost))))
-        if not flatten or not ok.any():
-            continue
-        rk, pk = rng[k][ok], est[k][ok]
-        good = pk > 0
+
+    def fit(k):
+        """The beam's range profile: the median power (dB) in 96 bins of slant range, a robust quadratic."""
+        def g_(r0, r1):
+            e = est[k][r0:r1]
+            m = np.isfinite(e) & (e > 0)
+            return rng[k][r0:r1][m], 10.0 * np.log10(e[m])
+        parts = [g_(r0, min(rows, r0 + band)) for r0 in starts]
+        rk = np.concatenate([q[0] for q in parts])
+        if rk.size == 0:
+            return None
+        db = np.concatenate([q[1] for q in parts])
         edges = np.linspace(span[k][0], span[k][1], 97)
-        which = np.digitize(rk[good], edges) - 1
-        db = 10.0 * np.log10(pk[good])
+        which = np.digitize(rk, edges) - 1
+        # the median of each range bin: the values sorted by bin once, each bin's run taken in turn
+        order = np.argsort(which, kind='stable')
+        which, db = which[order], db[order]
+        cuts = np.searchsorted(which, np.arange(97))
         cen, med = [], []
         for q in range(96):
-            s = which == q
-            if s.sum() >= 50:
-                cen.append(0.5 * (edges[q] + edges[q + 1])), med.append(np.median(db[s]))
+            if cuts[q + 1] - cuts[q] >= 50:
+                cen.append(0.5 * (edges[q] + edges[q + 1])), med.append(np.median(db[cuts[q]:cuts[q + 1]]))
         if len(cen) < 6:
-            continue
+            return None
         cen, med = np.array(cen), np.array(med)
         mid, half = 0.5 * (span[k][0] + span[k][1]), 0.5 * (span[k][1] - span[k][0])
         c = _robust_quadratic((cen - mid) / half, med)
         c[2] = min(c[2], 0.0)                             # a beam's profile falls away from its center, never rises
-        profiles[k].update(range=cen, db=med, fit=c, mid=mid, half=half)
-        xr = (rng[k] - mid) / half
-        est[k] = (est[k] / 10.0 ** ((c[0] + c[1] * xr + c[2] * xr * xr) / 10.0)).astype(np.float32)
+        return dict(range=cen, db=med, fit=c, mid=mid, half=half)
+    if flatten:
+        with ThreadPoolExecutor(min(len(used), nthr)) as ex:
+            fits = dict(zip(used, ex.map(fit, used)))
+        for k in used:
+            if fits[k] is None:
+                continue
+            profiles[k].update(fits[k])
+            c, mid, half = fits[k]['fit'], fits[k]['mid'], fits[k]['half']
+
+            def fl(r0, r1, k=k, c=c, mid=mid, half=half):
+                xr = (rng[k][r0:r1] - mid) / half
+                est[k][r0:r1] = est[k][r0:r1] / 10.0 ** ((c[0] + c[1] * xr + c[2] * xr * xr) / 10.0)
+            bands(fl)
     if flatten and len(used) > 1:
         # level neighbouring beams where both look: the median ratio (dB) over their overlap, chained from the first
         for k0, k1 in zip(used[:-1], used[1:]):
-            both = np.isfinite(est[k0]) & np.isfinite(est[k1]) & (est[k0] > 0) & (est[k1] > 0)
-            if both.sum() >= 200:
-                d = float(np.median(10.0 * np.log10(est[k1][both] / est[k0][both])))
+            def ov(r0, r1):
+                a_, b_ = est[k0][r0:r1], est[k1][r0:r1]
+                both = np.isfinite(a_) & np.isfinite(b_) & (a_ > 0) & (b_ > 0)
+                return 10.0 * np.log10(b_[both] / a_[both])
+            ratio = np.concatenate(bands(ov))
+            if ratio.size >= 200:
+                d = float(np.median(ratio))
                 profiles[k1]['offset'] = d                # dB above its (leveled) neighbour before leveling
-                est[k1] = (est[k1] * 10.0 ** (-d / 10.0)).astype(np.float32)
+
+                def lv(r0, r1, k1=k1, d=d):
+                    est[k1][r0:r1] = est[k1][r0:r1] * 10.0 ** (-d / 10.0)
+                bands(lv)
             else:
                 notes.append(f'beams {k0} and {k1} do not overlap on the map: not leveled')
-    total = np.zeros((rows, cols), np.float32)
-    wsum = np.zeros((rows, cols), np.float32)
-    looks = np.zeros((rows, cols), np.float32)
-    best = np.zeros((rows, cols), np.float32)
-    beam = np.zeros((rows, cols), np.int8)
-    for k in used:
-        ok = np.isfinite(est[k])
-        half = 0.5 * (span[k][1] - span[k][0])
-        # weights that fall linearly to zero over the outer tenth of the range window, times the looks' weights
-        edge = np.clip((half - np.abs(np.where(ok, rng[k], span[k][0]) - 0.5 * (span[k][0] + span[k][1]))) / (0.1 * half), 0.02, 1.0)
-        w = np.where(ok, den[k] * edge, 0.0).astype(np.float32)
-        total += np.where(ok, est[k], 0.0) * w
-        wsum += w
-        looks += np.where(ok, den[k], 0.0)
-        beam[w > best] = k
-        best = np.maximum(best, w)
-        del est[k], rng[k], den[k]
-    data = np.where(wsum > 0, np.sqrt(total / np.where(wsum > 0, wsum, 1.0)), np.nan).astype(np.float32)
+    looks = np.empty((rows, cols), np.float32)
+    beam = np.empty((rows, cols), np.int8)
+    data = np.empty((rows, cols), np.float32)
+
+    def join(r0, r1):
+        total = np.zeros((r1 - r0, cols), np.float32)
+        wsum = np.zeros((r1 - r0, cols), np.float32)
+        lk = np.zeros((r1 - r0, cols), np.float32)
+        best = np.zeros((r1 - r0, cols), np.float32)
+        bm = np.zeros((r1 - r0, cols), np.int8)
+        for k in used:
+            e, rg, dn = est[k][r0:r1], rng[k][r0:r1], den[k][r0:r1]
+            ok = np.isfinite(e)
+            half = 0.5 * (span[k][1] - span[k][0])
+            # weights that fall linearly to zero over the outer tenth of the range window, times the looks' weights
+            edge = np.clip((half - np.abs(np.where(ok, rg, span[k][0]) - 0.5 * (span[k][0] + span[k][1]))) / (0.1 * half), 0.02, 1.0)
+            w = np.where(ok, dn * edge, 0.0).astype(np.float32)
+            total += np.where(ok, e, 0.0) * w
+            wsum += w
+            lk += np.where(ok, dn, 0.0)
+            bm[w > best] = k
+            best = np.maximum(best, w)
+        data[r0:r1] = np.where(wsum > 0, np.sqrt(total / np.where(wsum > 0, wsum, 1.0)), np.nan)
+        looks[r0:r1], beam[r0:r1] = lk, bm
+    bands(join)
+    del est, rng, den
     coef = (sx, 0.0, xmin, 0.0, -sy, ymax)
     try:
         from rasterio.transform import Affine
@@ -357,9 +970,10 @@ def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams
         transform = coef
     if flatten:
         notes.append('beams flattened by fitted range profiles and leveled in their overlaps (empirical, not a calibration)')
-    total = time.time() - t_start
+    timing['combine'] = time.perf_counter() - t_comb
+    timing['total'] = time.time() - t_start
     return _warnings.DeprecatedKeys(dict(
         data=data, transform=transform, crs=crs, looks=looks, beam=beam, profiles=profiles, bursts=done, notes=notes,
         meta=dict(collector=meta0.get('collector'), scene=meta0.get('core_name'), polarization=meta0.get('polarization'),
                   wavelength=lam, start=meta0.get('start'), antenna_length=La),
-        timing=dict(total=total), seconds=total), old=dict(seconds="out['timing']['total']"))
+        timing=timing, backend=backend, seconds=timing['total']), old=dict(seconds="out['timing']['total']"))

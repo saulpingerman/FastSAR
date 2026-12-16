@@ -24,6 +24,7 @@
    "window"
   ],
   "form_scansar": [
+   "backend",
    "beam",
    "bursts",
    "crs",
@@ -277,7 +278,7 @@
   "fastsar.autofocus.quadratic": "function(img, *, iterations=6, lines=0.3, tol=0.02, guard=True, max_lines=1024, band_db=30.0, subsets=8, min_significance=10.0)",
   "fastsar.autofocus.spatially_variant": "function(img, *, block=512, overlap=0.5, method='quadratic', order=2, guard=True, iterations=6, tol=0.02, poly=4, block_lines=64, min_fill=0.5, min_corr=0.1, min_contrast=1.5, band_db=30.0, max_lines=1024, pga_kwargs=None)",
   "fastsar.available_backends": "function()",
-  "fastsar.backproject": "function(S, ant, fmin, df, points, *, rcv=None, ref=None, backend='auto', upsample=8, window=True, chunk=256, beam=None)",
+  "fastsar.backproject": "function(S, ant, fmin, df, points, *, rcv=None, ref=None, backend='auto', upsample=8, window=True, chunk=256, beam=None, receive=None)",
   "fastsar.burst": "module",
   "fastsar.burst.BurstParams": {
    "": "class(fc: float, B: float, Tp: float, fs: float, prf: float, v: float, r0: float, La: float, squint: float, na: int, nr: int, t0: float, eta0: float, pattern: str = 'sinc2', extent: float = 1.0, kpsi: float = 0.0, el_width: float = inf) -> None",
@@ -374,7 +375,7 @@
   "fastsar.patches": "module",
   "fastsar.patches.backproject": "function(data, p, ant, points, *, compressed=False, rwin=None, awin=None, umax=1.0, beam=None, up=16, taps=8)",
   "fastsar.patches.echoes_to_fx": "function(data, p, compressed=False, rwin=None)",
-  "fastsar.patches.form_mosaic": "function(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), *, patch=(128, 128), crop=0, beam=None, umax=1.0, awin=None, pulses=None, margin=None, guard=None, backend='cpu', T='auto', levels='auto', target_db=-40.0, sub='auto', wtol_db=None, exact=False, info=None, precision='float32', amask=False)",
+  "fastsar.patches.form_mosaic": "function(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), *, patch=(128, 128), crop=0, beam=None, umax=1.0, awin=None, pulses=None, margin=None, guard=None, backend='cpu', T='auto', levels='auto', target_db=-40.0, sub='auto', wtol_db=None, exact=False, info=None, precision='float32', amask=False, receive=None)",
   "fastsar.patches.form_stripmap": "function(data, p, *, compressed=False, rwin=None, awin=None, umax=1.0, rows=None, cols=None, patch=(128, 128), crop=0, backend='cpu', **kw)",
   "fastsar.patches.report_timing": "function()",
   "fastsar.patches.simulate": "function(p, ant, targets, amp=None, beam=None)",

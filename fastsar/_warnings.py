@@ -79,6 +79,9 @@ EXPERIMENTAL = {
     'cphd03': 'reading a CPHD 0.3 file is experimental: the reader is checked only on simulated files',
     'sentinel1_ew': "Sentinel-1 EW bursts are experimental: they agree with ESA's SLCs, but their geolocation has "
                     'not been checked against surveyed reflectors',
+    'sentinel1_wave': 'reading Sentinel-1 wave-mode Level-0 data is experimental: ESA distributes no wave Level-0 '
+                      "product, so none has been compared with ESA's WV SLC; the imagettes of the swath read are read as "
+                      'one collection (pulses= picks one)',
     'metal': "ExactFormer's metal backend (Apple GPUs) is experimental: it is not tested on every release, and "
              "backend='auto' does not choose it",
 }

@@ -46,8 +46,21 @@ block of the docs, and the suite on macOS and on Python 3.14.
 - CI: the CPU suite on macOS with Apple silicon (the modules in groups, one process each, to fit the runner's
   7 GB), and on Python 3.14. A weekly workflow runs the examples on real open collections once it is switched on.
 
+- `fastsar.backproject(receive=)`: with a raw reader's `meta['receive']`, each pixel's receiver is taken where the
+  platform is when that pixel's echo arrives. The NISAR, ALOS PALSAR, ERS and RADARSAT-1 readers now give
+  `meta['receive']`, as the Sentinel-1 reader already did, and `patches.form_mosaic(receive=)` takes it per patch.
+- `form_scansar` returns `timing` (the seconds of each stage) and the `backend` it ran on.
+
 ### Changed
 
+- `form_scansar` is fast on GPUs and TPUs as well as CPUs. It used to be slower on an Nvidia L4 than on 16 CPU
+  threads (811 to 874 s against 756 to 781 s for a WB1 scene), and JAX compiled again for nearly every burst. A
+  burst's range looks are now formed in one pass, the range profiles stay on the device, the map's positions are
+  computed once, and the next bursts are read while one forms. On our workstation the 2008 WB1 scene (357 bursts,
+  50 m pixels) takes 28 s with `backend='cuda'`, 69 s with `'jax'` on the same GPU and 141 s on 16 CPU threads;
+  the code of 0.4.0 and 0.4.1 took 917 s on 12 CPU threads of the same machine. JAX compiles a few programs per
+  scene, whatever the number of bursts. Mosaics differ from 0.4.1's by -59 dB (single-precision kernels, and the
+  receiver fix below).
 - The package's classifier says Beta (`Development Status :: 4 - Beta`), for the API candidate; 1.0.0 will say
   Production/Stable.
 - The environment variables are in two groups (`docs/performance.md`). The stable ones, which 1.0 keeps, choose the
@@ -79,7 +92,9 @@ block of the docs, and the suite on macOS and on Python 3.14.
   Doppler centroid that may lie beyond half a PRF, an ERS orbit far from the pulses, a per-vector parameter's size
   written in bytes) are `DataWarning`s, and every warning points at the line of the caller's code.
 - Experimental features warn with an `ExperimentalWarning` the first time a process uses them: reading ERS raw data,
-  RADARSAT-1 raw data, time-of-arrival CPHD files and CPHD 0.3 files, Sentinel-1 EW bursts, and the Metal backend.
+  RADARSAT-1 raw data, time-of-arrival CPHD files and CPHD 0.3 files, Sentinel-1 EW bursts, Sentinel-1 wave-mode
+  Level-0 data (ESA distributes no wave Level-0 product, so none could be compared with ESA's WV SLC), and the Metal
+  backend.
 - Parameters meant for FastSAR's own calls left the public signatures: `form_cphd`'s `_plan` and the `_cuda` and
   `_jax` keywords of `planes.deramp`, `to_slant`, `to_ground`, `regrid`, `weighting.sva` and `moving.baseband`.
 - Names a module leaves out of its `__all__` are internal even without an underscore: among them the Sentinel-1
@@ -136,6 +151,21 @@ Each still works through 0.x, with a `FastSARDeprecationWarning`, and stops work
   while the three stripmaps of 3.0 focus as Capella's do. The open archive holds no moving beam of 3.17 to 3.19.
 - A `float16` image that overflows the half range is formed again at `float32` on the same backend, with a note.
   The `cuda` former raised an error there, and the `jax` and `tpu` formers returned an image with non-finite pixels.
+- Images formed from raw data (NISAR, ALOS PALSAR stripmap and ScanSAR, ERS, RADARSAT-1) no longer place targets
+  away from mid swath slightly along the track. The readers took the receiver's position at the echo time of mid
+  swath, which put a target at range r about v (r_mid - r) / c from its place: up to 2.9 m on NISAR, 0.3 to 0.5 m
+  at the edges of PALSAR, ERS and RADARSAT-1 swaths. `form_cphd` now takes the receiver at each patch's own echo
+  time and `form_scansar` at each pixel's; with `fastsar.backproject`, pass `receive=meta['receive']`. Images of
+  CPHD files do not change.
+- ALOS PALSAR images (stripmap and ScanSAR) lay about 3 m behind their true place along the track: the reader
+  timed each echo one pulse interval early. Surveyed corner reflectors at Rosamond now lie within 0.15 m of their
+  places along the track in an FBD and an FBS scene, where they lay 3.0 m behind.
+- `read_sentinel1` reads the polarization of a measurement file whose name is not in ESA's pattern from the file's
+  own packets, where it gave `'?'` and `products.sicd_meta` then failed on the image.
+- `products.read_dem` no longer triggers affine's `PendingDeprecationWarning`.
+- Writing a SICD with a Hamming or uniform window (`tops.write_slc`, `products.sicd_meta`) took seconds to tens of
+  seconds: the window's 3 dB width was integrated numerically over 82 million points. It now comes from the closed
+  form, with the same values; a Sentinel-1 burst's SICD writes in a tenth of a second.
 
 ### Migrating from 0.4
 

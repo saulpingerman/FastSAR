@@ -686,7 +686,7 @@ def choose_buckets(counts, compile_cost, step=256):
 def form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), *, patch=(128, 128), crop=0,
                 beam=None, umax=1.0, awin=None, pulses=None, margin=None, guard=None, backend='cpu', T='auto',
                 levels='auto', target_db=-40.0, sub='auto', wtol_db=None, exact=False, info=None, precision='float32',
-                amask=False):
+                amask=False, receive=None):
     """Complex image [nx, ny] (complex64) on the grid origin + i spx e1 + j spy e2 from the FX phase history fx
     (see echoes_to_fx and the module docstring) and the antenna positions ant [P, 3] of any track, formed patch by
     patch with ImageFormer on backend ('cpu', 'jax', 'cuda', 'tpu').
@@ -714,7 +714,11 @@ def form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
     or 32). levels: 'auto' takes up to 3, as many as the patch allows without padding. exact=True forms each patch by
     exact backprojection (fastsar.backproject, cpu) instead, to separate FFBP's error from the patching.
     info: a list to which a dict per patch is appended (center, pulse range, K, T, sub, levels, predicted error,
-    number of weight terms)."""
+    number of weight terms). receive: a raw reader's meta['receive'] (the receiver's velocity [P, 3] in the frame of
+    ant and the delay [P] after each pulse's transmit time at which its position was taken): each patch is formed
+    with the receiver at its own center's echo time, ant moved by vel (2 |c - ant| / c - delay) / 2, so that a
+    target lies where it is whatever its range (the factorized formers take one antenna position per pulse and
+    patch); without it a target at range r lies v (r - r_ref) / c along the track from its place."""
     from scipy.interpolate import RectBivariateSpline
     from .api import _MosaicFormer, Collect, _backend, _check_history, _check_positions, _check_grid
     from .ffbp2 import make_plan, pulse_plan
@@ -732,6 +736,18 @@ def form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
     subs = SUBS if sub == 'auto' else (tuple(sub),)
     wtol_db = target_db - 10.0 if wtol_db is None else wtol_db
     ant = np.asarray(ant, np.float64)
+    if receive is not None:
+        rv = np.asarray(receive['vel'], np.float64)
+        rd = np.asarray(receive['delay'], np.float64)
+        if rv.shape != ant.shape or rd.shape != (len(ant),):
+            raise ValueError(f"receive: vel must be [{len(ant)}, 3] and delay [{len(ant)}], got {rv.shape} and {rd.shape}")
+
+    def ant_at(c):
+        """The antenna positions of a patch centered at c: the receiver at the center's echo time."""
+        if receive is None:
+            return ant
+        tau = 2.0 * np.linalg.norm(c[None] - ant, axis=1) / C
+        return ant + 0.5 * rv * (tau - rd)[:, None]
     o = np.asarray(origin, np.float64)
     mx, my = (int(v) for v in patch)
     px, py = mx + 2 * crop, my + 2 * crop
@@ -840,7 +856,7 @@ def form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
         tm('beam span')
         for attempt in range(40):
             try:
-                S, a, f0, df = patch_history(fx, ant, c, pts, lo, hi, margin, guard, prof,
+                S, a, f0, df = patch_history(fx, ant_at(c), c, pts, lo, hi, margin, guard, prof,
                                              gate_len=padded_gate if backend in ('jax', 'tpu') and not exact else None)
                 break
             except Exception as e:

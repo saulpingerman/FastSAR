@@ -24,7 +24,7 @@ What each function runs on:
 |---|---|---|---|---|
 | `form_cphd`, `process_cphd`, `quicklook`, `process_stack`, `ImageFormer`, `form_image` | yes | yes | yes | yes |
 | `ExactFormer`, `backproject` | yes | yes | yes | runs the `jax` program |
-| `form_scansar` | yes | yes (slower than 16 CPU threads at present) | yes | runs the `jax` program, untested |
+| `form_scansar` | yes | yes | yes | runs the `jax` program; not yet timed on a TPU |
 | `form_sentinel1`, `tops.BurstFormer` | yes | yes | no | no |
 
 Sentinel-1 bursts are formed on `cpu` and `cuda` only; `jax` and `tpu` are out for 1.0, and a burst former for them

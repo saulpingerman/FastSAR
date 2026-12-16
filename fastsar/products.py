@@ -331,8 +331,11 @@ def sicd_meta(out):
             wid = _sicdxml.hamming_width(a_)
             w = ('hamming', a_)
         return dict(u=u, ss=ss, wid=wid / bw, bw=bw, kctr=kctr, k1=k1, k2=k2, dk=dk, window=w)
-    pol = meta.get('polarization')
-    pol = f'{pol[0]}:{pol[1]}' if pol else 'UNKNOWN'
+    pol = str(meta.get('polarization') or '').upper()
+    if len(pol) == 2 and set(pol) <= set('HVLRX'):          # 'HV' -> SICD's 'H:V'
+        pol = f'{pol[0]}:{pol[1]}'
+    elif not (len(pol) == 3 and pol[1] == ':'):
+        pol = 'UNKNOWN'
     mode = str(meta.get('mode') or '').upper()
     if mode not in ('SPOTLIGHT', 'STRIPMAP', 'DYNAMIC STRIPMAP'):
         mode = 'SPOTLIGHT' if out.get('mode') == 'spotlight' else 'DYNAMIC STRIPMAP'
@@ -535,7 +538,8 @@ def read_dem(path, offset=0.0):
             x, y = lon, lat
             if not crs.is_geographic:
                 x, y = (np.reshape(v, lat.shape) for v in warp('EPSG:4326', crs, lon.ravel(), lat.ravel()))
-            col, row = ~tr * (x, y)
+            it = ~tr                              # the coefficients, not affine's '*' on arrays (deprecated)
+            col, row = it.a * x + it.b * y + it.c, it.d * x + it.e * y + it.f
             return sample(z, np.stack([row - 0.5, col - 0.5], -1)) + offset
         return dem
     tiles = [one(*r) for r in rasters]
