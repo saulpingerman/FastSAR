@@ -779,8 +779,9 @@ def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams
 
     from collections import deque
     from concurrent.futures import ThreadPoolExecutor
-    # readers ahead of the formation: one on the cpu backend (whose kernel takes every core), two for a device
-    ahead = 1 if backend == 'cpu' else 2
+    # readers ahead of the formation: one on the cpu backend (whose kernel takes every core) and for a reader= of the
+    # caller's (which need not be safe to call from two threads at once), two for a device
+    ahead = 1 if backend == 'cpu' or reader is not None else 2
     pool = ThreadPoolExecutor(ahead)
     mid0 = meta0['burst']['index']
     host_prep = not (backend == 'cuda' and on_dev)
