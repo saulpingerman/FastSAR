@@ -15,7 +15,7 @@ or, in a test suite, `warnings.simplefilter('error', fastsar.FastSARDeprecationW
 
 | 0.4 | 0.5 |
 |---|---|
-| options passed by position: `io.read_cphd(path, None, None, 'VV')` | by keyword: `io.read_cphd(path, channel='VV')`. The readers (`io.read_*`) and the simulators (`sim.write_*`) take their leading data positionally and every option by keyword |
+| options passed by position: `io.read_cphd(path, None, 'VV', True)` | by keyword: `io.read_cphd(path, channel='VV', meta=True)`. The readers (`io.read_*`), the simulators (`sim.write_*`) and other functions with many options take their leading data positionally and every option by keyword |
 | `tops.write_ground(out, 'scene')`, `tops.write_slc(slc, 'burst0')` | the path first, as every other writer: `tops.write_ground('scene', out)`, `tops.write_slc('burst0', slc)` |
 | `troposphere=None` | an explicit value with one meaning everywhere: `'auto'` (the default), `'file'` (the delay the file states), `'model'` (a standard atmosphere) or `False` (none). `None` still means what it meant in each function |
 | `form_scansar(...)['seconds']` | `['timing']['total']`, as every other product |
