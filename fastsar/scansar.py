@@ -631,7 +631,7 @@ def io_e2():
 
 def _sorted_by_bin(xp, key, db):
     """db sorted by (key, db): key int32 [N] (bin + 1, invalid entries a large key), db float32 [N]. CuPy: one radix
-    sort of 64-bit keys (db's bits ordered as numbers); JAX: lax.sort on the two keys."""
+    sort of 64-bit keys (db's bits ordered as numbers); JAX: two stable sorts of one key each."""
     if xp.__name__.startswith('cupy'):
         u = db.view(xp.uint32)
         neg = u >= xp.uint32(0x80000000)
@@ -642,7 +642,10 @@ def _sorted_by_bin(xp, key, db):
         u = xp.where(u >= xp.uint32(0x80000000), u & xp.uint32(0x7FFFFFFF), ~u)
         return u.view(xp.float32)
     import jax
-    return jax.lax.sort((key, db), num_keys=2)[1]
+    # two stable passes of one key each (by value, then by bin), which XLA hands to a radix sort on a GPU; one sort
+    # on two keys takes its general sort
+    db, key = jax.lax.sort((db, key), num_keys=1, is_stable=True)
+    return jax.lax.sort((key, db), num_keys=1, is_stable=True)[1]
 
 
 def _middle(xp, s, start, n):
@@ -659,6 +662,8 @@ def _combine_device(xp, num, den, rsum, used, span, flatten, floor, jit=None):
     f32 = np.float32
     cupy = xp.__name__.startswith('cupy')
     host = (lambda a: a.get()) if cupy else np.asarray
+    if not cupy:
+        den = {k: xp.asarray(v) for k, v in den.items()}          # used twice: on the device once
 
     @J
     def est_rng(n_, d_, r_):
