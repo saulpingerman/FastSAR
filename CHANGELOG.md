@@ -5,6 +5,27 @@ was published on PyPI.
 
 ## [Unreleased]
 
+### Added
+
+- Every Python block of the README and the docs runs in CI on small simulated files (`tests/test_docs.py`), and so
+  does every script in `examples/`, in its `--simulate` mode (`tests/test_examples.py`, and from the installed
+  wheel in the packaging job).
+- Examples: `sicd_sidd.py` (a SICD and a SIDD with the options of product-options.md), `stack_pair.py` (a pair's
+  coherence and interferogram, a stack's average), `sentinel1_iw.py` (Sentinel-1 IW Level-0 to a GeoTIFF and a
+  SICD), `palsar_scansar.py` (ALOS PALSAR ScanSAR to a map GeoTIFF) and `nisar_l0b.py` (NISAR L0B to a SICD and a
+  GeoTIFF, with known points measured). Every example takes `--simulate`, which writes a small look-alike input
+  first (`examples/_simulate.py`).
+- Docs: [platforms](docs/platforms.md) (what is supported, experimental and out, and how each is tested),
+  [getting started](docs/getting-started.md) and [migrating from 0.4 to 0.5](docs/migrating.md).
+- CI: the CPU suite on macOS with Apple silicon (the modules in groups, one process each, to fit the runner's
+  7 GB), and on Python 3.14. A weekly workflow runs the examples on real open collections once it is switched on.
+
+### Changed
+
+- `examples/form_umbra.py` prints the amplitude correlation of its image with the vendor's and saves the image in
+  the SICD's layout (rows, columns).
+- The test suite's memory limit works on macOS, where a process's peak memory cannot be reset.
+
 ### Fixed
 
 - CPHD files that leave out vectors of their pulse train. Where the transmit times step by two or more pulse

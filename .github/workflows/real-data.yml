@@ -1,0 +1,143 @@
+name: real data
+
+# The examples on real files, weekly and at release tags: each downloads (or restores from the cache) one small
+# open collection and runs the example's real-data mode on the CPU; where the example compares with the vendor's
+# image, the amplitude correlation must reach a floor (0.3 for now: a misplaced image gives under 0.1; raise each
+# floor to its first measured value less a margin). Every file here played a part in FastSAR's development already;
+# none is held out, and this workflow must never be pointed at one that is.
+#
+# Off until switched on: the repository variable REAL_DATA set to 'on' (Settings > Secrets and variables > Actions
+# > Variables) runs the open-data job, which needs no account. The Earthdata job also needs the repository secret
+# EARTHDATA_TOKEN, an Earthdata Login user token (urs.earthdata.nasa.gov > Generate Token; it expires after 60
+# days), with which ASF serves the Sentinel-1, ALOS PALSAR and NISAR files. The NISAR leg runs only when the
+# variable NISAR_L0B names a granule (a short one: a whole L0B pass does not fit the runner's disk).
+
+on:
+  schedule:
+    - cron: '41 7 * * 2'      # Tuesdays, the day after the weekly tests run
+  push:
+    tags: ['v*', 'rel-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-data-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  open-data:
+    name: ${{ matrix.name }} (AWS open data)
+    if: vars.REAL_DATA == 'on'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Umbra open data, UMBRA-05 over Suvarnabhumi airport, 2023-09-09 (2.0 GB CPHD, 0.7 GB SICD)
+          - name: Umbra spotlight
+            key: umbra-suvarnabhumi-20230909
+            base: 'https://umbra-open-data-catalog.s3.amazonaws.com/sar-data/tasks/Suvarnabhumi%20International%20Airport,%20Thailand/8b28fb10-886d-4154-aba2-6b28722efa67/2023-09-09-14-23-41_UMBRA-05/2023-09-09-14-23-41_UMBRA-05'
+            cphd: _CPHD.cphd
+            sicd: _SICD.nitf
+            example: form_umbra.py
+            floor: '0.30'
+          # Capella open data, C10 stripmap, 2024-05-19 (1.6 GB CPHD, 0.5 GB SICD)
+          - name: Capella stripmap
+            key: capella-c10-sm-20240519
+            base: 'https://capella-open-data.s3.amazonaws.com/data/2024/5/19'
+            cphd: /CAPELLA_C10_SM_CPHD_VV_20240519073426_20240519073431/CAPELLA_C10_SM_CPHD_VV_20240519073426_20240519073431.cphd
+            sicd: /CAPELLA_C10_SM_SICD_VV_20240519073426_20240519073431/CAPELLA_C10_SM_SICD_VV_20240519073426_20240519073431.ntf
+            example: form_capella_stripmap.py
+            floor: '0.30'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e   # v6
+      - run: uv python install 3.12
+      - run: uv venv --python 3.12 env && uv pip install --python env/bin/python -e ".[io,geo]"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9   # v6.1.0
+        with:
+          path: data
+          key: real-data-${{ matrix.key }}
+      - name: download (anonymous HTTPS, skipped when cached)
+        run: |
+          mkdir -p data
+          [ -s data/a.cphd ] || curl -fsSL --retry 3 -o data/a.cphd "${{ matrix.base }}${{ matrix.cphd }}"
+          [ -s data/a.sicd ] || curl -fsSL --retry 3 -o data/a.sicd "${{ matrix.base }}${{ matrix.sicd }}"
+          ls -l data
+      - name: ${{ matrix.example }} on the real files
+        env:
+          JAX_PLATFORMS: cpu
+        run: |
+          env/bin/python -W error::DeprecationWarning:__main__ examples/${{ matrix.example }} data/a.cphd data/a.sicd \
+            out --backend cpu | tee out.log
+      - name: correlation with the vendor's image at least ${{ matrix.floor }}
+        run: |
+          c=$(sed -n 's/.*amplitude correlation with the vendor image: //p' out.log)
+          echo "correlation $c, floor ${{ matrix.floor }}"
+          python3 -c "import sys; sys.exit(0 if float('$c') >= ${{ matrix.floor }} else 1)"
+
+  earthdata:
+    name: ${{ matrix.name }} (ASF, Earthdata)
+    if: vars.REAL_DATA == 'on'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Sentinel-1D IW over Rosamond, 2026-11-07, datatake 005362_00A38C (the first IW development datatake):
+          # two bursts of IW2, without ESA's auxiliary files (an uncalibrated image; reading and forming are checked)
+          - name: Sentinel-1 IW
+            key: s1d-iw-005362
+            url: 'https://datapool.asf.alaska.edu/RAW/SD/S1D_IW_RAW__0SDV_20261107T135130_20261107T135203_005362_00A38C_17B2.zip'
+            file: s1.zip
+            run: examples/sentinel1_iw.py data/s1.zip out --swaths IW2 --bursts 0 1 --backend cpu
+          # ALOS PALSAR WB1, 2008, ALPSRS104252900 (the ScanSAR development scene)
+          - name: ALOS PALSAR ScanSAR
+            key: palsar-wb1-104252900
+            url: 'https://datapool.asf.alaska.edu/L1.0/A3/ALPSRS104252900-L1.0.zip'
+            file: palsar.zip
+            run: examples/palsar_scansar.py data/palsar.zip out --backend cpu
+          - name: NISAR L0B
+            key: nisar-${{ vars.NISAR_L0B }}
+            url: 'https://nisar.asf.earthdatacloud.nasa.gov/NISAR/NISAR_L0B_RRSD_PROVISIONAL_V1/${{ vars.NISAR_L0B }}/${{ vars.NISAR_L0B }}.h5'
+            file: l0b.h5
+            run: examples/nisar_l0b.py data/l0b.h5 out --extent 3000 --spacing 5 --backend cpu
+    env:
+      TOKEN: ${{ secrets.EARTHDATA_TOKEN }}
+    steps:
+      - name: the switch
+        id: on
+        run: |
+          if [ -z "$TOKEN" ]; then echo "no EARTHDATA_TOKEN secret: skipped"; echo "go=no" >> "$GITHUB_OUTPUT"
+          elif [ "${{ matrix.name }}" = "NISAR L0B" ] && [ -z "${{ vars.NISAR_L0B }}" ]; then
+            echo "no NISAR_L0B variable: skipped"; echo "go=no" >> "$GITHUB_OUTPUT"
+          else echo "go=yes" >> "$GITHUB_OUTPUT"; fi
+      - if: steps.on.outputs.go == 'yes'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
+      - if: steps.on.outputs.go == 'yes'
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e   # v6
+      - if: steps.on.outputs.go == 'yes'
+        run: |
+          uv python install 3.12
+          uv venv --python 3.12 env && uv pip install --python env/bin/python -e ".[io,geo,raw]"
+      - if: steps.on.outputs.go == 'yes'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9   # v6.1.0
+        with:
+          path: data
+          key: real-data-${{ matrix.key }}
+      - name: download (Earthdata token, skipped when cached)
+        if: steps.on.outputs.go == 'yes'
+        run: |
+          mkdir -p data
+          [ -s data/${{ matrix.file }} ] || curl -fsS --location-trusted --retry 3 -H "Authorization: Bearer $TOKEN" \
+            -o data/${{ matrix.file }} "${{ matrix.url }}"
+          ls -l data
+      - name: the example on the real file
+        if: steps.on.outputs.go == 'yes'
+        env:
+          JAX_PLATFORMS: cpu
+        run: env/bin/python -W error::DeprecationWarning:__main__ ${{ matrix.run }}

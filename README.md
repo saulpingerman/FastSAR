@@ -40,12 +40,14 @@ lines are the Pareto fronts of regimes 1 and 2, the dash-dot line that of exact 
 
 ## Install
 
-Linux on x86-64 or 64-bit ARM and macOS on Apple silicon, Python 3.10 to 3.13. The wheels for these platforms
+Linux on x86-64 or 64-bit ARM and macOS on Apple silicon, Python 3.10 to 3.14
+([platforms](https://github.com/saulpingerman/FastSAR/blob/main/docs/platforms.md): what is supported,
+experimental and out). The wheels for these platforms
 carry the CPU kernels prebuilt, so the CPU backend needs no compiler: on x86-64 at three instruction-set levels
 (x86-64-v2, x86-64-v3 with AVX2, x86-64-v4 with AVX-512), of which the best one the processor runs is loaded. Where
 a C++ compiler is present the kernels are compiled on first use for the exact processor instead: `g++` with OpenMP
 on Linux (GCC 12 or later on ARM; Debian and Ubuntu: `apt install g++`), Apple's clang on macOS (the command line
-tools, `xcode-select --install`, which also serve the Metal backend of `ExactFormer` on Apple GPUs). Other
+tools, `xcode-select --install`, which also serve the experimental Metal backend of `ExactFormer` on Apple GPUs). Other
 platforms (Linux with musl such as Alpine, other processors) have no wheel: pip installs the source distribution
 there, which has no prebuilt kernels, so the CPU backend needs the compiler. The GPU backend needs an
 Nvidia driver for CUDA 12 or later and the `tpu` extra a Cloud TPU VM.
@@ -140,10 +142,13 @@ megapixels) in 7 s, or 1.7 s on a GPU
 fastsar.quicklook('scene_CPHD.cphd', 'look.png')        # 2048 pixels on the longer side; size=, resolution=
 ```
 
-[`examples/chain.py`](https://github.com/saulpingerman/FastSAR/blob/main/examples/chain.py) runs this chain from the command line (`--simulate` needs no data);
-[`form_umbra.py`](https://github.com/saulpingerman/FastSAR/blob/main/examples/form_umbra.py) and [`form_capella_stripmap.py`](https://github.com/saulpingerman/FastSAR/blob/main/examples/form_capella_stripmap.py) form
-vendor grids. [`quicklook.py`](https://github.com/saulpingerman/FastSAR/blob/main/examples/quicklook.py) writes a quick look and prints the
-time of each stage.
+[Getting started](https://github.com/saulpingerman/FastSAR/blob/main/docs/getting-started.md) goes from the
+installation to products from real data. [`examples/`](https://github.com/saulpingerman/FastSAR/tree/main/examples)
+holds scripts for whole workflows: this chain (`chain.py`), the SICD and SIDD options (`sicd_sidd.py`), vendor grids
+(`form_umbra.py`, `form_capella_stripmap.py`), quick looks, a coherent pair and a stack (`stack_pair.py`),
+Sentinel-1 IW (`sentinel1_iw.py`), ALOS PALSAR ScanSAR (`palsar_scansar.py`) and NISAR L0B (`nisar_l0b.py`). Each
+runs without data with `--simulate`, and CI runs every one of them, and every Python block of this README and the
+docs, on small simulated files.
 
 ## Supported data, modes and devices
 
@@ -181,4 +186,5 @@ Measurement records are in [sar-accel-study](https://github.com/saulpingerman/sa
 ## Contributing and license
 
 [CONTRIBUTING.md](https://github.com/saulpingerman/FastSAR/blob/main/CONTRIBUTING.md) explains how to run the tests
-(GitHub Actions runs the CPU suite; the CUDA and TPU tests run on those machines before a release). MIT license ([LICENSE](https://github.com/saulpingerman/FastSAR/blob/main/LICENSE)).
+(GitHub Actions runs the CPU suite on Linux x86-64 and ARM and on macOS; the CUDA and TPU tests run on those machines
+before a release). MIT license ([LICENSE](https://github.com/saulpingerman/FastSAR/blob/main/LICENSE)).

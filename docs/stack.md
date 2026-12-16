@@ -6,6 +6,7 @@ as a coherent pair: their coherence, their interferogram, their coherent sum, or
 `fastsar.stack` holds the steps: a common ground grid, registration, the common support of a pair, and the
 stack products.
 
+<!-- snippet: ground-grid -->
 ```python
 import fastsar
 from fastsar import stack
@@ -387,8 +388,8 @@ range, cut to the bins the image spans over the aperture with a margin, and tran
 its guards, which are tapered to 0. `range_gate='auto'` does so where the first level would not fit, `True`
 wherever the gate keeps less than half of the samples, and `False` never; `process_stack` uses `True`. On the
 cuda backend the gate takes device memory for its result and for a block of pulses with their two transforms. It
-sizes its blocks to what the device has free at that moment (`fastsar._xp.cuda_budget`: nine tenths of the free
-memory, or `FASTSAR_CUDA_BLOCK_MB`), and where other work has filled the device, so that the result and one
+sizes its blocks to what the device has free at that moment (nine tenths of the free memory, or
+`FASTSAR_CUDA_BLOCK_MB`), and where other work has filled the device, so that the result and one
 pulse's block do not fit or an allocation fails all the same, the history is gated on the host on all cores, the
 former takes the gated history from there, and the note in the product says so (`tests/test_api.py`: with a
 budget for the result and five pulses the gate runs in blocks of five; with one megabyte, or with an allocation
