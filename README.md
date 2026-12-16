@@ -45,7 +45,7 @@ carry the CPU kernels prebuilt, so the CPU backend needs no compiler: on x86-64 
 (x86-64-v2, x86-64-v3 with AVX2, x86-64-v4 with AVX-512), of which the best one the processor runs is loaded. Where
 a C++ compiler is present the kernels are compiled on first use for the exact processor instead: `g++` with OpenMP
 on Linux (GCC 12 or later on ARM; Debian and Ubuntu: `apt install g++`), Apple's clang on macOS (the command line
-tools, `xcode-select --install`, which also serve the Metal backend of `ExactFormer` on Apple GPUs). Other
+tools, `xcode-select --install`, which also serve the experimental Metal backend of `ExactFormer` on Apple GPUs). Other
 platforms (Linux with musl such as Alpine, other processors) have no wheel: pip installs the source distribution
 there, which has no prebuilt kernels, so the CPU backend needs the compiler. The GPU backend needs an
 Nvidia driver for CUDA 12 or later and the `tpu` extra a Cloud TPU VM.
@@ -160,7 +160,8 @@ time of each stage.
 | ALOS PALSAR level 1.0 | ScanSAR (WB1, WB2) | `form_scansar`: bursts by exact backprojection on a map grid; three WB1 scenes (two held out) checked against JAXA's level 1.5 images and the terrain |
 | ERS-1/2 raw (CEOS) | stripmap | `io.read_ers`; experimental: seven held-out ASF frames of 2008 to 2011 (all over Alaska; ASF's ERS archive is mostly Alaska) read and lie 10 to 30 m from the terrain along the track; they found two changes in 0.4.1 (the chirp rate; a warning that ERS-2 data from February 2000 on needs its Doppler centroid with its ambiguity, `doppler=`), not yet confirmed on fresh frames; the Canadian station's layout, fixed in 0.4.0, not yet confirmed either and needs a precise orbit (`orbit=`) |
 | RADARSAT-1 raw (CEOS) | standard, fine, wide beams | `io.read_radarsat1`; experimental: not yet run on a real file (written from the format documents, tested on look-alikes); ScanSAR refused |
-| TOA-domain CPHD (1.0, 1.1) | those of the FX form | each vector transformed to the frequency domain on reading (`fastsar.toa`); checked against FastSAR's own writer only; no public TOA file exists |
+| TOA-domain CPHD (1.0, 1.1) | those of the FX form | experimental: each vector transformed to the frequency domain on reading (`fastsar.toa`); checked against FastSAR's own writer only; no public TOA file exists |
+| CPHD 0.3 | those of the FX form, frequency domain | experimental: read on simulated files only; no real 0.3 file has been available |
 | Simulated echoes | stripmap, ScanSAR, TOPS, any track | `fastsar.stripmap`, `burst`, `patches` |
 
 | | CPU (`cpu`) | Nvidia GPU (`cuda`) | Cloud TPU (`tpu`) | Any JAX device (`jax`) |

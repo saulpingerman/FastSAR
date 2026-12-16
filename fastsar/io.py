@@ -2275,7 +2275,7 @@ def read_sentinel1(path, *, polarization=None, meta=False, height=None, band_mar
     given height, the antenna positions interpolated (Hermite) from the position and velocity records
     sub-commutated in the packets, at the transmit time of each echo (the packet time, latched 1.439 us before the
     packet's own transmit pulse, less RANK pulse intervals).
-    pulses: (first, last) packet indices among the echo packets to read a part of the collection. swath: the swath
+    pulses: (first, last + 1) packet indices among the echo packets to read a part of the collection. swath: the swath
     number to keep when the file holds several (default the most frequent). internal_delay: the instrument's
     internal time delay (s, two way) subtracted from the echoes' delays as ESA's processor subtracts it; default
     estimated from the product's calibration packets (fastsar.sentinel1.internal_delay, about 0.43 us), 0 none, or
