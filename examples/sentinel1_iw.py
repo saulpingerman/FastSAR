@@ -50,7 +50,7 @@ def main():
           f'{time.perf_counter() - t:.1f} s')
     for n in out['notes']:
         print('  - ' + n)
-    files = tops.write_ground(out, a.out, formats=('sicd', 'geotiff'))
+    files = tops.write_ground(path=a.out, out=out, formats=('sicd', 'geotiff'))
     print('wrote ' + ', '.join(files))
 
 
