@@ -30,8 +30,8 @@ def lib():
         return _lib
     with open(_SRC) as fh:
         src = fh.read()
-    from ._build import shared_object, default_flags
-    flags = default_flags() + (['-funroll-loops'] if not os.environ.get('FFBP_CPU_FLAGS') else [])
+    from ._build import shared_object, default_flags, cpu_flags_env
+    flags = default_flags() + (['-funroll-loops'] if not cpu_flags_env() else [])
     so = shared_object('ffbp_cpu', src, flags + ['-std=c++17'])
     L = ctypes.CDLL(so)
     f32 = np.ctypeslib.ndpointer(np.float32, flags='C_CONTIGUOUS')

@@ -21,12 +21,32 @@ import sys
 MACHINES = ('x86_64', 'AMD64', 'aarch64', 'arm64')
 
 
+_FLAGS_WARNED = []
+
+
+def cpu_flags_env():
+    """$FASTSAR_CPU_FLAGS, the compiler flags in place of the defaults, or None. Its former name FFBP_CPU_FLAGS is
+    read when only it is set, with a deprecation warning (once per process)."""
+    v = os.environ.get('FASTSAR_CPU_FLAGS')
+    if v is None and os.environ.get('FFBP_CPU_FLAGS') is not None:
+        v = os.environ['FFBP_CPU_FLAGS']
+        if not _FLAGS_WARNED:
+            _FLAGS_WARNED.append(True)
+            try:
+                from ._warnings import deprecated
+            except ImportError:                 # loaded by its path (setup.py's prebuilt kernels)
+                pass
+            else:
+                deprecated('the environment variable FFBP_CPU_FLAGS: set FASTSAR_CPU_FLAGS')
+    return v
+
+
 def default_flags():
     """The optimization flags of the C++ kernels for this machine: -O3 -march=native on Linux, and on x86-64 a
     preference for 512-bit vectors (the kernels' 16-float vector type maps to one AVX-512 register; on ARM the
     compiler splits it over NEON or SVE registers); -O3 -mcpu=native on macOS (Apple's clang has no -march=native).
-    FFBP_CPU_FLAGS replaces them."""
-    env = os.environ.get('FFBP_CPU_FLAGS')
+    FASTSAR_CPU_FLAGS replaces them."""
+    env = cpu_flags_env()
     if env:
         return env.split()
     if sys.platform == 'darwin':
@@ -360,7 +380,7 @@ def prebuilt(name, src, flags, load=True):
             continue
         if o['hash'] != h:
             why = (f'the prebuilt {name} kernel was built from another source or with other flags than the ones asked '
-                   'for (FFBP_CPU_FLAGS with options beyond -O and -m needs a compiler)')
+                   'for (FASTSAR_CPU_FLAGS with options beyond -O and -m needs a compiler)')
             continue
         path = os.path.join(PREBUILT_DIR, o['file'])
         if load:

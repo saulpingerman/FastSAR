@@ -323,13 +323,13 @@ def test_troposphere(chain):
     path = os.path.join(chain.tmp, 'tropo.cphd')
     sim.write_cphd(path, col, S, lat0, lon0, h0, heading=heading, tropo=td)
     shift = []
-    for tro in (None, False):
+    for tro in ('auto', False):
         out = fastsar.form_cphd(path, backend='cpu', spacing=0.4, height=h0, troposphere=tro)
         ij = products.locate(out, *chain.truth)
         pk = peaks(out['image'], ij, out['spx'], out['spy'])
         g = products.geolocate(out, pk[:, 0], pk[:, 1], height=chain.truth[2])
         shift.append(ground_m(g[0], g[1], chain.truth[0], chain.truth[1]))
-        if tro is None:
+        if tro == 'auto':
             assert any('troposphere' in n for n in out['notes'])
     expect = 0.5 * 299792458.0 * td / np.cos(np.radians(35.0))      # ground range at the 35 degree grazing angle
     print(f'troposphere 10 ns: removed {shift[0].max() * 100:.2f} cm from the truth; kept {shift[1].min():.3f} to '
@@ -350,7 +350,7 @@ def test_troposphere_model(chain):
     path = os.path.join(chain.tmp, 'tropo0.cphd')
     sim.write_cphd(path, col, S, lat0, lon0, h0, heading=heading, tropo=0.0)
     shift = {}
-    for tro in ('model', None):
+    for tro in ('model', 'auto'):
         out = fastsar.form_cphd(path, backend='cpu', spacing=0.4, height=h0, troposphere=tro)
         ij = products.locate(out, *chain.truth)
         pk = peaks(out['image'], ij, out['spx'], out['spy'])
@@ -359,9 +359,9 @@ def test_troposphere_model(chain):
         if tro == 'model':
             assert any('modeled troposphere' in n for n in out['notes']), out['notes']
     expect = 0.5 * 299792458.0 * td / np.cos(graze)
-    print(f"troposphere model: {shift['model'].max() * 100:.1f} cm from the truth with the model; {shift[None].min():.2f} to "
-          f"{shift[None].max():.2f} m without (expected about {expect:.2f} m)")
-    assert shift['model'].max() < 0.05 and np.all(np.abs(shift[None] / expect - 1) < 0.1)
+    print(f"troposphere model: {shift['model'].max() * 100:.1f} cm from the truth with the model; {shift['auto'].min():.2f} to "
+          f"{shift['auto'].max():.2f} m without (expected about {expect:.2f} m)")
+    assert shift['model'].max() < 0.05 and np.all(np.abs(shift['auto'] / expect - 1) < 0.1)
     with pytest.raises(ValueError, match='troposphere'):
         io.read_cphd(path, troposphere='yes')
 

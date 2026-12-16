@@ -37,10 +37,10 @@ out = fastsar.form_sentinel1('S1A_IW_RAW__0SDV_....SAFE', orbit='S1A_OPER_AUX_PO
                              grid='ground', spacing=(10.0, 5.0), backend='cuda',
                              aux_cal=cal, aux_ins=ins, aux_pp1=pp1,
                              dem=fastsar.products.read_dem(tiles), image='scene.npy')
-fastsar.tops.write_ground(out, 'scene', formats=('sicd', 'geotiff'))
+fastsar.tops.write_ground('scene', out, formats=('sicd', 'geotiff'))
 
 slcs = fastsar.form_sentinel1(safe, orbit=poeorb, swaths=['IW2'], grid='slc')    # or annotation=<ESA SLC file>
-fastsar.tops.write_slc(slcs[0], 'iw2_burst0')
+fastsar.tops.write_slc('iw2_burst0', slcs[0])
 ```
 
 - `path`: the `.SAFE` directory of a Level-0 product, its zip, or one measurement `.dat` file. `orbit`: ESA's

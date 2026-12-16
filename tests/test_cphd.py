@@ -302,9 +302,9 @@ def test_form_cphd_moving_srp():
     # it came, and there is no Radiometric block. The slant plane is for spotlight collections; tests/test_moving.py
     # has the other options (nothing is written here)
     for name, kw in (('uniform', {}), ('taylor', dict(weighting='taylor'))):
-        ref = fastsar.form_cphd('strip.cphd', backend='cpu', extent=(60.0, 50.0), azimuth_window=name,
-                                window=name == 'taylor',
-                                _plan=lambda g: dict(fit_patch=True))    # process_cphd's patch, for the same rounding
+        ref = fastsar.cphd._form_cphd('strip.cphd', backend='cpu', extent=(60.0, 50.0), azimuth_window=name,
+                                      window=name == 'taylor',
+                                      _plan=lambda g: dict(fit_patch=True))    # process_cphd's patch, for the same rounding
         po = fastsar.process_cphd('strip.cphd', backend='cpu', extent=(60.0, 50.0), **kw)
         assert po['mode'] == 'moving' and po['plane'] == 'ground' and po['weighting'] == name and po['autofocus'] is None
         assert po['baseband'] and po['window'] == (name, name) and po['image'].shape == img.shape

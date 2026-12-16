@@ -37,9 +37,9 @@ For arbitrary points, bistatic geometry or a DEM surface use fastsar.backproject
 """
 import ctypes
 import os
-import sys
 
 import numpy as np
+from . import _warnings
 from . import memory as _mem
 
 C = 299792458.0
@@ -406,7 +406,9 @@ class ExactFormer:
     complex64 image [nx, ny]. ant [P, 3] antenna phase centers (monostatic), fmin, df, K the frequency samples,
     ref [P] the range each pulse is referenced to (default |ant|, the distance to the origin), center a point the
     grid is centered on (default the origin). interp 'cubic' (default) or 'linear'; upsample the range
-    oversampling (default 8); chunk the pulses range compressed at a time.
+    oversampling (default 8); chunk the pulses range compressed at a time. backend: 'auto', 'cpu', 'cuda', 'jax'
+    ('tpu' runs the jax program) or 'metal' (Apple GPUs; experimental, with an ExperimentalWarning, and never chosen
+    by 'auto').
 
     The tile size is chosen per former from the predicted error of the range expansion (module docstring) and kept
     as former.tile (TX, TY), with the prediction as former.predicted_error_db. One former must not be called from
@@ -460,11 +462,9 @@ class ExactFormer:
         self.cubic = interp == 'cubic'
         self.upsample = 8 if upsample is None else _integer(upsample, 'upsample', 1)
         self.chunk = _integer(chunk, 'chunk', 1)
-        b = _backend(backend)
-        if backend == 'auto' and b == 'cpu' and sys.platform == 'darwin':
-            from . import metal
-            if metal.available():
-                b = 'metal'                                  # Apple GPUs: the exact kernel through Metal
+        b = _backend(backend)                                # 'auto' never takes Metal, which is experimental
+        if b == 'metal':
+            _warnings.experimental('metal')
         self.backend = 'jax' if b == 'tpu' else b
         self.fmin, self.df, self.window = fmin, df, window
         self.nfft = 1 << int(np.ceil(np.log2(self.upsample * self.K)))
@@ -537,7 +537,7 @@ class ExactFormer:
             warnings.warn(f'ExactFormer: at {rmin:.0f} m from the antenna, even {self.tx} by {self.ty} pixel tiles leave a '
                           f'predicted phase error of {phase:.1e} rad ({self.predicted_error_db:.1f} dB) from the range '
                           'expansion; fastsar.backproject on fastsar.plane_points of the grid is exact at any range',
-                          UserWarning, stacklevel=3)
+                          _warnings.FastSARWarning, stacklevel=3)
 
     # ---------------------------------------------------------------- CUDA
     def _setup_cuda(self):

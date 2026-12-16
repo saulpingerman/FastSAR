@@ -14,8 +14,10 @@ import os
 import threading
 import warnings
 
+from ._warnings import FastSARWarning
 
-class MemoryWarning(UserWarning):
+
+class MemoryWarning(FastSARWarning):
     """FastSAR fell back to a slower path because the device or host lacked memory."""
 
 

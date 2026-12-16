@@ -6,6 +6,7 @@ Using FastSAR:
 - [Product options](product-options.md): area, plane, autofocus, weighting, SICD and SIDD output
 - [Several collections of one scene](stack.md): a common grid, registration, the average, coherence and change
 - [API reference](api.md)
+- [Versioning, deprecation and experimental features](versioning.md), with the changes of 0.5.0
 - [Real data](real-data.md): the CPHD reader (frequency and time-of-arrival domains), Umbra, Capella and ICEYE
   collections, NISAR, Sentinel-1, ALOS PALSAR (stripmap and ScanSAR), ERS and RADARSAT-1 raw data
 - [Sentinel-1 IW and EW](sentinel1.md): whole datatakes from Level-0 on a ground plane or ESA's SLC grid, beta

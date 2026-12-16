@@ -19,6 +19,8 @@ import math
 
 import numpy as np
 
+from . import _warnings
+
 C = 299792458.0
 # JAX is imported by the functions that build or run its programs (make_pfa, arrays): the geometry, the distortion
 # model, the kernel tables and the C++ and CUDA kernels of this module serve fastsar.quick without it
@@ -315,7 +317,7 @@ def geometry(col, nx, ny, spx, spy, taps=16, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0
         warnings.warn(f"polar format: the grid's range axis e2 is {abs(np.degrees(np.arctan(tmid))):.1f} degrees from the "
                       f"mid-aperture line of sight in the image plane; the polar raster is taken about e2 and the image degrades "
                       f"quickly with this angle. Rotate the grid so that e2 points along the line of sight (the vendors' image "
-                      f"grids do), or use algorithm='ffbp' or 'bp'", UserWarning, stacklevel=3)
+                      f"grids do), or use algorithm='ffbp' or 'bp'", _warnings.FastSARWarning, stacklevel=3)
     p = np.arange(P)
     m = taps // 2
     rev = t[-1] < t[0]                              # pulses are taken in the order of increasing t
@@ -360,7 +362,7 @@ def geometry(col, nx, ny, spx, spy, taps=16, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0
     if nkr > nfy:                                             # a band wider than the grid resolves: its center is kept
         import warnings
         warnings.warn(f'polar format: the range band ({nkr} samples) exceeds the {nfy}-sample raster of the grid; the central '
-                      f'{nfy} are kept, so the range resolution is limited by the pixel spacing', UserWarning, stacklevel=3)
+                      f'{nfy} are kept, so the range resolution is limited by the pixel spacing', _warnings.FastSARWarning, stacklevel=3)
         kr_min += ((nkr - nfy) // 2) * dkr
         nkr = nfy
         kr_max = kr_min + (nkr - 1) * dkr
@@ -373,7 +375,7 @@ def geometry(col, nx, ny, spx, spy, taps=16, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0
         import warnings
         warnings.warn(f'polar format: the azimuth band of the aperture ({nka} samples) exceeds the {nfx}-sample raster of '
                       f'the grid; the central {nfx} are kept, so the azimuth resolution is limited by the pixel spacing '
-                      '(a finer spacing or a shorter aperture keeps the whole band)', UserWarning, stacklevel=3)
+                      '(a finer spacing or a shorter aperture keeps the whole band)', _warnings.FastSARWarning, stacklevel=3)
         ka_lo += ((nka - nfx) // 2) * dka
         nka = nfx
     scale = C / (4.0 * math.pi * ur_r * col.df)

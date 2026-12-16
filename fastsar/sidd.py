@@ -27,7 +27,9 @@ import numpy as np
 from . import _xp
 from . import remap as _remap
 
-__all__ = ['shadows_down', 'orient', 'to_display', 'write_sidd']
+__all__ = ['shadows_down', 'orient', 'to_display', 'write_sidd', 'SIDDMetadata']
+
+from ._siddxml import SIDD as SIDDMetadata  # noqa: E402  (the type of the SIDD metadata write_sidd returns)
 
 _UP = np.array([0.0, 0.0, 1.0])                                   # the local frame's vertical
 
@@ -239,7 +241,7 @@ def write_sidd(path, out, *, remap='nrl', remap_args=None, valid=None, shadows_d
     while the projection stays the product's own. product_class, product_type: ProductCreation's (default
     'Detected Image', none). extensions: a dict of names and values written as ProductCreationExtension parameters.
 
-    -> the metadata written (fastsar._siddxml.SIDD: attribute access by the XML's element names)."""
+    -> the metadata written (SIDDMetadata: attribute access by the XML's element names)."""
     from datetime import datetime, timezone
     from . import __version__, products, _nitf, _sicdxml, _siddxml
     from .io import local_to_ecf, ecf_to_geodetic

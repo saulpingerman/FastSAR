@@ -82,7 +82,7 @@ import time
 
 import numpy as np
 
-from . import _xp, memory, planes, weighting as _weighting
+from . import _xp, _warnings, memory, planes, weighting as _weighting
 
 __all__ = ['process_cphd']
 
@@ -98,7 +98,7 @@ def _choice(name, value, allowed):
 def process_cphd(cphd, output=None, *, product='sicd', area='tasked', plane=None, autofocus=None, weighting=None,
                  remap='nrl', remap_args=None, spacing=None, extent=None, sicd=None, mode='auto', backend='auto',
                  precision='float32', shadows_down=True, nesz_db=None, scene_sigma0_db=-10.0, black_sigma0_db=-10.0,
-                 height=None, channel=0, troposphere=None, reader_options=None, target_db=-40.0,
+                 height=None, channel=0, troposphere='auto', reader_options=None, target_db=-40.0,
                  dem=None, geoid=None, grid=None, fill=False):
     """Form the image of a CPHD collection and write it as a SICD or a SIDD (see the module docstring).
 
@@ -161,11 +161,12 @@ def process_cphd(cphd, output=None, *, product='sicd', area='tasked', plane=None
     notes, ...), with product, area, weighting, autofocus (the mode run), autofocus_info, radiometric (for a SICD:
     the content of its Radiometric block, fastsar.rgiqe.calibration's dict, or None when the collection supports
     none; notes says which), timing (seconds of each
-    stage), and, when written, path and metadata (fastsar._sicdxml.SICD or fastsar._siddxml.SIDD). The image of a SIDD product is
+    stage), and, when written, path and metadata (io.SICDMetadata or sidd.SIDDMetadata). The image of a SIDD product is
     the detected amplitude (float32) on the product's own grid; the remap and the layout are applied when the file
     is written, and fastsar.sidd.to_display(out, out['remap'], **out['remap_args']) gives the same display values."""
     from .api import _backend
-    from .cphd import form_cphd
+    from .cphd import _form_cphd
+    troposphere = _warnings.troposphere(troposphere, 'auto', 'process_cphd')
     backend = _backend(backend)
     _choice('product', product, ('sicd', 'sidd'))
     _choice('plane', plane, (None, 'slant', 'ground'))
@@ -395,10 +396,10 @@ def process_cphd(cphd, output=None, *, product='sicd', area='tasked', plane=None
         return dict(spacing=sp, bounds=(f[0] - m * sp[0], f[1] + m * sp[0], f[2] - m * sp[1], f[3] + m * sp[1]),
                     window=wt == 'taylor')
 
-    out = form_cphd(cphd, sicd, mode=mode, backend=backend, channel=channel, height=height, precision=precision,
-                    target_db=target_db, troposphere=troposphere, reader_options=reader_options, axes='auto',
-                    extent=extent, grid=grid,
-                    aperture='auto' if spacing is None else 'full', _plan=plan)
+    out = _form_cphd(cphd, sicd, mode=mode, backend=backend, channel=channel, height=height, precision=precision,
+                     target_db=target_db, troposphere=troposphere, reader_options=reader_options, axes='auto',
+                     extent=extent, grid=grid,
+                     aperture='auto' if spacing is None else 'full', _plan=plan)
     lap('form')
     timing['read'] = st['read'] - st['start']                        # the file, to the phase history in memory
     timing['form'] -= timing['read']
@@ -697,7 +698,7 @@ def _spotlight(out, st, product, area, spacing, lap, cuda, jaxdev=False, black_s
             release = memory.cuda_release
         if place['ground'] == 'device':
             out['image'] = _xp.device(out['image'], 'cuda')
-    planes.deramp(out, _cuda=cuda, _jax=jaxdev)
+    planes._deramp(out, _cuda=cuda, _jax=jaxdev)
     lap('baseband', out['image'])
     if st.get('dem') is not None:                                    # the terrain's defocus, before any estimate
         from . import terrain
@@ -746,8 +747,8 @@ def _spotlight(out, st, product, area, spacing, lap, cuda, jaxdev=False, black_s
         out['notes'].append(f"spacing {sp[0]:.3f} x {sp[1]:.3f} m is coarser than the band of the data allows "
                             f"({1 / s['ba']:.3f} x {1 / s['br']:.3f} m): the image is aliased")
     ground = {k: out[k] for k in ('origin', 'e1', 'e2', 'spx', 'spy')}
-    sl = planes.to_slant(out, sp, st.get('slant_bounds'), margin=mg, valid=valid,
-                         **({'_cuda' if cuda else '_jax': dict(mid=place['mid'], out=place['slant'])} if place else {}))
+    sl = planes._to_slant(out, sp, st.get('slant_bounds'), margin=mg, valid=valid,
+                          **({'_cuda' if cuda else '_jax': dict(mid=place['mid'], out=place['slant'])} if place else {}))
     out['image'] = None                                              # the caller's dict too: the ground image is freed
     del out, valid
     release()
@@ -761,13 +762,13 @@ def _spotlight(out, st, product, area, spacing, lap, cuda, jaxdev=False, black_s
             ramp = np.exp(-2j * np.pi * k0 * a).astype(np.complex64)[:, None]
         if jaxdev:                                                   # the ramps with the image's blocks, as below
             img, sl['image'] = [sl['image']], None                   # given up: a device image is freed as its slabs go
-            sl['image'] = _weighting.sva(img, 2, _jax=(
+            sl['image'] = _weighting._sva(img, 2, _jax=(
                 ramp, ramp.conj() if ramp is not None and product == 'sicd' else None, place['slant']))
         elif cuda:                                                   # the ramps on the device, with the image's blocks
             import cupy
             if ramp is not None:
                 ramp = (cupy.asarray(ramp), cupy.asarray(ramp.conj()) if product == 'sicd' else None)
-            sl['image'] = _weighting.sva(sl['image'], 2, inplace=True, _cuda=(ramp,))
+            sl['image'] = _weighting._sva(sl['image'], 2, inplace=True, _cuda=(ramp,))
         else:
             if ramp is not None:
                 ramp = _xp.module(sl['image']).asarray(ramp)
@@ -791,7 +792,7 @@ def _spotlight(out, st, product, area, spacing, lap, cuda, jaxdev=False, black_s
                            'filtered before it is resampled, and speckle aliases')
     if slant_sidd:
         # a slant-plane SIDD: the detected slant image on square pixels of its own plane, over the slant rectangle
-        g = planes.regrid(sl, px, sbounds, **(
+        g = planes._regrid(sl, px, sbounds, **(
             {'_cuda' if cuda else '_jax': dict(mid=place['ground_mid'], out=place['product'])} if place else {}))
         del sl
         if _xp.kind(g['image']) == 'jax':
@@ -802,7 +803,7 @@ def _spotlight(out, st, product, area, spacing, lap, cuda, jaxdev=False, black_s
         lap('regrid', g['image'])
         return g, tight
     o = ground['origin'] + mg * ground['spx'] * ground['e1'] + mg * ground['spy'] * ground['e2']
-    g = planes.to_ground(sl, o, ground['e1'], ground['e2'], px, shape, **(
+    g = planes._to_ground(sl, o, ground['e1'], ground['e2'], px, shape, **(
         {'_cuda' if cuda else '_jax': dict(mid=place['ground_mid'], out=place['product'])} if place else {}))
     del sl
     if _xp.kind(g['image']) == 'jax':

@@ -3,6 +3,12 @@
 Bug reports, questions and pull requests are welcome. Please open an issue first for a change that touches a
 kernel or the public API, so the approach can be agreed before the code is written.
 
+The public API is what [docs/versioning.md](docs/versioning.md) says it is. `tests/test_api_surface.py` compares it
+with a committed snapshot and checks the signatures written in `docs/api.md`, so a change to it fails the tests
+until it is deliberate: then `python tests/test_api_surface.py --update` rewrites the snapshot, `docs/api.md` gets
+the new signature, and the changelog says what changed. A change that could break a caller is deprecated first,
+with a shim that keeps the old call working and warns (`fastsar._warnings`).
+
 ## Development setup
 
 ```bash

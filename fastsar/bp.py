@@ -384,8 +384,8 @@ _cpu_block_lib = None
 def _cpu_blocks():
     global _cpu_block_lib
     if _cpu_block_lib is None:
-        from ._build import shared_object
-        so = shared_object('bp_cpu_blocks', _CPU_BLOCK_SRC, os.environ.get('FFBP_CPU_FLAGS', '-O3 -march=native').split()
+        from ._build import shared_object, cpu_flags_env
+        so = shared_object('bp_cpu_blocks', _CPU_BLOCK_SRC, (cpu_flags_env() or '-O3 -march=native').split()
                            + ['-fno-math-errno', '-fno-trapping-math'])
         L = ctypes.CDLL(so)
         f32 = np.ctypeslib.ndpointer(np.float32, flags='C_CONTIGUOUS')
@@ -404,8 +404,8 @@ _cpu_lib = None
 def _cpu():
     global _cpu_lib
     if _cpu_lib is None:
-        from ._build import shared_object
-        so = shared_object('bp_cpu', _CPU_SRC, os.environ.get('FFBP_CPU_FLAGS', '-O3 -march=native').split())
+        from ._build import shared_object, cpu_flags_env
+        so = shared_object('bp_cpu', _CPU_SRC, (cpu_flags_env() or '-O3 -march=native').split())
         L = ctypes.CDLL(so)
         f32 = np.ctypeslib.ndpointer(np.float32, flags='C_CONTIGUOUS')
         f64 = np.ctypeslib.ndpointer(np.float64, flags='C_CONTIGUOUS')

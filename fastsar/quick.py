@@ -70,6 +70,7 @@ import time
 import numpy as np
 
 from . import io
+from . import _warnings
 
 __all__ = ['quicklook', 'write_png', 'read_png']
 
@@ -456,6 +457,9 @@ def _collection(cphd, size=2048, resolution=None, extent=None, channel=0, reader
     if bad:
         raise ValueError(f'reader_options: {", ".join(bad)} not among troposphere, phase_sign, ref_freq, '
                          'drop_flagged, regrid_tol (io.read_cphd)')
+    if 'troposphere' in opts:
+        opts['troposphere'] = _warnings.troposphere(opts['troposphere'], 'auto', "quicklook's reader_options",
+                                                    true_means='file')
     timing, notes = {}, []
     t0 = time.perf_counter()
     with reading(cphd, 'CPHD file', wrap=False):
@@ -466,7 +470,7 @@ def _collection(cphd, size=2048, resolution=None, extent=None, channel=0, reader
         timing['plan'] = time.perf_counter() - t0
         t0 = time.perf_counter()
         col, meta = io._read_cphd(cphd, None, plan['channel'], True, opts.get('regrid_tol', 1e-3),
-                                  opts.get('drop_flagged', False), opts.get('troposphere'), opts.get('phase_sign'),
+                                  opts.get('drop_flagged', False), opts.get('troposphere', 'auto'), opts.get('phase_sign'),
                                   opts.get('ref_freq'), plan['pulses'], plan['samples'], reader=r,
                                   device=backend == 'cuda')
     timing['read'] = time.perf_counter() - t0
@@ -582,7 +586,7 @@ def _geometry(ant, fmin, df, K, nx, ny, spx, spy, e1, e2, correct, ov=OVERSAMPLE
         warnings.warn(f"polar format: the grid's range axis e2 is {abs(math.degrees(math.atan(float(t[P // 2])))):.1f} "
                       'degrees from the mid-aperture line of sight in the image plane; the polar raster is taken about '
                       'e2 and the image degrades quickly with this angle. Rotate the grid so that e2 points along the '
-                      "line of sight (the vendors' image grids do), or use algorithm='ffbp' or 'bp'", UserWarning,
+                      "line of sight (the vendors' image grids do), or use algorithm='ffbp' or 'bp'", _warnings.FastSARWarning,
                       stacklevel=4)
     f = fmin + df * np.arange(K)
     fc = fmin + (K // 2) * df
@@ -641,7 +645,7 @@ def _geometry(ant, fmin, df, K, nx, ny, spx, spy, e1, e2, correct, ov=OVERSAMPLE
             import warnings
             warnings.warn(f'polar format: the range band ({nkr} samples) exceeds the {nfy}-sample raster of the grid; '
                           f'the central {nfy} are kept, so the range resolution is limited by the pixel spacing',
-                          UserWarning, stacklevel=4)
+                          _warnings.FastSARWarning, stacklevel=4)
         kr_min += ((nkr - nfy) // 2) * dkr
         nkr = nfy
     kr = kr_min + dkr * np.arange(nkr)
@@ -656,7 +660,7 @@ def _geometry(ant, fmin, df, K, nx, ny, spx, spy, e1, e2, correct, ov=OVERSAMPLE
             import warnings
             warnings.warn(f'polar format: the azimuth band of the aperture ({nka} samples) exceeds the {nfx}-sample '
                           'raster of the grid; the central ones are kept, so the azimuth resolution is limited by the '
-                          'pixel spacing (a finer spacing or a shorter aperture keeps the whole band)', UserWarning,
+                          'pixel spacing (a finer spacing or a shorter aperture keeps the whole band)', _warnings.FastSARWarning,
                           stacklevel=4)
         ka_lo += ((nka - nfx) // 2) * dka
         nka = nfx

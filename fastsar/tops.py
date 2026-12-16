@@ -17,9 +17,29 @@ rest by block of pixels. On the SLC grid the image is in ESA's phase convention 
 and compares with ESA's SLC pixel by pixel."""
 import numpy as np
 
+from . import _warnings
 from . import sentinel1 as s1
 
+__all__ = ['form_sentinel1', 'BurstFormer', 'ground_burst', 'slc_burst', 'native_grid', 'annotation_grid',
+           'zero_doppler_grid', 'grid_heights', 'radiometry', 'noise_floor', 'slc_doppler', 'slc_sicd',
+           'write_ground', 'write_slc']
+
 C = 299792458.0
+BACKENDS = ('auto', 'cpu', 'cuda')      # the backends Sentinel-1 bursts form on
+
+
+def _burst_backend(backend, what):
+    """The backend of a burst former, 'cpu' or 'cuda': 'auto' takes the GPU where CuPy has one, else the CPU (a TPU
+    host's included). The jax and tpu backends have no burst former in this release (planned for 1.1), and are
+    refused with a ValueError that says so."""
+    from .api import _resolved, BACKENDS as ALL
+    if backend in ('jax', 'tpu'):
+        raise ValueError(f"{what}: Sentinel-1 bursts form on the 'cpu' and 'cuda' backends only; the {backend} backend "
+                         "has no burst former in this release (planned for FastSAR 1.1). On a TPU VM use backend='cpu'")
+    if backend == 'metal' or backend not in ALL:
+        raise ValueError(f"{what}: backend must be one of {', '.join(map(repr, BACKENDS))}, not {backend!r}")
+    b = _resolved(backend)
+    return b if b in ('cpu', 'cuda') else 'cpu'
 
 
 def _on_threads(fn, n, chunk, align=1, offset=0):
@@ -74,10 +94,7 @@ class BurstFormer:
     def __init__(self, col, meta, *, backend='auto', bandwidth=None, window=None, range_hamming=None, antenna_length=12.3,
                  moving_receiver=True, doppler_shift=True, upsample=8, precision='float32'):
         from . import bp
-        from .api import _backend
-        backend = _backend(backend)
-        if backend not in ('cpu', 'cuda'):
-            raise ValueError(f"BurstFormer runs on 'cpu' or 'cuda', not {backend!r}")
+        backend = _burst_backend(backend, 'BurstFormer')
         if precision not in ('float32', 'float64') or (precision == 'float64' and backend != 'cpu'):
             raise ValueError("precision is 'float32', or 'float64' on 'cpu'")
         self.backend, self.precision = backend, precision
@@ -269,8 +286,10 @@ def slc_burst(col, meta, points, *, ranges=None, backend='auto', bandwidth=None,
     sentinel1.DN_SCALE^2 (237 in IW, 543 in EW: the dn and, at absoluteCalibrationConstant 1, the betaNought of
     ESA's calibration annotation), by radiometry (aux_pp1, ESA's AUX_PP1: the processor's gain of each beam; nadir:
     sentinel1.range_gain's); otherwise the image keeps the elevation pattern and its own gain.
-    Either way the loss of the steered beam toward the burst's ends is taken out (radiometry: descalloping)."""
+    Either way the loss of the steered beam toward the burst's ends is taken out (radiometry: descalloping).
+    backend: 'cpu', 'cuda' or 'auto' (the jax and tpu backends are refused: no burst former in this release)."""
     from .bp import backproject
+    backend = _burst_backend(backend, 'slc_burst')
     beam = s1.tops_beam(meta, bandwidth=bandwidth, window=window, antenna_length=antenna_length,
                         moving_receiver=moving_receiver, doppler_shift=doppler_shift)
     S = _range_hamming(col['S'], range_hamming)
@@ -722,7 +741,7 @@ def _reframe(col, meta, frame):
 
 
 def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=None, grid='ground', spacing=(10.0, 5.0),
-                   height=None, backend='auto', window=None, range_hamming=None, troposphere=None, annotation=None, quicklook=None,
+                   height=None, backend='auto', window=None, range_hamming=None, troposphere='auto', annotation=None, quicklook=None,
                    keep_image=True, image=None, progress=None, aux_cal=None, aux_ins=None, overlap='select', strip=1024,
                    dem=None, aux_pp1=None, nadir=None, noise=False):
     """Sentinel-1 IW or EW bursts from a Level-0 product (path as io.read_sentinel1) formed by exact backprojection
@@ -766,7 +785,15 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
     loop, of which select, profiles, kernel, gain, assemble)), bursts, burst_ids, regions (each burst's pixel box
     and seconds), notes).
     swaths: subswath names (default all); bursts: (name, index) pairs (default every complete burst).
-    troposphere: default 'model' on the ground grid and None on the SLC grid (ESA's SLCs keep it)."""
+    troposphere: 'auto' (default) removes a standard atmosphere's delay on the ground grid and none on the SLC grid
+    (ESA's SLCs keep it); 'model' removes it on both, False on neither. (None, which meant 'auto', is deprecated.)
+    backend: 'cpu', 'cuda' or 'auto' (the GPU where CuPy has one, else the CPU). The jax and tpu backends have no
+    burst former in this release (planned for 1.1) and are refused with a ValueError; on a TPU VM use 'cpu'."""
+    backend = _burst_backend(backend, 'form_sentinel1')
+    troposphere = _warnings.troposphere(troposphere, 'auto', 'form_sentinel1')
+    if troposphere not in ('auto', 'model', False):
+        raise ValueError(f"troposphere must be 'auto', 'model' or False for Sentinel-1 (Level-0 states no delay of its "
+                         f"own), not {troposphere!r}")
     if aux_cal is not None and not isinstance(aux_cal, dict):
         aux_cal = s1.read_aux_cal(aux_cal)
     if aux_ins is not None and not isinstance(aux_ins, dict):
@@ -785,7 +812,7 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
         raise ValueError(f"grid must be 'ground' or 'slc', got {grid!r}")
     if overlap not in ('select', 'sum'):
         raise ValueError(f"overlap must be 'select' or 'sum', got {overlap!r}")
-    tropo = troposphere if troposphere is not None else ('model' if grid == 'ground' else None)
+    tropo = ('model' if grid == 'ground' else False) if troposphere == 'auto' else troposphere
     listing = [b for b in io.sentinel1_bursts(path, polarization) if b['name'] in s1.ESA_PROCESSING and b['complete']
                and (swaths is None or b['name'] in swaths) and (bursts is None or (b['name'], b['index']) in set(map(tuple, bursts)))]
     if not listing:
@@ -1092,15 +1119,19 @@ def _ground_bandwidth(metas, center, e1, e2, height=0.0):
     return (B / vg, 2.0 * Br / C * abs(float(u @ e2)))
 
 
-def write_ground(out, path, *, formats=('sicd',), geotiff_spacing=None, crs=None):
-    """Write form_sentinel1's ground product (grid 'ground', keep_image=True): 'sicd' a SICD of the complex image on
+@_warnings.path_first
+def write_ground(path, out, *, formats=('sicd',), geotiff_spacing=None, crs=None):
+    """Write form_sentinel1's ground product `out` (grid 'ground', keep_image=True): 'sicd' a SICD of the complex image on
     its plane (fastsar.products.write_sicd: Grid.Type PLANE; one center of aperture time for the image, so SICD's
     range-Doppler projection is exact on the plane and approximate off it), 'geotiff' the amplitude resampled to a
     north-up map (products.geocode_image; crs default the scene's UTM zone), and always a JSON sidecar (path +
-    '.json') with the bursts, the tiles' burst choice, the corrections and the notes. path without extension.
+    '.json') with the bursts, the tiles' burst choice, the corrections and the notes. path without extension; it
+    comes first, as in the other writers (write_ground(out, path), the order before 0.5.0, is deprecated).
     -> list of the files written."""
     import json
+    import os
     from . import products
+    path = os.fspath(path)
     if out.get('image') is None:
         raise ValueError('the product holds no image: form it with keep_image=True')
     files = []
@@ -1170,7 +1201,7 @@ def _polyfit2(x, y, v, n0, n1):
 
 
 def slc_sicd(result):
-    """SICD metadata (fastsar._sicdxml.SICD) of one burst of form_sentinel1(grid='slc'), and its image as the SICD
+    """SICD metadata (io.SICDMetadata) of one burst of form_sentinel1(grid='slc'), and its image as the SICD
     array [rows, cols] = [samples, lines]: Grid.Type RGZERO with the RMA block's INCA parameters. Rows run along
     slant range, columns along zero-Doppler time (the view from above for a right-looking radar). The center of
     aperture time of a pixel is when the steered beam center crosses it (TimeCOAPoly), its Doppler centroid then the
@@ -1263,8 +1294,10 @@ def slc_sicd(result):
     return sm, img.T, dict(time_coa_s=e_t, doppler_hz=e_f, drsf=e_d)
 
 
-def write_slc(result, path, *, formats=('sicd',), meta=None, height=0.0):
-    """Write one burst of form_sentinel1(grid='slc') (an element of its list). 'sicd': path + '.nitf', a SICD on the
+@_warnings.path_first
+def write_slc(path, result, *, formats=('sicd',), meta=None, height=0.0):
+    """Write one burst of form_sentinel1(grid='slc') (`result`, an element of its list) to `path` without extension
+    (write_slc(result, path), the order before 0.5.0, is deprecated). 'sicd': path + '.nitf', a SICD on the
     burst's grid of slant range by zero-Doppler time (slc_sicd; RGZERO with the INCA parameters and the TOPS Doppler
     centroid as DeltaKCOAPoly). 'geotiff': path + '.tif', the complex image (complex64, lines down the rows, samples
     across) with ground control points at the grid's points every 64 lines and 256 samples; needs rasterio. Always a
@@ -1272,7 +1305,9 @@ def write_slc(result, path, *, formats=('sicd',), meta=None, height=0.0):
     range time, sampling rate, the burst and its ID, the processing, the radiometry, and the deramp of slc_doppler).
     meta: the burst's reader meta when the result does not carry it. -> list of the files written."""
     import json
+    import os
     from .io import ecf_to_geodetic, local_to_ecf
+    path = os.fspath(path)
     img = np.asarray(result['image'], np.complex64)
     g = result['grid']
     meta = result.get('meta') if meta is None else meta

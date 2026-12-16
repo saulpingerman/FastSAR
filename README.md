@@ -175,6 +175,9 @@ float32 programs on a TPU or any JAX device.
 ## Documentation
 
 [docs/README.md](https://github.com/saulpingerman/FastSAR/blob/main/docs/README.md) lists every page; start with the [processing chain](https://github.com/saulpingerman/FastSAR/blob/main/docs/processing-chain.md).
+[Versioning](https://github.com/saulpingerman/FastSAR/blob/main/docs/versioning.md) says what the public API is, what a
+release may change, how deprecations work and what "experimental" means; it lists the changes of 0.5.0 and the line to
+write instead of each.
 Measurement records are in [sar-accel-study](https://github.com/saulpingerman/sar-accel-study). To cite FastSAR, use
 [CITATION.cff](https://github.com/saulpingerman/FastSAR/blob/main/CITATION.cff).
 

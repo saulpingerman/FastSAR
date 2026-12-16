@@ -81,13 +81,14 @@ import scipy.fft as sfft
 
 from . import _xp, planes
 from . import autofocus as af
+from ._warnings import FastSARWarning
 
 C = 299792458.0
 
 __all__ = ['TerrainWarning', 'as_dem', 'phase_error', 'coefficients', 'heights', 'surface_points', 'focus']
 
 
-class TerrainWarning(UserWarning):
+class TerrainWarning(FastSARWarning):
     """A DEM that does not agree with the collection's own scene height, or does not cover the scene."""
 
 

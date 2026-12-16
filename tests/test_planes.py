@@ -60,7 +60,7 @@ def scene(request, tmp_path_factory):
         got['b'] = planes.sampling(fr, g['ant'], (g['fmin'], g['fmin'] + (g['S'].shape[1] - 1) * g['df']), pts,
                                    g['e1'], g['e2'])
         return dict(spacing=(0.96 / got['b']['bx'], 0.96 / got['b']['by']), bounds=(-85, 85, -85, 85))
-    out = fastsar.form_cphd(path, axes='los', window=False, backend='cpu', _plan=plan)
+    out = fastsar.cphd._form_cphd(path, axes='los', window=False, backend='cpu', _plan=plan)
     tg = io.ecf_to_local(sim.to_ecf(TG, LAT, LON, H0, HEADING), out['meta'])
     return dict(out=out, b=got['b'], tg=tg, left=left, fr=planes._frame(out))
 
@@ -214,7 +214,7 @@ def test_unambiguous_extent(tmp_path):
     def plan(g):
         got.update(g)
         return dict(spacing=(0.4, 0.4), bounds=(-150.0, 150.0, -30.0, 30.0))
-    o = fastsar.form_cphd(path, axes='los', window=False, backend='cpu', _plan=plan)
+    o = fastsar.cphd._form_cphd(path, axes='los', window=False, backend='cpu', _plan=plan)
     K = got['S'].shape[1]
     ua, ur = planes.unambiguous(got['ant'], got['center'], got['e1'], got['e2'], got['fmin'] + (K - 1) * got['df'],
                                 got['df'])
@@ -414,21 +414,21 @@ def test_small_gpu_gives_the_same_images(need, monkeypatch):
     def chain(put, cuda=None):
         """(baseband image, slant image, ground image, detected ground image), as host arrays."""
         o = dict(base, image=put(img.copy()))
-        planes.deramp(o, _cuda=cuda is not None)
+        planes._deramp(o, _cuda=cuda is not None)
         bb = _xp.host(o['image']).copy()
         kw = {} if cuda is None else dict(_cuda=dict(mid=cuda[0], out=cuda[1]))
-        sl = planes.to_slant(o, (0.45, 0.25), margin=10, valid=valid, **kw)
+        sl = planes._to_slant(o, (0.45, 0.25), margin=10, valid=valid, **kw)
         where = None if cuda is None else 'cupy' if cuda[1] == 'device' else 'numpy'
         assert cuda is None or (o['image'] is None and _xp.kind(sl['image']) == where)
         g = sl['ground']
         slant = _xp.host(sl['image']).copy()
         det = abs(cp.asarray(sl['image']))                           # the device's amplitude in every case
         det = dict(sl, image=det if _xp.kind(sl['image']) == 'cupy' else det.get())
-        bk = planes.to_ground(dict(sl), g['origin'], g['e1'], g['e2'], (g['spx'], g['spy']), g['shape'], **kw)
-        gd = planes.to_ground(det, g['origin'], g['e1'], g['e2'], 0.3, (400, 350), **kw)
+        bk = planes._to_ground(dict(sl), g['origin'], g['e1'], g['e2'], (g['spx'], g['spy']), g['shape'], **kw)
+        gd = planes._to_ground(det, g['origin'], g['e1'], g['e2'], 0.3, (400, 350), **kw)
         return bb, slant, _xp.host(bk['image']), _xp.host(gd['image'])
     ref = chain(cp.asarray)
-    assert planes.deramp(dict(base, image=img.copy()), _cuda=True)['image'].dtype == np.complex64
+    assert planes._deramp(dict(base, image=img.copy()), _cuda=True)['image'].dtype == np.complex64
     monkeypatch.setenv('FASTSAR_CUDA_BLOCK_MB', '0.25')
     assert _xp.cuda_block() == 1 << 16
     cases = [(cp.asarray, None)] + [(put, (mid, out)) for put in (cp.asarray, np.asarray)
@@ -469,19 +469,19 @@ def test_jax_images_on_the_host(path, need, monkeypatch):
     for mb in (None, '2'):
         if mb:
             monkeypatch.setenv('FASTSAR_JAX_BLOCK_MB', mb)
-        host = planes.deramp(dict(base, image=np.ascontiguousarray(img.T).T), _jax=True)       # a view, as a former's
+        host = planes._deramp(dict(base, image=np.ascontiguousarray(img.T).T), _jax=True)       # a view, as a former's
         same(host['image'], ref['image'], 'numpy')
         for src in ('numpy', 'jax'):
             for mid in ('host', 'device'):
                 for out in ('host', 'device'):
                     kind = 'numpy' if out == 'host' else 'jax'
                     o = dict(ref, image=_xp.host(ref['image']).copy() if src == 'numpy' else ref['image'])
-                    s2 = planes.to_slant(o, (0.45, 0.25), margin=10, valid=valid, _jax=dict(mid=mid, out=out))
+                    s2 = planes._to_slant(o, (0.45, 0.25), margin=10, valid=valid, _jax=dict(mid=mid, out=out))
                     same(s2['image'], sl['image'], kind)
                     assert o['image'] is None                        # given up, so that the device can free it
                     o = dict(det, image=_xp.host(det['image']).copy() if src == 'numpy' else det['image'])
-                    g2 = planes.to_ground(o, g['origin'], g['e1'], g['e2'], 0.3, (500, 440),
-                                          _jax=dict(mid=mid, out=out))
+                    g2 = planes._to_ground(o, g['origin'], g['e1'], g['e2'], 0.3, (500, 440),
+                                           _jax=dict(mid=mid, out=out))
                     same(g2['image'], gd['image'], kind)
 
 

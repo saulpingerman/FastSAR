@@ -57,6 +57,10 @@ import numpy as np
 
 from . import stripmap as sm
 from .memory import _env_number
+from . import _warnings
+
+__all__ = ['form_mosaic', 'form_stripmap', 'echoes_to_fx', 'stripmap_beam', 'straight_track', 'simulate',
+           'backproject', 'report_timing']
 
 C = 299792458.0
 
@@ -120,7 +124,8 @@ def simulate(p, ant, targets, amp=None, beam=None):
     return out
 
 
-def backproject(data, p, ant, points, compressed=False, rwin=None, awin=None, umax=1.0, beam=None, up=16, taps=8):
+@_warnings.positional_options('compressed', 'rwin', 'awin', 'umax', 'beam', 'up', 'taps')
+def backproject(data, p, ant, points, *, compressed=False, rwin=None, awin=None, umax=1.0, beam=None, up=16, taps=8):
     """stripmap.backproject on any track: exact time-domain backprojection in float64 at points [..., 3], with
     R = |x - a_p| and u = beam(pulses, x) (default stripmap_beam(p, ant)). The float64 reference for form_mosaic."""
     pts = np.asarray(points, np.float64)
@@ -676,7 +681,9 @@ def choose_buckets(counts, compile_cost, step=256):
     return out[::-1]
 
 
-def form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), patch=(128, 128), crop=0,
+@_warnings.positional_options('patch', 'crop', 'beam', 'umax', 'awin', 'pulses', 'margin', 'guard', 'backend', 'T',
+                              'levels', 'target_db', 'sub', 'wtol_db', 'exact', 'info', 'precision', 'amask')
+def form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), *, patch=(128, 128), crop=0,
                 beam=None, umax=1.0, awin=None, pulses=None, margin=None, guard=None, backend='cpu', T='auto',
                 levels='auto', target_db=-40.0, sub='auto', wtol_db=None, exact=False, info=None, precision='float32',
                 amask=False):
@@ -709,7 +716,7 @@ def form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
     info: a list to which a dict per patch is appended (center, pulse range, K, T, sub, levels, predicted error,
     number of weight terms)."""
     from scipy.interpolate import RectBivariateSpline
-    from .api import ImageFormer, Collect, _backend, _check_history, _check_positions, _check_grid
+    from .api import _MosaicFormer, Collect, _backend, _check_history, _check_positions, _check_grid
     from .ffbp2 import make_plan, pulse_plan
     backend = _backend(backend)
     missing = [k for k in ('S', 'fmin', 'df', 'ref') if k not in fx]
@@ -899,8 +906,8 @@ def form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
                     # recorded pulse for one inserted at a gap)
                     k = np.clip(np.searchsorted(idx, pul), 0, len(idx) - 1)
                     return wu(beam(lo + k, np.asarray(q) + c))
-            former = ImageFormer(af, f0, df, S.shape[1], px * s1, py * s2, spx / s1, spy / s2, e1, e2, backend=backend, precision=precision,
-                                 window=False, T=Tp, levels=nlev, aperture_weight=aw, padded=own)
+            former = _MosaicFormer(af, f0, df, S.shape[1], px * s1, py * s2, spx / s1, spy / s2, e1, e2, backend=backend, precision=precision,
+                                   window=False, T=Tp, levels=nlev, aperture_weight=aw, padded=own)
 
             def form(S_, former=former, idx=idx, n=len(af), s1=s1, s2=s2):
                 xp = _xp(S_)
@@ -1033,7 +1040,8 @@ def form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
     return out
 
 
-def form_stripmap(data, p, compressed=False, rwin=None, awin=None, umax=1.0, rows=None, cols=None, patch=(128, 128),
+@_warnings.positional_options('compressed', 'rwin', 'awin', 'umax', 'rows', 'cols', 'patch', 'crop', 'backend')
+def form_stripmap(data, p, *, compressed=False, rwin=None, awin=None, umax=1.0, rows=None, cols=None, patch=(128, 128),
                   crop=0, backend='cpu', **kw):
     """Patch-wise factorized backprojection of stripmap echoes on the straight track, on the zero-Doppler grid of
     stripmap.focus_stripmap (rows x along track, columns slant range r), which is the plane z = 0 of straight_track.

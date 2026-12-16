@@ -129,9 +129,9 @@ def test_default_product(strip):
     assert np.array_equal(same['image'], o['image'])
     plain = run(autofocus=False)
     for wt, p in (('uniform', plain), ('taylor', run(weighting='taylor'))):
-        ref = fastsar.form_cphd(name + '.cphd', backend='cpu', extent=EXT, azimuth_window=wt, window=wt == 'taylor',
-                                spacing=(p['spx'], p['spy']),
-                                _plan=lambda g: dict(fit_patch=True))    # process_cphd's patch, for the same rounding
+        ref = fastsar.cphd._form_cphd(name + '.cphd', backend='cpu', extent=EXT, azimuth_window=wt, window=wt == 'taylor',
+                                      spacing=(p['spx'], p['spy']),
+                                      _plan=lambda g: dict(fit_patch=True))    # process_cphd's patch, for the same rounding
         assert p['weighting'] == wt and p['window'] == (wt, wt) and p['autofocus'] is None and p['baseband']
         assert p['image'].shape == ref['image'].shape == o['image'].shape
         assert np.abs(np.abs(p['image']) - np.abs(ref['image'])).max() < 2e-3 * np.abs(ref['image']).max()
@@ -970,8 +970,8 @@ def test_stages_on_a_device_array(kind, focused):
     s = (np.arange(PL) - PL / 2) / (c.aperture / 2)
     tg, amp = scene()
     ms.collection('dev.cphd', tg, amp, P=PL, phase=5.0 * s ** 2)
-    o = fastsar.form_cphd('dev.cphd', backend='cpu', extent=LONG, azimuth_window='taylor',
-                          _plan=lambda g: dict(fit_patch=True))
+    o = fastsar.cphd._form_cphd('dev.cphd', backend='cpu', extent=LONG, azimuth_window='taylor',
+                                _plan=lambda g: dict(fit_patch=True))
     # the library's own copy to the device: on its CPU device an older JAX keeps the host buffer of xp.asarray, and
     # the host image is written in place below
     d = dict(o, image=_xp.device(o['image'], 'cuda' if kind == 'cupy' else 'jax'))
@@ -1067,8 +1067,8 @@ def test_jax_stages_in_blocks(focused, monkeypatch):
     s = (np.arange(PL) - PL / 2) / (c.aperture / 2)
     tg, amp = scene()
     ms.collection('blk.cphd', tg, amp, P=PL, phase=5.0 * s ** 2)
-    o = fastsar.form_cphd('blk.cphd', backend='cpu', extent=LONG, azimuth_window='taylor',
-                          _plan=lambda g: dict(fit_patch=True))
+    o = fastsar.cphd._form_cphd('blk.cphd', backend='cpu', extent=LONG, azimuth_window='taylor',
+                                _plan=lambda g: dict(fit_patch=True))
     o['image'][:90, :30] = 0
     nx, ny = o['image'].shape
     kw = dict(band=moving.band(dict(o, bandwidth=(2 * c.dsin / c.lam, 1.0))), block=192)
@@ -1099,7 +1099,7 @@ def test_jax_stages_in_blocks(focused, monkeypatch):
     gc.collect()
     sizes.clear()                                                    # from here on the image is on the host
     img = o['image'].copy()
-    via = moving.baseband(dict(o, image=img), _jax=True)
+    via = moving._baseband(dict(o, image=img), _jax=True)
     assert via['image'] is img
     same(img, ref, 'numpy')
     with af._via_jax():

@@ -509,7 +509,7 @@ def _line_orbit(path):
 def test_slc_burst_and_deramp(tops, tmp_path):
     """The burst on its native SLC grid with ESA's processing; the target's azimuth spectrum is centered where
     slc_doppler says (modulo the line rate); write_slc's GeoTIFF and sidecar read back."""
-    col, meta = io.read_sentinel1(tops['path'], swath='IW2', burst=0, meta=True, height=h0, troposphere=None,
+    col, meta = io.read_sentinel1(tops['path'], swath='IW2', burst=0, meta=True, height=h0, troposphere=False,
                                   orbit=_line_orbit(tops['path']))
     g = ftops.native_grid(meta, height=h0)
     pts = ftops.zero_doppler_grid(meta, g['times'], g['ranges'], height=h0)
@@ -523,7 +523,7 @@ def test_slc_burst_and_deramp(tops, tmp_path):
     prf = 1 / g['dt']
     assert abs((f_meas - f_geo + prf / 2) % prf - prf / 2) < 15.0, (f_meas, f_geo)
     res = dict(image=img, grid=g, burst=meta['burst'], notes=meta['notes'], meta=meta, points=pts)
-    files = ftops.write_slc(res, str(tmp_path / 'burst'), formats=('sicd', 'geotiff'), height=h0)
+    files = ftops.write_slc(str(tmp_path / 'burst'), res, formats=('sicd', 'geotiff'), height=h0)
     import json
     import rasterio
     from fastsar.io import local_to_ecf
@@ -902,7 +902,7 @@ def test_form_sentinel1_ground_and_writers(tmp_path):
     bn = ftops.form_sentinel1(path, aux_cal=cal, aux_ins=ins, aux_pp1=_aux_pp1(tmp_path, flag=None), **kw)
     assert np.array_equal(bn['image'], bg['image']) and any('no geodeticElevationAnglesFlag' in n for n in bn['notes'])
     assert not any('no geodeticElevationAnglesFlag' in n for n in bg['notes'])
-    files =ftops.write_ground(mm, str(tmp_path / 'ground'), formats=('sicd', 'geotiff'))
+    files = ftops.write_ground(str(tmp_path / 'ground'), mm, formats=('sicd', 'geotiff'))
     pix, sm = io.read_sicd(files[0], native=True)
     assert pix.size == sel['image'].size and 'nan' not in sm.to_xml_bytes().decode().lower()
     qq = np.abs(pix)
