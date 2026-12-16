@@ -21,6 +21,12 @@ regrid_tol samples. A moving scene reference point (SRPFixed false) is re-refere
 the change of range stays within a quarter of the unambiguous range; otherwise the data keep their per-pulse
 reference, meta['ref'] gives it, and the collection must be imaged with backproject (form_image would refuse).
 
+A file that leaves out vectors of an evenly timed pulse train (transmit-time steps of two or more pulse intervals:
+a 2026 Capella spotlight leaves out 7,776 of 88,133 slots) is read with an empty pulse in each slot, its position
+and times interpolated, so that the pulses are evenly spaced in time as the factorized former's pulse filters and
+polar format's pulse resampling take them; exact backprojection gets the same image either way. A note gives the
+count, and meta['vectors'] the file vector of each row (-1 for an empty pulse put in a slot).
+
 phase_sign overrides the file's SGN (-1: the phase of a scatterer falls with frequency, the convention of
 form_image; +1: the data are conjugated on reading). By default the file's SGN is used, except for Capella
 collections, whose files declare +1 while their phase follows -1 (checked against the vendor's SICD).
@@ -32,15 +38,16 @@ warning that says what was changed.
 
 troposphere ('auto', the default: where the file gives a nonzero delay) removes the per-pulse troposphere delay at
 the scene reference point (PVP TDTropoSRP); 'file' does the same and notes a delay's absence; False keeps it; 'model'
-removes the delay of a standard atmosphere (troposphere_delay) for files that give none, such as ICEYE's, whose own
-images include the correction and lie about 6 m in ground range from an uncorrected image at 26 degrees of incidence. An uncorrected
+removes the delay of a standard atmosphere (troposphere_delay) for files that give none. ICEYE's files give none
+while ICEYE's own images include the correction and lie about 6 m in ground range from an uncorrected image at 26
+degrees of incidence, so for an ICEYE file that gives none 'auto' removes the modeled delay, with a note. An uncorrected
 delay displaces scatterers in range, by 3.8 m on the Umbra Panama collection (25.1 ns mean), 1.4 m at Silver Peak,
 Nevada (9.1 ns), where the correction moves FastSAR's geocoded image 2 m toward its position in Sentinel-2 and NAIP
 imagery. Removing it also
 sharpens 1024 x 1024 Panama crops by 1 to 7 percent (fourth moment of the amplitude). Capella's SICD images include
 the correction (a stripmap registers to within a pixel of Capella's SICD with it, 6 pixels or 3.7 m off without);
-Umbra's do not. The ICEYE file checked (X38, 2026) gives a zero delay, so its image keeps the delay: 2.6 m in range,
-which places it 5.9 m from ICEYE's SICD in ground range.
+Umbra's do not. The ICEYE file checked (X38, 2026) gives a zero delay; without the modeled one its image would keep
+the delay, 2.6 m in range, which places it 5.9 m from ICEYE's SICD in ground range.
 """
 import numpy as np
 from . import _deps
@@ -844,25 +851,85 @@ def _capella_version(r):
 
 
 def capella_moving_beam_note(collector, version, mode):
-    """A note for a Capella moving beam (stripmap, dynamic stripmap or sliding spotlight) from processor 3.10 to 3.15,
+    """A note for a Capella moving beam (stripmap, dynamic stripmap or sliding spotlight) from processor 3.10 to 3.19,
     whose phase history does not agree with its own per-vector geometry: on a stripmap of processor 3.15 (2026) each
     point's envelope walks 38 to 51 m/s against its range history while its phase follows the history, with a
     Doppler rate error of about 150 Hz/s besides; on one of 3.10 (2025) the phase wanders by radians with jumps. No
     field of the file accounts for either; form_cphd and process_cphd with its quadratic autofocus leave the 3.15
-    stripmap smeared along the track. Moving beams of 2.59 to 2.67 and 3.20 focus; those of 3.0 to 3.9 and 3.16 to
-    3.19 have not been examined. version: a tuple (from the XML's capella_software_version) or None.
-    -> the note, or None."""
+    stripmap smeared along the track. Against Capella's own images (the twelve brightest returns' length along the
+    track, process_cphd with the vendor's SICD): 5.2 times Capella's on that 3.15 stripmap, 3.2 times on the one
+    sliding spotlight of 3.16 in the open archive (2026), and 0.96 to 1.10 on the three stripmaps of 3.0 there and
+    one of 3.20. The open archive holds no moving beam of 3.1 to 3.9 or of 3.17 to 3.19; the note covers 3.10 up to
+    3.20, the first version found consistent after them. version: a tuple (from the XML's capella_software_version)
+    or None. -> the note, or None."""
     if not str(collector or '').lower().startswith('capella') or version is None:
         return None
     if str(mode or '').upper() not in ('STRIPMAP', 'DYNAMIC STRIPMAP'):
         return None
-    if not (3, 10) <= tuple(version[:2]) <= (3, 15):
+    if not (3, 10) <= tuple(version[:2]) <= (3, 19):
         return None
     return (f'Capella moving beam from processor {".".join(map(str, version))}: the moving beams of Capella\'s '
-            'processor 3.10 to 3.15 examined hold phase histories that do not agree with their own per-vector '
+            'processor 3.10 to 3.16 examined hold phase histories that do not agree with their own per-vector '
             'geometry (an envelope that walks against the range history while the phase follows it, phase errors of '
             'radians), which no field of the file explains; their images are smeared along the track, and this file '
             'is read as it is')
+
+
+def _iceye_zero_delay(coll, td):
+    """Whether a CPHD file is ICEYE's and states no troposphere delay (TDTropoSRP absent or zero): ICEYE's files
+    state none while ICEYE's images include the correction (an image without it lies about 6 m from theirs in ground
+    range on the files checked), so read_cphd removes the modeled delay by default. Other producers' files that
+    state none are read as they are: simulated files carry no delay, and the 2022 Capella dynamic stripmap, which
+    states none, agrees with Capella's image to 0.79 m without the model and would lie 1.8 m from it with it."""
+    name = str(getattr(coll, 'CollectorName', '') or '')
+    return name.upper().startswith('ICEYE') and (td is None or not np.any(td))
+
+
+def _pulse_slots(t):
+    """Each pulse's slot in an evenly timed pulse train, for a file that leaves out vectors of its train: a transmit
+    time step within 0.1 of a whole number k >= 2 of the median step spans k slots, k - 1 of them without a vector
+    (a 2026 Capella spotlight leaves out 7,776 of 88,133, in steps of two and three pulse intervals). The factorized
+    former's pulse filters and polar format's pulse resampling take the pulses as evenly spaced in time, so the
+    reader puts an empty pulse in each such slot; exact backprojection gets the same image either way.
+    t: the transmit times [P] (s). -> int64 [P] (slot of each pulse, the first 0), or None where no slot is
+    missing, the times are not finite and increasing, or the train is not one of a constant pulse rate (fewer than
+    95% of the steps within 0.05 of a whole number of the median step)."""
+    if t is None or len(t) < 3:
+        return None
+    dt = np.diff(np.asarray(t, np.float64))
+    if not np.all(np.isfinite(dt)) or not np.all(dt > 0):
+        return None
+    q = dt / float(np.median(dt))
+    k = np.rint(q)
+    gap = (np.abs(q - k) < 0.1) & (k >= 2)
+    if not gap.any() or np.mean((np.abs(q - k) < 0.05) & (k >= 1)) < 0.95:
+        return None
+    return np.concatenate([[0], np.cumsum(np.where(gap, k, 1).astype(np.int64))])
+
+
+def _spread_rows(buf, lo, sl, chunk=512):
+    """Rows buf[lo:lo + n] moved to buf[lo + sl] in place (sl [n] increasing, sl[0] = 0, so sl[i] >= i), the last
+    run of consecutive slots first, and the rows between them set to 0: no second copy of the history."""
+    n = len(sl)
+    br = np.flatnonzero(np.diff(sl) > 1) + 1
+    starts, ends = np.r_[0, br], np.r_[br, n]
+    for a, b in zip(starts[::-1].tolist(), ends[::-1].tolist()):
+        d = int(sl[a]) - a
+        if d:
+            for e in range(b, a, -chunk):           # (NumPy copies through a buffer where a block overlaps itself)
+                s = max(a, e - chunk)
+                buf[lo + s + d:lo + e + d] = buf[lo + s:lo + e]
+    for a, b in zip(ends[:-1].tolist(), starts[1:].tolist()):
+        buf[lo + int(sl[a - 1]) + 1:lo + int(sl[b])] = 0
+
+
+def _fill_rows(x, sl):
+    """Per-pulse values x [n] or [n, m] on the slots sl, interpolated linearly at the empty slots."""
+    x = np.asarray(x)
+    u = np.arange(int(sl[-1]) + 1)
+    if x.ndim == 1:
+        return np.interp(u, sl, x.astype(np.float64))
+    return np.stack([np.interp(u, sl, x[:, c].astype(np.float64)) for c in range(x.shape[1])], 1)
 
 
 def range_window(toa1, toa2, df, P):
@@ -926,7 +993,10 @@ def read_cphd(cphd, sicd=None, *, channel=0, meta=False, regrid_tol=1e-3, drop_f
     selection are trimmed only where they are ends of the aperture (the whole read keeps no pulse beyond them,
     which the reader looks for past the selection); inside the aperture they are kept, as zeros and with
     interpolated positions, as the whole read keeps them. meta['pulses'] and meta['samples'] count in the file's
-    vectors and samples; meta['signal_bytes'] is the size of the samples read as the file stores them.
+    vectors and samples; meta['signal_bytes'] is the size of the samples read as the file stores them. Where the
+    file leaves out slots of its pulse train (see the module's docstring), S holds an empty pulse in each slot within
+    the pulses read, and meta['vectors'] [P] gives each row's vector of the file, -1 for an empty pulse put there;
+    the key is absent otherwise.
     A file that cannot be read as the format describes it (a header or XML that does not parse, blocks or arrays
     that do not fit the file, a compressed signal array, a time-of-arrival file of CPHD 0.3 or one whose vectors
     are sampled more coarsely than their band) raises a ValueError that starts with the file's path."""
@@ -1156,10 +1226,18 @@ def _read_cphd(cphd, sicd, channel, meta, regrid_tol, drop_flagged, troposphere,
             # collection focus and match the vendor's SICD (amplitude correlation 0.96 and 0.78) only without conjugation
             sgn = -1
             sgn_note = ['Capella collection: SGN = +1 declared, phase taken as SGN = -1']
-    if device:
+    # vectors the file leaves out of an evenly timed pulse train: an empty pulse in each slot (_pulse_slots), in
+    # rows set aside now, so that the history is moved into its slots in place once read
+    slots = _pulse_slots(pv('TxTime'))
+    if device and slots is not None:
+        raw, on_host = None, 'the pulse train has slots without a vector, which the reader fills with empty pulses'
+    elif device:
         ends = ~np.isfinite(tx[[0, -1]]).all(1) | ~np.isfinite(rcv[[0, -1]]).all(1) | ~np.isfinite(srp[[0, -1]]).all(1)
         raw, on_host = _raw_signal(direct, sel, v03, sicd, Kfile, pa, P, ka, K, ends, tg)
-    S = np.empty((P, K), np.complex64) if raw is None else raw
+    buf = None
+    if raw is None:
+        buf = np.empty((P if slots is None else int(slots[-1]) + 1, K), np.complex64)
+    S = buf[:P] if raw is None else raw
     if tg is not None:
         # transformed as it is read (or by the device, from the vectors left in the file), conjugated first when
         # the file's phase grows with frequency; then the phase of the delay of each vector's sample 0,
@@ -1349,10 +1427,14 @@ def _read_cphd(cphd, sicd, channel, meta, regrid_tol, drop_flagged, troposphere,
             t3 = np.asarray(t3, np.float64)[lo:hi]
             notes.append(f'the file gives TropoSRP (mean {t3.mean():.4g}, units not defined by CPHD 0.3): not applied; '
                          "troposphere='model' applies the modeled delay")
-    if troposphere == 'model':
+    iceye = troposphere == 'auto' and not v03 and _iceye_zero_delay(coll, td)
+    if troposphere == 'model' or iceye:
         if td is not None and np.any(td):
             notes.append(f'the file gives a troposphere delay (mean {td.mean() * 1e9:.2f} ns); the modeled delay is applied '
                          'instead')
+        if iceye:
+            notes.append("an ICEYE file: it states no troposphere delay (TDTropoSRP zero) while ICEYE's images include "
+                         'the correction, so the modeled delay is removed by default (troposphere=False keeps it)')
         td = troposphere_delay(tx, rcv, srp)
         what = 'a modeled troposphere delay (standard atmosphere, hydrostatic)'
     else:
@@ -1414,6 +1496,27 @@ def _read_cphd(cphd, sicd, channel, meta, regrid_tol, drop_flagged, troposphere,
     if cnote:
         _warnings.warn(cnote, _warnings.DataWarning)
         notes.append(cnote)
+    if slots is not None and slots[hi - 1] - slots[lo] + 1 > hi - lo:
+        # the rows kept, in their slots of the pulse train (in place in the rows set aside), empty pulses between
+        sl = slots[lo:hi] - slots[lo]
+        n = int(sl[-1]) + 1
+        if isinstance(S, np.ndarray) and np.shares_memory(S, buf) and S.ctypes.data == buf[lo:].ctypes.data:
+            _spread_rows(buf, lo, sl)
+            S = buf[lo:lo + n]
+        else:                                   # (not reached by the paths above: a copy)
+            out = np.zeros((n, S.shape[1]), np.complex64)
+            out[sl] = S
+            S = out
+        tx, rcv, srp = _fill_rows(tx, sl), _fill_rows(rcv, sl), _fill_rows(srp, sl)
+        for k_ in ('tx_time', 'rcv_time', 'range_window'):
+            if info.get(k_) is not None:
+                info[k_] = _fill_rows(info[k_], sl)
+        vec = np.full(n, -1, np.int64)
+        vec[sl] = np.arange(pa + lo, pa + hi)
+        info['vectors'] = vec
+        notes.append(f'{n - (hi - lo)} pulse slots of the train have no vector in the file (transmit-time steps of 2 '
+                     f'or more pulse intervals, {int(np.count_nonzero(np.diff(sl) > 1))} of them): filled with empty '
+                     f'pulses, so that the {n} pulses are evenly spaced in time as the formers take them')
     if not sel:
         return _assemble(S, tx, rcv, srp, f0, df, notes, sicd, meta, info)
     if signal_bytes is None:                    # read through the reader's own chips

@@ -47,6 +47,33 @@ of the difference over the whole image.
 
 On Melbourne and Iowa the factorized configurations are within 1.2 dB of the Panama values.
 
+## Factorized backprojection and polar format on the release checks' collections
+
+The release checks form each spotlight they draw on a square grid at 0.6 times its slant-range resolution, and
+compare factorized backprojection (the grid the `cuda` former takes, from 1,024 pixels on) and polar format (on the
+slant plane with its axes along the mid-aperture line of sight, the aperture of square resolution, 2,048 or 1,024
+pixels, no window) with exact backprojection of the same history.
+
+- Factorized backprojection: -59 to -64 dB on every other collection of the held-out rounds since 0.2.0, in
+  float32 and float16. The 2026 Capella spotlight that gave -42.6 dB through 0.4.1 (-45.7 dB on the 1,024 grid at 0.4.1) leaves
+  out 7,776 slots of its pulse train; read with an empty pulse in each slot (0.5.0, [real-data.md](real-data.md))
+  it gives -64.1 dB in float32 and -62.4 dB in float16, and polar format -39.1 dB (-10.6 dB at 0.4.1).
+- Polar format: -32.2 to -34.7 dB on the 15 Capella spotlights of rounds 20 to 23. Two 2023 Umbra spotlights over
+  Myra, North Dakota (UMBRA-04 and UMBRA-05) gave -24.9 and -24.4 dB there, a known issue of 0.3.0. They give
+  -34.4 and -34.3 dB since 0.3.1, whose default polar format runs the quick look's stages, and two more Umbra
+  spotlights give -34.8 and -35.8 dB. The cause was 0.3.0's polar-format program, which `FASTSAR_PFA_PROGRAM=jax`
+  still selects (it gives -24.86 dB on the UMBRA-04 collection, as in 0.3.0): its pulse resampling starts 8 pulses
+  inside each end of the aperture, so it leaves out about 16 of the 5,764 pulses that exact backprojection sums
+  (against exact backprojection of the aperture less 8 pulses at each end it lies at -33.2 dB). Collections with
+  few pulses in the aperture showed it most. It is not the planar-wavefront defocus that `quicklook`'s
+  `corner_error` estimates: that model, taken over the whole grid of each check, gives -58 to -79 dB on these
+  grids.
+
+A float16 image that overflows the half range (non-finite pixels: the sums of many pulses and samples on a bright
+scene, as a 2024 Capella spotlight did on a grid of 8,192 in the release checks of 0.2.0) is formed again at float32 on the same backend, with a note
+(`former.fallback`); through 0.4.1 the `cuda` former raised an error and the `jax` and `tpu` formers returned the
+non-finite image.
+
 ## The backends against each other
 
 The `cpu`, `cuda`, `jax` and `tpu` backends compute in float32 with kernels of their own, so their images agree to

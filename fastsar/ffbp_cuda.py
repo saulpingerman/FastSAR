@@ -477,6 +477,25 @@ def _window(Dk, L, jt):
     return W, rawreg, pb, smem, smem_max
 
 
+def _final_tables(T, Qf):
+    """The final stage's pulses per table, its tables' bytes of shared memory and the device's most per block
+    (FASTSAR_CUDA_SMEM_KB, testing: a smaller card's)."""
+    # shared memory per block: 48 KB by default, more when the kernel opts in (99 KB on Ada, 64 KB on Turing)
+    smem_max = _smem_block()
+    # pulses per table: 2 within 48 KB (every card), more where the card's shared memory allows (FASTSAR_FINAL_PPS)
+    pps_env = memory._env_number('FASTSAR_FINAL_PPS', 1) or 0
+    pps = pps_env or (2 if 4 * T * (2 * Qf) * 4 <= 48 * 1024 else 1)
+    return pps, 4 * T * (pps * Qf) * 4, smem_max
+
+
+def final_fits(plan):
+    """Whether the final stage's tables of a plan fit the device's shared memory (make_ffbp_cuda refuses the plan
+    otherwise): False where a final tile keeps more than about 200 frequency samples, as in a short cut of a
+    wide-band collection, whose plan decimates the samples little."""
+    _, smem, smem_max = _final_tables(plan['T'], plan['final']['K'])
+    return smem <= smem_max
+
+
 def first_level_fits(plan):
     """Whether the first level's range filter window of a plan fits the device's shared memory (in some variant of
     the kernel); False for a large range decimation, an image narrow in range from a wide-band collection, which
@@ -932,12 +951,7 @@ def make_ffbp_cuda(plan, coll, final_mode='fp32', store='fp32', wf=None):
     mx, my = plan['Nx'] // sx0, plan['Ny'] // sy0
     shape_g = [s for lv in levels[1:] for s in (lv['sx'], lv['sy'])] + [T, T]
     perm_g = [2 * i for i in range(L - 1)] + [2 * (L - 1)] + [2 * i + 1 for i in range(L - 1)] + [2 * (L - 1) + 1]
-    # shared memory per block: 48 KB by default, more when the kernel opts in (99 KB on Ada, 64 KB on Turing)
-    smem_max = int(cp.cuda.Device().attributes.get('MaxSharedMemoryPerBlockOptin', 48 * 1024))
-    # pulses per table: 2 within 48 KB (every card), more where the card's shared memory allows (FASTSAR_FINAL_PPS)
-    pps_env = memory._env_number('FASTSAR_FINAL_PPS', 1) or 0
-    pps = pps_env or (2 if 4 * T * (2 * Qf) * 4 <= 48 * 1024 else 1)
-    smem_final = 4 * T * (pps * Qf) * 4
+    pps, smem_final, smem_max = _final_tables(T, Qf)
     assert T % 4 == 0 and T * T // 8 <= 1024 and (T * T // 8) % (2 * T) == 0, T
     if smem_final > smem_max:
         raise ValueError(f"the cuda final stage's tables ({smem_final // 1024} KB for {Qf} frequency samples per final "

@@ -335,6 +335,11 @@ class ImageFormer:
     equals the ungated one to the former's accuracy. On the cuda backend the gate runs on the device in blocks
     sized to the memory that is free, and on the host on all cores when other work has filled the device (the
     note then says so). former.range_gate: None, or dict(K, kept, note).
+    backend='auto' on a machine with an Nvidia GPU takes the cuda backend, except where its final stage cannot hold
+    the plan's tables in the GPU's shared memory (more than about 200 frequency samples per final tile: a short cut
+    of a wide-band collection, whose plan decimates the samples little); the former is then built on the cpu
+    backend at float32, and former.fallback says so (None otherwise). backend='cuda' refuses such a plan with a
+    ValueError that names the other backends.
     padded (deprecated outside FastSAR: internal to patches.form_mosaic, whose plans it needs; it leaves the
     signature in 1.0.0): (first, count, pulse) when ant is an aperture of `count` pulses from pulse `first` with zero pulses
     added around it (a mosaic pads a JAX or TPU patch to a pulse count that patches share a compiled program at) and
@@ -355,6 +360,11 @@ class ImageFormer:
             _warnings.deprecated('ImageFormer(padded=): it is internal to patches.form_mosaic, whose plans it needs')
         self.ant = _check_positions(ant)
         self.P, self.K = self.ant.shape[0], int(K)
+        # what a float32 former of the same grid is built from, where a float16 image overflows (_float32)
+        self._rebuild = ((ant, fmin, df, K, nx, ny, spx, spy, e1, e2),
+                         dict(window=window, pmax=pmax, target_db=target_db, aperture_weight=aperture_weight, ref=ref,
+                              range_gate=range_gate, padded=padded))
+        self._f32 = None
         if self.K < 2:
             raise ValueError(f'K must be at least 2 frequency samples, got {K}')
         if not (np.isfinite(fmin) and np.isfinite(df) and fmin > 0 and df > 0):
@@ -407,6 +417,7 @@ class ImageFormer:
                         raise
                     nlev += 1
         plan, nlev = planned(col, nlev)
+        ungated = (col, plan, nlev)                          # (a cuda-only gate is undone where 'auto' takes the cpu)
         self.range_gate = None
         why = None
         if range_gate == 'auto' and self.backend == 'cuda' and aperture_weight is None:
@@ -423,6 +434,22 @@ class ImageFormer:
                 self.range_gate = dict(g, K=self.K, kept=kept, note=(
                     f'range gate: each pulse cut to the {g["N"]} range bins about the image before formation, '
                     f'{kept} samples for {self.K}' + (f' ({why})' if why else '')))
+        self.fallback = None
+        if backend == 'auto' and self.backend == 'cuda':
+            # the cuda final stage's tables must fit in the GPU's shared memory, which a short cut of a wide-band
+            # collection exceeds (more than about 200 frequency samples per final tile): another backend forms it
+            from . import ffbp_cuda
+            if not ffbp_cuda.final_fits(plan):
+                self.backend = 'cpu'
+                if self.range_gate is not None and range_gate == 'auto':
+                    # the gate was for the cuda first level's shared memory: the cpu former takes the history whole
+                    col, plan, nlev = ungated
+                    self.range_gate = None
+                f32 = precision != 'float32'
+                precision = self.precision = 'float32'
+                self.fallback = (f"backend 'auto': the cuda final stage's tables for {plan['final']['K']} frequency "
+                                 "samples per final tile exceed the GPU's shared memory (a short cut of a wide-band "
+                                 "collection), so the image is formed on the cpu backend" + (' at float32' if f32 else ''))
         self._Kf = plan['levels'][0]['K']                     # samples per pulse as the former takes them
         self.levels = nlev
         self._plan = plan
@@ -575,7 +602,38 @@ class ImageFormer:
 
     def __call__(self, S):
         """S [P, K] complex phase history (numpy, or cupy on the cuda backend), or former.stage(S) -> complex64
-        image [nx, ny]."""
+        image [nx, ny]. At precision='float16' an image that overflows the half range (non-finite pixels with the
+        history scaled to its peak: sums of many pulses and samples on a bright scene) is formed again at float32 on
+        the same backend, and former.fallback says so."""
+        if self.precision != 'float16':
+            return self._form_image(S)
+        try:
+            img = self._form_image(S)
+        except ValueError as e:                     # (the cuda former's own check, after a second scaling)
+            if 'overflowed the half range' not in str(e):
+                raise
+            img = None
+        if img is not None and bool(np.isfinite(img).all()):
+            return img
+        if isinstance(S, _Staged):
+            raise ValueError(f"{self.backend}: the float16 image overflowed the half range (non-finite pixels with the "
+                             "history scaled to its peak); use precision='float32'")
+        del img
+        if self.backend == 'cuda':
+            _mem.cuda_release()
+        out = self._float32()(S)
+        self.fallback = (f"precision 'float16': the image overflowed the half range (non-finite pixels with the "
+                         f"history scaled to its peak), so it was formed again at float32 on the {self.backend} backend")
+        return out
+
+    def _float32(self):
+        """A float32 former of the same backend, grid, tiles and levels (built once)."""
+        if self._f32 is None:
+            a, kw = self._rebuild
+            self._f32 = ImageFormer(*a, backend=self.backend, precision='float32', T=self.T, levels=self.levels, **kw)
+        return self._f32
+
+    def _form_image(self, S):
         staged = S if isinstance(S, _Staged) else None
         if staged is None and self.range_gate is not None:
             S = self._gate(S)                                      # windowed and checked there; on the device for cuda

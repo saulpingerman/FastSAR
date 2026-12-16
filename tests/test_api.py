@@ -407,3 +407,61 @@ def test_device_copy_is_complete_when_it_returns(scene):
                 assert np.array_equal(cp.asnumpy(dev), want), (own, k)
     assert _xp.device(dev, 'cuda') is dev
     assert np.array_equal(cp.asnumpy(_xp.device(want[::2, 1::3], 'cuda')), want[::2, 1::3])      # any layout
+
+
+@pytest.mark.cuda
+def test_auto_takes_the_cpu_where_the_cuda_final_stage_cannot(monkeypatch, tmp_path):
+    """A plan whose final-stage tables the GPU's shared memory cannot hold (a short cut of a wide-band collection:
+    more than about 200 frequency samples per final tile; here a card of 8 KB stands in): backend='cuda' refuses it
+    with the documented error, backend='auto' forms the cpu backend's image and says so (former.fallback, and a note
+    of form_cphd)."""
+    from fastsar import ffbp_cuda
+    c = sim.make_collect(res=0.5, scene=60.0, r0=5e3)
+    rng = np.random.default_rng(5)
+    pts = np.c_[rng.uniform(-20, 20, (6, 2)), np.zeros(6)]
+    S = sim.simulate_brute(c, pts, np.ones(6)).astype(np.complex64)
+    args = (c.ant, c.fmin, c.df, c.K)
+    monkeypatch.setenv('FASTSAR_CUDA_SMEM_KB', '8')
+    assert not ffbp_cuda.final_fits(fastsar.ImageFormer(*args, **GRID, backend='cpu')._plan)
+    with pytest.raises(ValueError, match="final stage's tables .* use backend='cpu' or 'jax'"):
+        fastsar.ImageFormer(*args, **GRID, backend='cuda')
+    for precision in ('float32', 'float16'):
+        auto = fastsar.ImageFormer(*args, **GRID, backend='auto', precision=precision)
+        assert auto.backend == 'cpu' and auto.precision == 'float32'
+        assert "backend 'auto'" in auto.fallback and ('at float32' in auto.fallback) == (precision == 'float16')
+        assert np.array_equal(auto(S), fastsar.ImageFormer(*args, **GRID, backend='cpu')(S))
+    path = str(tmp_path / 'small.cphd')
+    sim.write_cphd(path, c, S, 40.79, -77.86, 351.0, scene=40.0)
+    out = fastsar.form_cphd(path, backend='auto')
+    assert any("backend 'auto': the cuda final stage" in n for n in out['notes'])
+    monkeypatch.delenv('FASTSAR_CUDA_SMEM_KB')
+    assert fastsar.ImageFormer(*args, **GRID, backend='auto').fallback is None
+
+
+@pytest.mark.parametrize('backend', ['jax', pytest.param('cuda', marks=pytest.mark.cuda)])
+def test_float16_overflow_is_formed_again_at_float32(backend, monkeypatch):
+    """A float16 image that overflows the half range (non-finite pixels on the jax and tpu backends; on cuda the
+    former's own ValueError, raised after it scales the history to its whole peak) is formed again at float32 on the
+    same backend, with the same tiles, and former.fallback says so; float32 formers and float16 ones that do not
+    overflow are untouched. The overflow is forced here: a 2024 Capella spotlight met it on a grid of 8192."""
+    c = sim.make_collect(res=0.5, scene=60.0, r0=5e3)
+    S = sim.simulate_brute(c, np.array([[3.0, -2.0, 0.0], [-7.0, 4.0, 0.0]]), np.array([1.0, 0.5j])).astype(np.complex64)
+    args = (c.ant, c.fmin, c.df, c.K)
+    f16 = fastsar.ImageFormer(*args, **GRID, backend=backend, precision='float16')
+    plain = f16(S)
+    assert np.isfinite(plain).all() and f16.fallback is None
+    real = fastsar.ImageFormer._form_image
+
+    def overflow(self, S_):
+        if self.precision != 'float16':
+            return real(self, S_)
+        if self.backend == 'cuda':
+            raise ValueError("cuda: the float16 image overflowed the half range (non-finite pixels) with the history "
+                             "scaled to its peak; use precision='float32'")
+        return real(self, S_) * np.float32(np.inf)
+    monkeypatch.setattr(fastsar.ImageFormer, '_form_image', overflow)
+    img = f16(S)
+    assert np.isfinite(img).all() and 'formed again at float32' in f16.fallback
+    ref = fastsar.ImageFormer(*args, **GRID, backend=backend, precision='float32', T=f16.T, levels=f16.levels)(S)
+    assert np.array_equal(img, ref)
+    assert rel_db(plain, ref) < -40                                  # (the float16 image it stands in for)

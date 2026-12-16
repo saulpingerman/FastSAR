@@ -217,10 +217,12 @@ def test_the_older_writers_moving_beam(strip):
 
 
 def test_capella_moving_beams_of_310_to_315(strip, spot, tmp_path):
-    """A note for Capella moving beams of processor 3.10 to 3.15, none for a spotlight or another version."""
+    """A note for Capella moving beams of processor 3.10 to 3.19 (3.16.2 found inconsistent in 0.5.0's checks; no
+    open file of 3.17 to 3.19), none for a spotlight or another version (3.0.0 and 3.20.1 found consistent)."""
     for v, mode, src, says in (('3.15.0', None, strip['right'], True), ('3.10.0', 'DYNAMIC STRIPMAP', strip['right'], True),
+                               ('3.16.2', 'DYNAMIC STRIPMAP', strip['right'], True), ('3.19.0', None, strip['right'], True),
                                ('3.20.1', None, strip['right'], False), ('2.63.1', None, strip['right'], False),
-                               ('3.13.0', None, spot['right'], False)):
+                               ('3.0.0', None, strip['right'], False), ('3.13.0', None, spot['right'], False)):
         p = rewrite(src, str(tmp_path / f'v{v}.cphd'), xml=collector('capella-radar-14', v, mode))
         if says:
             with pytest.warns(UserWarning, match=f'Capella moving beam from processor {v}'):

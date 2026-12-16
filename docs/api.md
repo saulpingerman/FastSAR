@@ -51,7 +51,8 @@ warning ([below](#deprecated)).
   finest the collection holds on both axes. `correct=False` leaves polar format's displacement of scatterers
   in. `output`: a `.png` file (the picture) or a `.nitf` file (the complex image as a ground-plane SICD).
   `backend`: `'cpu'`, `'cuda'`, `'jax'` or `'tpu'`, each with polar format's stages written for it; `'auto'`
-  takes the one that forms the cut soonest, by the cut's size. `looks`: a count n, or (sub-apertures, sub-bands):
+  takes the one that forms the cut soonest, by the cut's size (for a time-of-arrival file, its pulses by the
+  samples of their whole vectors, which the read transforms). `looks`: a count n, or (sub-apertures, sub-bands):
   the mean power of that many images of the same pixels, for less speckle. `extent`: (across, along) the line of
   sight in m on the ground, in place of the file's image area. `reader_options`: `troposphere`, `phase_sign`,
   `ref_freq`, `drop_flagged` or `regrid_tol` for `read_cphd`. Returns a dict: `display` (uint8 [rows, cols],
@@ -147,7 +148,9 @@ warning ([below](#deprecated)).
   precision='float32', window=True, T='auto', levels=None, pmax=0.4, target_db=-40.0, aperture_weight=None,
   ref=None, range_gate='auto', padded=None)`: plans and compiles once; `former(S)` forms each image.
   Attributes `T`, `predicted_error_db`, `range_gate` (None, or what the
-  gate kept). `range_gate`: the history gated in range to the image's swath before formation: `'auto'` where the
+  gate kept), `fallback` (None, or a note: `backend='auto'` took the `cpu` backend where the `cuda` final stage
+  cannot hold the plan, more than about 200 frequency samples per final tile; or a `float16` image overflowed the
+  half range and was formed again at `float32` on the same backend). `range_gate`: the history gated in range to the image's swath before formation: `'auto'` where the
   cuda backend's first level could not hold its filter otherwise, `True` wherever the gate keeps under half of
   the samples, `False` never ([stack.md](stack.md#the-range-gate)); `form_image` takes it too. On the cuda backend
   the gate sizes its blocks to the device memory that is free and runs on the host where the device has no room
@@ -216,7 +219,9 @@ Warning classes ([versioning.md](versioning.md#warnings)); filter by class, sinc
   removes the delay the file gives (PVP `TDTropoSRP`) where it gives one, `'file'` the same with a note where it
   gives none, `'model'` a standard atmosphere's (`troposphere_delay`), `False` none. `meta=True` also returns `tx`, `rcv`, `ref`, `R`, `origin`, `srp`, `tx_time`,
   `rcv_time`, `range_window` and `range_period` (the one-way range about which each pulse's samples hold one period
-  c / (2 df), and the period), `pulses`, `polarization`, `channel`, `mode`, `start`, `collector`, `core_name`, `cphd_version`,
+  c / (2 df), and the period), `pulses`, `vectors` (only where the file leaves out slots of its pulse train, which
+  the reader fills with empty pulses: the file's vector of each row, -1 for an empty pulse put in a slot),
+  `polarization`, `channel`, `mode`, `start`, `collector`, `core_name`, `cphd_version`,
   `domain`, `notes` (which for a 0.3 file begin with `'CPHD 0.3 file'`). In a 0.3 file the TropoSRP field, whose units 0.3
   does not define, is reported in `notes` and not applied (`troposphere='model'` applies the modeled delay, and
   `troposphere='file'` is refused); a 0.3 file whose frequencies are offsets from a reference frequency it does not give
@@ -299,7 +304,7 @@ Warning classes ([versioning.md](versioning.md#warnings)); filter by class, sinc
   over all K samples, where a Capella file states a grid wider than its band and the samples' power [K] (or a
   function returning it) has no edge at the stated band; else the file's own, and a note
   ([real-data.md](real-data.md#capellas-older-cphd-files)). `capella_moving_beam_note(collector, version, mode)`:
-  the warning for a Capella stripmap or sliding spotlight of processor 3.10 to 3.15, or None. `read_cphd` raises
+  the warning for a Capella stripmap or sliding spotlight of processor 3.10 to 3.19, or None. `read_cphd` raises
   the notes of all three as a `DataWarning`.
 
 ## `fastsar.products`

@@ -486,6 +486,34 @@ def test_delay_window():
     assert np.isfinite(rad.gain_db(X)).all() and rad.gain_db(X)[-1] < rad.gain_db(X)[3]   # the gain is not cut
 
 
+@pytest.mark.parametrize('place', ['about', 'from', 'beyond'])
+def test_delay_window_where_the_samples_hold_it(place):
+    """The full-bandwidth window as the samples hold it (rgiqe._held_window): a stated window about the reference
+    point (Umbra's files, Capella's spotlights) is taken as it is, cut to the period the samples hold; one that
+    starts at the reference point (ICEYE's: 0 to 2,809 m, the near half of the scene outside it through 0.4.1) or
+    lies beyond the samples (the 2022 Capella dynamic stripmap: 4.1 to 7.1 km for 1.3 km held) is taken as wide,
+    about the reference point, within that period, with a note."""
+    toa, period = 15e-6, 40e-6                                      # the samples hold +-20 us of delay
+    col = collection('array', toa=toa, period=period)
+    shift = dict(about=0.0, beyond=60e-6, **{'from': toa})[place]
+    col.reader.pvp['TOA1'] += shift
+    col.reader.pvp['TOA2'] += shift
+    meta = dict(col.meta, range_period=C * period / 2, range_window=None)
+    rad = rgiqe.Radiometry(col.reader, meta, nesz_db=-20.0)
+    a, b = rad._e['toa']
+    assert np.allclose(a, -toa) and np.allclose(b, toa)
+    assert any('does not hold the reference point' in n for n in rad.notes) == (place != 'about')
+    edge = 0.5 * C * toa / np.cos(rad.graze)
+    X = ground(rad, np.array([-edge - 100, -edge + 100, 0.0, edge - 100, edge + 100]), np.zeros(5))
+    assert list(rad.snr(X, BA, N) > 0) == [False, True, True, True, False]
+    wide = collection('array', toa=30e-6, period=period)            # wider than the samples hold: cut to them
+    rad = rgiqe.Radiometry(wide.reader, dict(wide.meta, range_period=C * period / 2, range_window=None), nesz_db=-20.0)
+    assert np.allclose(rad._e['toa'][0], -period / 2) and np.allclose(rad._e['toa'][1], period / 2)
+    held = rgiqe._held_window(np.array([0.0, -1.0, 3.0, 0.2]), np.array([2.0, 1.0, 9.0, 1.0]), -1.5, 1.5)
+    assert np.allclose(held[0][0], [-1.0, -1.0, -1.5, 0.2]) and np.allclose(held[0][1], [1.0, 1.0, 1.5, 1.0])
+    assert list(held[1]) == [True, False, True, False]                # (one to the side within the samples: as stated)
+
+
 # ------------------------------------------------------------------------------------------------------- areas
 
 class Field:

@@ -63,6 +63,8 @@ _ORDER = {
     'SICD': ('CollectionInfo', 'ImageCreation', 'ImageData', 'GeoData', 'Grid', 'Timeline', 'Position',
              'RadarCollection', 'ImageFormation', 'SCPCOA', 'Radiometric', 'Antenna', 'ErrorStatistics', 'MatchInfo',
              'RgAzComp', 'PFA', 'RMA'),
+    'ImageData': ('PixelType', 'AmpTable', 'NumRows', 'NumCols', 'FirstRow', 'FirstCol', 'FullImage', 'SCPPixel',
+                  'ValidData'),
     'GeoData': ('EarthModel', 'SCP', 'ImageCorners', 'ValidData', 'GeoInfo'),
     'SCP': ('ECF', 'LLH'),
     'Row': ('UVectECF', 'SS', 'ImpRespWid', 'Sgn', 'ImpRespBW', 'KCtr', 'DeltaK1', 'DeltaK2', 'DeltaKCOAPoly',
@@ -400,6 +402,27 @@ def derive_corners(sm):
         ET.SubElement(icp, 'Lat').text = text(float(p[0]))
         ET.SubElement(icp, 'Lon').text = text(float(p[1]))
     insert(sm.element.find('GeoData'), c)
+    return sm
+
+
+def valid_data(sm, rc):
+    """Set ImageData.ValidData and GeoData.ValidData, in place: the polygon of pixel vertices rc [k, 2] (row, col of
+    the full image, clockwise from the vertex of least row, then least column, as SICD orders them) and the same
+    vertices projected to the scene center point's height."""
+    rc = np.asarray(rc, np.int64)
+    fr, fc = int(sm.ImageData.FirstRow or 0), int(sm.ImageData.FirstCol or 0)
+    ll = np.asarray(_geodetic(image_to_ground(sm, (rc + [fr, fc]).astype(np.float64))))[:, :2]
+    iv = ET.Element('ValidData', size=str(len(rc)))
+    gv = ET.Element('ValidData', size=str(len(rc)))
+    for i, ((r, c), (lat, lon)) in enumerate(zip(rc.tolist(), ll)):
+        v = ET.SubElement(iv, 'Vertex', index=str(i + 1))
+        ET.SubElement(v, 'Row').text = str(int(r))
+        ET.SubElement(v, 'Col').text = str(int(c))
+        g = ET.SubElement(gv, 'Vertex', index=str(i + 1))
+        ET.SubElement(g, 'Lat').text = text(float(lat))
+        ET.SubElement(g, 'Lon').text = text(float(lon))
+    insert(sm.element.find('ImageData'), iv)
+    insert(sm.element.find('GeoData'), gv)
     return sm
 
 

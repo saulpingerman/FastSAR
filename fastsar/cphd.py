@@ -195,7 +195,8 @@ def form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spac
     mosaic patch size in pixels. info: a list that receives one dict per mosaic patch. autofocus: phase gradient
     autofocus (fastsar.autofocus.autofocus, two rounds; spotlight only), which forms the image three times.
     troposphere: the troposphere's delay removed from the echoes (io.read_cphd): 'auto' (default) the delay a CPHD
-        file gives per pulse (none where it gives none) and a standard atmosphere's for raw data; 'file' the file's
+        file gives per pulse (none where it gives none, but a standard atmosphere's for an ICEYE file, which gives
+        none while ICEYE's images include it) and a standard atmosphere's for raw data; 'file' the file's
         (with a note where it gives none); 'model' a standard atmosphere's (io.troposphere_delay), for files that
         give none (ICEYE); False none. (None, which meant 'auto', is deprecated.)
     reader_options: a dict of further keyword arguments for the reader of this file type (io.read_collection), such as
@@ -256,6 +257,7 @@ def _form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spa
         raise ValueError("aperture must be 'auto', 'square', 'full' or the pulses (first, last + 1)")
     if azimuth_window not in (None, 'hann', 'taylor', 'uniform'):
         raise ValueError("azimuth_window must be 'hann', 'taylor', 'uniform' or None")
+    auto = backend == 'auto'
     backend = _backend(backend)                       # before the file is read
     for n, v in (('spacing', spacing), ('extent', extent)):
         if v is not None and (np.size(v) not in (1, 2) or not np.all(np.isfinite(v)) or np.min(v) <= 0):
@@ -501,7 +503,9 @@ def _form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spa
             out[:] = f
         io._phase_rows(S, freq, 2 * dref / C, -1, linear=(f0, df))     # in place, on all cores
         notes.append(f'phase reference moved {np.linalg.norm(c):.1f} m to the grid center')
-        kw = dict(backend=backend, precision=precision, window=False, target_db=target_db)
+        # 'auto' stays 'auto' for the former: where the cuda final stage cannot hold a plan it forms on the cpu
+        kw = dict(backend='auto' if auto and backend == 'cuda' else backend, precision=precision, window=False,
+                  target_db=target_db)
         if autofocus:
             from .autofocus import autofocus as pga_autofocus
             img, phi = pga_autofocus(S, ant - c, f0, df, nx, ny, spx, spy, e1, e2, **kw)
@@ -511,6 +515,8 @@ def _form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spa
             img = former(S)
             if former.range_gate is not None:
                 notes.append(former.range_gate['note'])
+            if former.fallback:
+                notes.append(former.fallback)
         origin = c - (nx / 2.0) * spx * e1 - (ny / 2.0) * spy * e2
         center_pulse = None
     else:
