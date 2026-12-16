@@ -25,8 +25,20 @@ the ellipsoid normal, with its origin at the (mid-aperture) scene reference poin
 - the troposphere delay at the scene reference point, removed by default when the file gives a nonzero delay
   (`troposphere=False` keeps it; Umbra's SICD images keep it, Capella's remove it). ICEYE's files give no delay
   (`TDTropoSRP` is zero) while ICEYE's images include the correction, so an uncorrected image lies about 6 m in
-  ground range from theirs at 26 degrees of incidence; `troposphere='model'` removes the delay of a standard
-  atmosphere instead (`io.troposphere_delay`, hydrostatic, about 2.3 m at the zenith at sea level)
+  ground range from theirs at 26 degrees of incidence. For an ICEYE file that gives none, the default removes the
+  delay of a standard atmosphere (`io.troposphere_delay`, hydrostatic, about 2.3 m at the zenith at sea level), with
+  a note; `troposphere='model'` does so for any file, and `troposphere=False` keeps the delay. Other files that give
+  none are read as before: the 2022 Capella dynamic stripmap gives none and its image lies 0.79 m from Capella's
+  without the model, 1.8 m with it
+- pulse slots the file leaves out: where the transmit times step by two or more pulse intervals in a train of
+  constant rate, `read_cphd` puts an empty pulse in each missing slot, its position and times interpolated, so that
+  the pulses are evenly spaced in time, as the factorized former's pulse filters and polar format's pulse
+  resampling take them; exact backprojection gets the same image either way. A note gives the count, and
+  `meta['vectors']` maps each row to the file's vector (-1 for an empty pulse put in a slot). A 2026 Capella
+  spotlight (C13, 2026-01-05) leaves out 7,776 slots of 88,133, in steps of two and three intervals: read as the file
+  holds it (0.4.1 and earlier), factorized backprojection lay -45.7 dB from exact backprojection on criterion 8's
+  grid of the release checks and polar format -10.6 dB; with the slots filled, -64.1 dB and -39.1 dB. A quick look
+  on a device converts such a file on the host, and says so
 - the range window: frequency samples df apart hold one period c / (2 df) of slant range, and repeat it beyond.
   `read_cphd` takes the period about each pulse's scene reference point (`meta['range_window']` and
   `meta['range_period']`: its center and width; `io.range_window`), and `form_cphd` leaves the pixels beyond it zero, with a note, where a grid is wider
@@ -38,7 +50,13 @@ the ellipsoid normal, with its origin at the (mid-aperture) scene reference poin
   and `form_image` take the samples as periodic. The window has been checked on one real collection, the 2022
   Capella dynamic stripmap [below](#capella-dynamic-stripmap-of-2022), on which it was developed, and on
   simulated files. Of the 1,177 Capella CPHD files of the open archive surveyed for the 0.4.0 release, no other
-  holds less slant range than the vendor's image of it, so no collection outside its development could test it
+  holds less slant range than the vendor's image of it, so no collection outside its development could test it.
+  The quality areas of `process_cphd` (`area` other than `'tasked'`) take their full-bandwidth delay window the same
+  way: a stated window that holds the reference point in its middle, or lies within the
+  period, as stated; one that does neither (ICEYE's 0 to 2,809 m, the 2022 Capella file's 4.1 to 7.1 km) is
+  replaced by one as wide about the reference point, with a note. Both are cut to the period. Up to 0.4.1 the
+  stated window was taken as it is, which put the near half of an ICEYE scene and the whole of the 2022 Capella
+  scene outside it
 - the band's place on the sample grid: where a file's SC0 does not put the band it states (FX1 to FX2) on its
   samples, the grid is taken with the stated band's middle on the middle sample, with a warning
   (`io.band_on_grid`; ICEYE's files, [below](#iceye-dwell-spotlight))
@@ -52,7 +70,8 @@ refuses a history whose plan leaves more than about 200 frequency samples per fi
 tables must fit in the GPU's shared memory (99 KB per block on an L4). That happens on short cuts of wide-band
 collections, for example fewer than about 20,000 pulses of a Capella spotlight of 29,161 samples per pulse, where
 the plan decimates the samples little. The message names `backend='cpu'` and `'jax'`, which form such histories;
-whole collections are not affected.
+whole collections are not affected. `backend='auto'` forms such a history on the cpu backend and says so in a note
+(`former.fallback`, and the notes of `form_cphd` and `process_cphd`).
 
 Time-of-arrival (TOA) CPHD, versions 1.0.1 and 1.1.0. A file whose `Global.DomainType` is `TOA` holds each pulse
 as a range profile: sample s lies at the delay `SC0 + SCSS s` (seconds) from the echo of the scene reference point.
@@ -247,7 +266,16 @@ weighted and on a slant grid. Formed by exact backprojection onto the vendor's o
 and with the vendor's range weighting, 24 chips of 256 by 256 pixels at three slant ranges are coherent with the
 vendor's image at 0.78 to 0.89 (0.53 to 0.60 at the scene's far end). FastSAR's image lies 0.79 m
 farther in slant range (0.77 to 0.80 m over the chips and the tiles) and 0.5 to 0.8 m along the track from the
-vendor's. The file gives no troposphere delay (`TDTropoSRP` is zero) and none is removed.
+vendor's. The file gives no troposphere delay (`TDTropoSRP` is zero) and none is removed. Most of the slant-range
+offset is in the vendor's metadata: Capella's SICD of this collection states an aperture (`Position.ARPPoly`)
+1.81 m from the CPHD's antenna phase centers, 0.965 m of it along the line of sight away from the scene (and
+0.01 m along the track), so a pixel projected through the SICD's model, as the comparison projects it, lands
+0.965 m nearer than the CPHD's geometry puts it. On Capella's 2024 files the two agree within millimeters (a
+spotlight and a sliding spotlight). The remaining 0.2 m in slant range and the 0.5 to 0.8 m along the track are
+not explained. Against Capella's own images, FastSAR's images of Capella moving beams lie within 5 m in the
+median over a scene (the four held-out stripmaps and sliding spotlights of the 0.4.1 release checks: 0.04 to
+0.12 m along the track and 0.01 to 4.4 m across it, constant over each scene to 0.15 to 0.3 m). A SICD of this collection now states the part the samples hold as its `ValidData`
+polygon (in pixels and in latitude and longitude), as every SICD whose image has pixels left 0 does.
 
 ## ICEYE dwell spotlight
 
@@ -272,7 +300,8 @@ most), and 22 of the 25 chips showed no correlation peak at all. With the grid i
 the two images keep one scale along the track to 1 part in 100,000.
 
 The troposphere. The file gives no delay (`TDTropoSRP` is zero) and ICEYE's image includes the correction:
-`troposphere='model'` brings the image from 6.0 m of the vendor's in ground range to 0.3 m at the scene center.
+the modeled delay brings the image from 6.0 m of the vendor's in ground range to 0.3 m at the scene center. Since
+0.5.0 `read_cphd` removes it by default for ICEYE's files, with a note (`troposphere=False` keeps the delay).
 
 Autofocus. ICEYE's image carries a global azimuth autofocus (its SICD says `AzAutofocus` GLOBAL); the CPHD's
 samples do not. As formed, FastSAR's image differs from the vendor's by a phase over the aperture, 18 to 22 rad at
@@ -290,7 +319,11 @@ ground range at the scene center, falling by 0.33 m per km of ground range (+0.9
 -0.4 m at the far edge) at every azimuth. The fall is a staircase: steps of 0.10 to 0.15 m about every 0.7 km of
 ground range (305 m of slant range, a tenth of the period the samples hold), and the phase between the two images
 at the band's end runs from 18.6 to 22.3 rad over each stretch, which points at blocks in the vendor's processing;
-backprojection has none. Which of the two scales is the ground's would take surveyed points. The amplitude ratio
+backprojection has none. Which of the two scales is the ground's would take surveyed points. The scale is not the
+file's frequency spacing: the stated SCSS puts the stated band (1,200 MHz) across the band the samples hold to
+1.2 parts in 100,000 (the -3 dB edges of the mean spectrum), where a scale of 3.3 parts in 10,000 would need 8
+samples. As measured, FastSAR's ICEYE images agree with ICEYE's in ground range to 3.3 parts in 10,000 (1.6 m
+across 4.8 km). The amplitude ratio
 of the two images is level in range (within 0.07 dB over 4.8 km) and falls 1.6 dB toward 2 km on either side in
 azimuth: the vendor's image compensates the antenna pattern (`ImageBeamComp` SV) and `form_cphd`'s does not.
 

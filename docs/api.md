@@ -47,7 +47,8 @@
   in. `output`: a `.png` file (the picture) or a `.nitf` file (the complex image as a ground-plane SICD).
   `backend`: `'cpu'`, `'cuda'`, `'jax'` or `'tpu'`, each with polar format's stages written for it; `'auto'`
   takes the one that forms the cut soonest, by the cut's size (`quick.AUTO_CUDA_SAMPLES`,
-  `quick.AUTO_CUDA_FIRST_SAMPLES`, `quick.AUTO_TPU_SAMPLES`). `looks`: a count n, or (sub-apertures, sub-bands):
+  `quick.AUTO_CUDA_FIRST_SAMPLES`, `quick.AUTO_TPU_SAMPLES`; for a time-of-arrival file the cut's pulses by the
+  samples of their whole vectors, which the read transforms). `looks`: a count n, or (sub-apertures, sub-bands):
   the mean power of that many images of the same pixels, for less speckle. `extent`: (across, along) the line of
   sight in m on the ground, in place of the file's image area. `reader_options`: `troposphere`, `phase_sign`,
   `ref_freq`, `drop_flagged` or `regrid_tol` for `read_cphd`. Returns a dict: `display` (uint8 [rows, cols],
@@ -140,7 +141,9 @@
   precision='float32', ..., aperture_weight=None, ref=None, range_gate='auto', padded=None)`: plans and compiles
   once; `former(S)` forms each image.
   Arguments after `e2` are keyword-only. Attributes `T`, `predicted_error_db`, `range_gate` (None, or what the
-  gate kept). `range_gate`: the history gated in range to the image's swath before formation: `'auto'` where the
+  gate kept), `fallback` (None, or a note: `backend='auto'` took the `cpu` backend where the `cuda` final stage
+  cannot hold the plan, more than about 200 frequency samples per final tile; or a `float16` image overflowed the
+  half range and was formed again at `float32` on the same backend). `range_gate`: the history gated in range to the image's swath before formation: `'auto'` where the
   cuda backend's first level could not hold its filter otherwise, `True` wherever the gate keeps under half of
   the samples, `False` never ([stack.md](stack.md#the-range-gate)); `form_image` takes it too. On the cuda backend
   the gate sizes its blocks to the device memory that is free and runs on the host where the device has no room
@@ -192,7 +195,9 @@ the CPU), `'auto'`. Precision: `'float32'`, `'float16'` (CUDA, JAX),
   polarizations are taken from `RadarCollection.RcvChannels` only when it lists one per channel, or for a single
   channel from a `Polarization` or `Polarisation` parameter of `CollectionInfo`). `meta=True` also returns `tx`, `rcv`, `ref`, `R`, `origin`, `srp`, `tx_time`,
   `rcv_time`, `range_window` and `range_period` (the one-way range about which each pulse's samples hold one period
-  c / (2 df), and the period), `pulses`, `polarization`, `channel`, `mode`, `start`, `collector`, `core_name`, `cphd_version`,
+  c / (2 df), and the period), `pulses`, `vectors` (only where the file leaves out slots of its pulse train, which
+  the reader fills with empty pulses: the file's vector of each row, -1 for an empty pulse put in a slot),
+  `polarization`, `channel`, `mode`, `start`, `collector`, `core_name`, `cphd_version`,
   `notes` (which for a 0.3 file begin with `'CPHD 0.3 file'`). In a 0.3 file the TropoSRP field, whose units 0.3
   does not define, is reported in `notes` and not applied (`troposphere='model'` applies the modeled delay, and
   `troposphere=True` is refused); a 0.3 file whose frequencies are offsets from a reference frequency it does not give

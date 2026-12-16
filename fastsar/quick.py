@@ -434,7 +434,7 @@ def _plan(r, cphd, channel, size, resolution, extent, ref_freq, looks, notes):
         notes.append(f'{la} by {lr} looks (sub-apertures by sub-bands), not the {looks[0]} by {looks[1]} asked for: '
                      'the collection holds no more at this resolution')
     return dict(channel=channel, pulses=(pa, pb), samples=(k0, k0 + lr * Kc), looks=(la, lr), P=P, K=K,
-                stored=int(ch.NumSamples),
+                stored=int(ch.NumSamples), domain=domain,
                 valid=(k_lo, k_hi), center=c, e1=e1, e2=e2, up=up, Hx=Hx, Hy=Hy, spx=spx, spy=spy, nx=nx, ny=ny, pixel=p,
                 resolution=p / 0.96, finest=p_min / 0.96, extents=(Xa, Xr), graze=graze, f0=f0, df=df)
 
@@ -462,7 +462,7 @@ def _collection(cphd, size=2048, resolution=None, extent=None, channel=0, reader
         r = io._open_cphd(cphd)
         plan = _plan(r, cphd, channel, size, resolution, extent, opts.get('ref_freq'), tuple(looks), notes)
         if backend == 'auto':
-            backend = _auto((plan['pulses'][1] - plan['pulses'][0]) * (plan['samples'][1] - plan['samples'][0]), notes)
+            backend = _auto(_cut_work(plan), notes)
         timing['plan'] = time.perf_counter() - t0
         t0 = time.perf_counter()
         col, meta = io._read_cphd(cphd, None, plan['channel'], True, opts.get('regrid_tol', 1e-3),
@@ -2330,6 +2330,14 @@ def _tpu_host():
     import importlib.util
     import sys
     return bool('jax' in sys.modules or os.environ.get('TPU_LIBRARY_PATH') or importlib.util.find_spec('libtpu') is not None)
+
+
+def _cut_work(plan):
+    """The samples by which backend='auto' sizes a quick look's cut: its pulses by its samples, and for a
+    time-of-arrival file its pulses by the samples of their whole vectors, which the read converts and transforms
+    whatever part of the band the cut keeps."""
+    n = plan['pulses'][1] - plan['pulses'][0]
+    return n * (plan['stored'] if plan.get('domain') == 'TOA' else plan['samples'][1] - plan['samples'][0])
 
 
 def _auto(samples, notes=None):

@@ -560,6 +560,20 @@ def test_quicklook_cut_is_the_fx_files(pair):
     assert any('time-of-arrival file' in n for n in b['notes'])
 
 
+def test_auto_counts_the_vectors_a_toa_read_transforms(pair, monkeypatch):
+    """backend='auto' sizes a quick look by the work of its cut: for a TOA file the pulses of the cut by the samples
+    of their whole vectors, which the read converts and transforms; for an FX file by the samples it keeps."""
+    from fastsar import quick
+    seen = []
+    monkeypatch.setattr(quick, '_auto', lambda n, notes=None: seen.append(n) or 'cpu')
+    a = fastsar.quicklook(pair['fx'], backend='auto', size=128)
+    b = fastsar.quicklook(pair['toa'], backend='auto', size=128)
+    N = int(_cphdxml.open_cphd(pair['toa']).cphd_meta.Data.Channels[0].NumSamples)
+    (pa, pb), (k0, k1) = a['cut']['pulses'], a['cut']['samples']
+    assert seen == [(pb - pa) * (k1 - k0), (pb - pa) * N] and N > k1 - k0
+    assert b['cut']['pulses'] == a['cut']['pulses']
+
+
 # ---------------------------------------------------------------------------------------------- reference levels
 
 def test_reference_levels_of_a_toa_file(pair, tmp_path):

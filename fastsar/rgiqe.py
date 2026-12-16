@@ -102,6 +102,40 @@ def _pvp(pv, name):
     return np.asarray(a, np.float64)
 
 
+def _held_window(w1, w2, h1, h2):
+    """A pulse's delay window (s, two-way, from its scene reference point's echo) as the samples hold it, from the
+    window a file states, w1 to w2, and the period the samples hold, h1 to h2 (about the reference point). Producers
+    fill TOA1 and TOA2 differently (io.range_window), while the samples of all of them lie about the reference
+    point: a window about the reference point in Umbra's files and Capella's spotlights, which is taken as stated;
+    one that starts at the reference point in ICEYE's (0 to 2,809 m, where the samples hold 3,050 m about it with a
+    gap of 241 m in the range profile at the period's edges); one beyond the samples in the 2022 Capella dynamic
+    stripmap (4.1 to 7.1 km for 1.3 km held). A stated window that reaches beyond the period and does not hold the
+    reference point in its middle 80% is moved: one as wide, about the period's center, is taken. Any other is taken
+    as stated. Both are cut to the period.
+    -> ((lower, upper) [P], where the stated window was moved (bool [P]))."""
+    w1, w2 = np.asarray(w1, np.float64), np.asarray(w2, np.float64)
+    h1 = np.broadcast_to(np.asarray(h1, np.float64), w1.shape)
+    h2 = np.broadcast_to(np.asarray(h2, np.float64), w1.shape)
+    edge = 0.1 * (w2 - w1)
+    holds = ((w1 + edge <= 0) & (w2 - edge >= 0)) | ((w1 >= h1) & (w2 <= h2))
+    c, half = 0.5 * (h1 + h2), 0.5 * (w2 - w1)
+    a, b = np.where(holds, w1, c - half), np.where(holds, w2, c + half)
+    return (np.maximum(a, h1), np.minimum(b, h2)), ~holds
+
+
+class _Rows:
+    """The rows `rows` of a history [pulses, samples] read as if they were the whole of it (h[a:b, c:d] gives the
+    rows rows[a:b]): the pulses of a read that hold a vector of the file, where the reader filled empty slots."""
+
+    def __init__(self, history, rows):
+        self.history, self.rows = history, np.asarray(rows)
+        self.shape = (len(self.rows), np.shape(history)[1])
+
+    def __getitem__(self, key):
+        r, c = key if isinstance(key, tuple) else (key, slice(None))
+        return self.history[self.rows[r], c]
+
+
 def _poly1(p, t):
     return np.polynomial.polynomial.polyval(t, np.atleast_1d(np.asarray(p.get_array(), np.float64)))
 
@@ -365,11 +399,18 @@ class Radiometry:
             pulses = slice(None)
         elif not isinstance(pulses, slice):
             pulses = slice(*pulses)
-        fsel = np.arange(lo, hi)[pulses]                            # the file's pulse numbers the image uses
-        tx, rcv = np.asarray(meta['tx'], np.float64)[pulses], np.asarray(meta['rcv'], np.float64)[pulses]
-        srp = np.asarray(meta['srp_pulses'], np.float64)[pulses]
-        t_tx = np.asarray(meta['tx_time'], np.float64)[pulses]
-        t_rcv = np.asarray(meta['rcv_time'], np.float64)[pulses] if 'rcv_time' in meta else t_tx
+        t_all = np.asarray(meta['tx_time'], np.float64)[pulses]
+        # the rows that hold a vector of the file: all, but where the reader filled slots of the pulse train that the
+        # file leaves out with empty pulses (meta['vectors'] -1), which add no signal and no noise
+        vec = meta.get('vectors')
+        real = slice(None) if vec is None else np.flatnonzero(np.asarray(vec)[pulses] >= 0)
+        fsel = np.arange(lo, hi)[pulses] if vec is None else np.asarray(vec)[pulses][real]   # the file's pulse numbers
+        tx, rcv = np.asarray(meta['tx'], np.float64)[pulses][real], np.asarray(meta['rcv'], np.float64)[pulses][real]
+        srp = np.asarray(meta['srp_pulses'], np.float64)[pulses][real]
+        t_tx = t_all[real]
+        t_rcv = np.asarray(meta['rcv_time'], np.float64)[pulses][real] if 'rcv_time' in meta else t_tx
+        if vec is not None and history is not None:
+            history = _Rows(history, real)
         P = len(fsel)
         if P < 2:
             raise ValueError('the radiometric model needs at least two pulses')
@@ -384,7 +425,7 @@ class Radiometry:
             f1 = 'FX1' if 'FX1' in names else 'Fx1'
             fc = 0.5 * float(np.mean(_pvp(pv, f1)[fsel]) + np.mean(_pvp(pv, f1[:2] + '2')[fsel]))
         self.wavelength = C / float(fc)
-        self.prf = (P - 1) / float(t_tx[-1] - t_tx[0]) if t_tx[-1] > t_tx[0] else None
+        self.prf = (len(t_all) - 1) / float(t_all[-1] - t_all[0]) if t_all[-1] > t_all[0] else None
         # mid-aperture geometry: the antenna phase center, its velocity, the ground range and cross range directions
         apc = 0.5 * (tx + rcv)
         mid = P // 2
@@ -413,9 +454,30 @@ class Radiometry:
         e['rt'], e['rr'] = np.linalg.norm(srp[idx] - tx[idx], axis=1), np.linalg.norm(srp[idx] - rcv[idx], axis=1)
         e['mono'] = bool(np.abs(tx[idx] - rcv[idx]).max() <= 1e-9 * e['rt'].min())
         inf = np.full(len(idx), np.inf)
+        # the delays the samples hold: one period 1 / df about each pulse's reference point (io.range_window), within
+        # which the window the file states is taken where it holds the reference point; where it does not (ICEYE's
+        # files state 0 to 2,809 m beyond it, the 2022 Capella dynamic stripmap 4.1 to 7.1 km), the period is
+        rw, rp = meta.get('range_window'), meta.get('range_period')
+        rows = np.arange(len(meta['tx']))[pulses][real][idx]
+        held = None
+        if rp is not None and np.isfinite(rp):
+            c0 = 0.0 if rw is None else 2.0 * (np.asarray(rw, np.float64)[rows] - 0.5 * (e['rt'] + e['rr'])) / C
+            held = (c0 - rp / C, c0 + rp / C)
         e['toa'] = (_pvp(pv, 'TOA1')[fi], _pvp(pv, 'TOA2')[fi]) if v1 else (-inf, inf)
         self.has_extended = v1 and 'TOAE1' in names and 'TOAE2' in names
         e['toae'] = (_pvp(pv, 'TOAE1')[fi], _pvp(pv, 'TOAE2')[fi]) if self.has_extended else e['toa']
+        if v1 and held is not None:
+            stated = e['toa']
+            e['toa'], off = _held_window(*stated, *held)
+            e['toae'] = _held_window(*e['toae'], *held)[0] if self.has_extended else e['toa']
+            if off.any():
+                self.notes.append(
+                    f'The delay window the file states (TOA1 to TOA2: {0.5 * C * float(np.median(stated[0])):.0f} to '
+                    f'{0.5 * C * float(np.median(stated[1])):.0f} m of slant range from the scene reference point) does '
+                    'not hold the reference point in its middle and reaches beyond the samples, which lie about it: the '
+                    f'full-bandwidth window is taken as wide, about the reference point, within the {rp:.0f} m they '
+                    'hold.')
+        self._held = held
         if not v1:
             self.notes.append('The file gives no delay window per pulse (TOA1, TOA2), so the range swath is not limited.')
         self._e = e
@@ -1080,6 +1142,8 @@ def _measure_noise(r, ch, pv, fsel, K, history=None):
     Ku, k0 = int(K), 0
     tau = np.fft.fftfreq(Ku, scss)
     t1, t2 = float(np.mean(_pvp(pv, 'TOA1')[rows])), float(np.mean(_pvp(pv, 'TOA2')[rows]))
+    (t1, t2), _ = _held_window(t1, t2, float(tau.min()), float(tau.max()))     # as the samples hold it
+    t1, t2 = float(t1), float(t2)
     sw = (tau >= t1) & (tau <= t2)
     if sw.sum() < 8:
         sw = np.ones(Ku, bool)
@@ -1094,6 +1158,11 @@ def _measure_noise(r, ch, pv, fsel, K, history=None):
     # the footprint map: Doppler cells by delay cells over a window about the scene swath
     ext = 'TOAE1' in names and 'TOAE2' in names
     e1, e2 = (float(np.mean(_pvp(pv, 'TOAE1')[rows])), float(np.mean(_pvp(pv, 'TOAE2')[rows]))) if ext else (t1, t2)
+    if ext:
+        (e1, e2), moved = _held_window(e1, e2, float(tau.min()), float(tau.max()))
+        e1, e2, ext = float(e1), float(e2), not bool(moved)     # (an extended window placed elsewhere is not used)
+        if not ext:
+            e1, e2 = t1, t2
     lo, hi = max(e1, t1 - (t2 - t1), float(tau.min())), min(e2, t2 + (t2 - t1), float(tau.max()))
     fwi = np.flatnonzero((tau >= lo) & (tau < hi))
     nt, ndf = int(min(48, len(fwi) // 4)), int(min(32, nb))

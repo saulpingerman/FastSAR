@@ -205,6 +205,14 @@ def _boresight(f, w):
     return u / np.linalg.norm(u, axis=1, keepdims=True)
 
 
+def _nearest_vectors(vectors):
+    """The file vector of each row of a read (meta['vectors']), an empty pulse the reader put in a slot the file
+    leaves out (-1) taking the vector before it."""
+    v = np.asarray(vectors, np.int64)
+    idx = np.where(v >= 0, np.arange(len(v)), 0)
+    return v[np.maximum.accumulate(idx)]
+
+
 def antenna_check(cphd, meta, ant, pulses=None, channel=0, half=None):
     """The antenna's two-way boresight as a beam center: (the sine of its look from broadside at each pulse, as
     form_cphd's weighting takes the SRP's: d . u, d the pulse's direction of flight, u the mean of the transmit and
@@ -236,7 +244,7 @@ def antenna_check(cphd, meta, ant, pulses=None, channel=0, half=None):
     pv = r.read_pvp_array(ch)
     lo, hi = meta.get('pulses', (0, len(meta['tx'])))
     sel = slice(*(pulses if pulses is not None else (0, hi - lo)))
-    fi = np.arange(lo, hi)[sel]
+    fi = np.arange(lo, hi)[sel] if meta.get('vectors') is None else _nearest_vectors(meta['vectors'])[sel]
     t_tx = np.asarray(meta['tx_time'], np.float64)[sel]
     t_rcv = np.asarray(meta['rcv_time'], np.float64)[sel] if 'rcv_time' in meta else t_tx
     ant = np.asarray(ant, np.float64)
@@ -1232,6 +1240,11 @@ def _range_area(g, bm, b, opt, step=50.0, limit=30e3):
         raise ValueError(f'area={area!r}: part of the tasked extent along the track is not illuminated')
     n0 = _LINES // 2
     bw, ns = sp['b1'] * sp['b2'], sp['pulses'] * K               # the support's area on the ground, samples summed
+    vec = g['meta'].get('vectors')
+    if vec is not None:                     # (the empty pulses the reader put in slots the file leaves out sum nothing)
+        held = np.concatenate([[0], np.cumsum(np.asarray(vec) >= 0)])
+        lo_ = (g.get('pulses') or (0, len(vec)))[0]
+        ns = np.array([held[lo_ + f + p] - held[lo_ + f] for f, p in zip(sp['first'], sp['pulses'])]) * K
     span = lambda n: (int(sp['first'][n]), int(sp['first'][n] + sp['pulses'][n]))
     kw = dict(channel=opt['channel'], sicd=g['sicd'], scene_sigma0_db=opt['scene_sigma0_db'])
     black = float(opt.get('black_sigma0_db', -10.0))

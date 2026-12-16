@@ -166,6 +166,7 @@ def process_cphd(cphd, output=None, *, product='sicd', area='tasked', plane=None
     is written, and fastsar.sidd.to_display(out, out['remap'], **out['remap_args']) gives the same display values."""
     from .api import _backend
     from .cphd import form_cphd
+    auto = backend == 'auto'
     backend = _backend(backend)
     _choice('product', product, ('sicd', 'sidd'))
     _choice('plane', plane, (None, 'slant', 'ground'))
@@ -299,13 +300,21 @@ def process_cphd(cphd, output=None, *, product='sicd', area='tasked', plane=None
         # what the calibration of a SICD takes: the support's area, the samples, the tasked area, and the sum of the
         # aperture weights and of their squares
         tasked = c + np.stack([b[[0, 1, 1, 0]], b[[2, 2, 3, 3]]], 1) @ np.stack([e1, e2])
-        n = g['S'].shape[0] * K
-        wp = wk = None
+        # (the empty pulses the reader put in slots the file leaves out sum neither signal nor noise)
+        vec = g['meta'].get('vectors')
+        held = None if vec is None else (np.asarray(vec)[slice(*(g['pulses'] or (0, len(vec))))] >= 0)
+        n = (g['S'].shape[0] if held is None else int(held.sum())) * K
+        wp = None if held is None else held.astype(np.float64)
+        wk = None
         gains = (float(n), float(n))
         if wt == 'taylor':
             from .cphd import _taylor
             wp, wk = (_taylor(m).astype(np.float64) for m in (g['S'].shape[0], K))
+            if held is not None:
+                wp = wp * held
             gains = (float(wp.sum() * wk.sum()), float((wp * wp).sum() * (wk * wk).sum()))
+        elif wp is not None:
+            wk = np.ones(K)
         st['radio'] = (rgiqe.support_area(g['ant'], band, c), n, tasked) + gains + (
             rgiqe.clutter_gain(g['ant'], g['fmin'], g['df'], K, c, wp, wk),)
         # the radiometric model, before the history is trimmed, weighted or moved: its noise measurement and its
@@ -395,7 +404,8 @@ def process_cphd(cphd, output=None, *, product='sicd', area='tasked', plane=None
         return dict(spacing=sp, bounds=(f[0] - m * sp[0], f[1] + m * sp[0], f[2] - m * sp[1], f[3] + m * sp[1]),
                     window=wt == 'taylor')
 
-    out = form_cphd(cphd, sicd, mode=mode, backend=backend, channel=channel, height=height, precision=precision,
+    out = form_cphd(cphd, sicd, mode=mode, backend='auto' if auto else backend, channel=channel, height=height,
+                    precision=precision,
                     target_db=target_db, troposphere=troposphere, reader_options=reader_options, axes='auto',
                     extent=extent, grid=grid,
                     aperture='auto' if spacing is None else 'full', _plan=plan)
