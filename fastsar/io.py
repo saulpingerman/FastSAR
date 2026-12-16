@@ -585,14 +585,17 @@ def _start(v):
     return str(v)
 
 
-def _assemble(S, tx, rcv, srp, f0, df, notes, sicd, meta, info, first=0, keep=None, total=None):
+def _assemble(S, tx, rcv, srp, f0, df, notes, sicd, meta, info, first=0, keep=None, total=None, receive=None):
     """The tail shared by the readers: the local frame at the mid-aperture scene reference point, the reference
     range of each pulse (re-referenced to one point when the scene reference point barely moves), the SICD grid
     when one is given, and the (col, meta) outputs. S [P, K] is the frequency-domain phase history on the grid
     f0 + k df compensated to each pulse's srp [P, 3] (ECF), tx and rcv [P, 3] the antenna positions (ECF), info
     the source-specific metadata fields. first, keep: a reader's sample selection, S holding the samples from
     `first` on of the grid (a multiple of 16) and the columns keep = (first, last + 1) of S the ones returned;
-    total: the samples of the whole grid."""
+    total: the samples of the whole grid. receive: (velocity [P, 3] ECF, delay [P] s) of a raw reader's receiver,
+    whose positions rcv were taken `delay` after each pulse's transmit time (the echo time of its reference point):
+    meta['receive'] in the local frame, for fastsar.backproject(receive=), which moves each pixel's receiver to the
+    time its own echo arrives."""
     P, K = S.shape
     # local frame at the mid-aperture scene reference point, z along the ellipsoid normal (not the geocentric radial,
     # which leans up to 0.19 degrees from it: 3 m of height across 1 km)
@@ -669,6 +672,8 @@ def _assemble(S, tx, rcv, srp, f0, df, notes, sicd, meta, info, first=0, keep=No
                 sicd_transpose=None if sicd is None else grid['transpose'], notes=notes)
     if info.get('range_window') is not None:    # a reader's offsets from the range of each pulse's own reference point
         info['range_window'] = ref + np.asarray(info['range_window'], np.float64)
+    if receive is not None:
+        info['receive'] = dict(vel=np.asarray(receive[0], np.float64) @ R.T, delay=np.asarray(receive[1], np.float64))
     return out, info
 
 
@@ -1639,7 +1644,8 @@ def read_nisar(path, frequency=None, polarization=None, meta=False, height=None,
             notes.append(f'zero-Doppler reference points at {r_mid / 1e3:.1f} km slant range')
         height = 0.0 if height is None else float(height)
         srp = raw.zero_doppler_points(tx_pos, tx_vel, r_mid, side, height=height)
-        rcv_pos, _ = ephem(ut + 2.0 * np.linalg.norm(srp - tx_pos, axis=1) / C)
+        rcv_delay = 2.0 * np.linalg.norm(srp - tx_pos, axis=1) / C
+        rcv_pos, rcv_vel = ephem(ut + rcv_delay)
         tau_ref = (np.linalg.norm(tx_pos - srp, axis=1) + np.linalg.norm(rcv_pos - srp, axis=1)) / C
         tau0 = np.broadcast_to(2.0 * sr[0] / C - _tropo(troposphere, tx_pos, rcv_pos, srp, notes), (P,))
         S = None
@@ -1666,7 +1672,8 @@ def read_nisar(path, frequency=None, polarization=None, meta=False, height=None,
         dt = np.diff(ut)
         if dt.size > 1 and np.ptp(dt) > 1e-3 * dt.mean():
             uu = np.linspace(ut[0], ut[-1], P)
-            S, (tx_pos, rcv_pos, srp, tau_ref) = raw.resample_pulses(S, ut, uu, (tx_pos, rcv_pos, srp, tau_ref))
+            S, (tx_pos, rcv_pos, srp, tau_ref, rcv_vel, rcv_delay) = raw.resample_pulses(S, ut, uu, (tx_pos, rcv_pos, srp, tau_ref,
+                                                                                                   rcv_vel, rcv_delay))
             notes.append(f'pulse timing dithered ({dt.min() * 1e6:.0f} to {dt.max() * 1e6:.0f} us): history resampled to uniform pulse times')
             ut = uu
             tx_vel = ephem(ut)[1]
@@ -1677,7 +1684,7 @@ def read_nisar(path, frequency=None, polarization=None, meta=False, height=None,
         info = dict(tx_time=ut, rcv_time=ut + tau_ref, pulses=(0, P), polarization=pol, channel=f'{frequency}{pol}',
                     channel_index=[p[0] for p in pols].index(pol), mode='STRIPMAP', start=f'{start} + {ut[0]:.6f} s',
                     collector='NISAR', core_name=core)
-        out = _assemble(S, tx_pos, rcv_pos, srp, fmin, df, notes, None, meta, info)
+        out = _assemble(S, tx_pos, rcv_pos, srp, fmin, df, notes, None, meta, info, receive=(rcv_vel, rcv_delay))
         if meta:
             col, info = out
             info['image_area'] = (corners - info['origin']) @ info['R'].T
@@ -1735,23 +1742,36 @@ def _palsar_fields(data, hdr):
     return {k: np.concatenate([f[k] for f in parts]) for k in parts[0]}
 
 
+class _PalsarScene:
+    """A PALSAR level 1.0 product opened once: its leader, image file (a memory map, or the bytes of a zip's
+    member), descriptor, polarization and the prefix fields of every line, for reading its bursts one after another
+    (form_scansar) without parsing the file again for each."""
+
+    def __init__(self, path, polarization=None):
+        from . import raw
+        self.path = path
+        self.lead, self.data, self.hdr, self.pol = _palsar_open(path, polarization)
+        self.fields = _palsar_fields(self.data, self.hdr)
+        self.scansar = bool(np.ptp(self.fields['scan']) > 0)
+        self.table = raw.palsar_burst_table(self.fields) if self.scansar else []
+        self.times, self.time_note = raw.palsar_line_times(self.fields, self.lead['sv_day'])
+
+
 def palsar_bursts(path, polarization=None):
     """The bursts of an ALOS PALSAR ScanSAR (WB1, WB2) level 1.0 product, in the order of the file: a list of dicts
     with index (the number read_palsar's burst= takes), beam (the scan number, 1 the nearest), first and lines (the
     burst's lines in the image file), valid ((first, last + 1): the lines that hold echoes of the burst's own
     pulses), rank, prf (Hz), samples, slant_range (m, to the first sample) and time (s of the day of the leader's
     platform position record, of the first valid line's pulse). An empty list for a stripmap product."""
-    from . import raw
-    lead, data, hdr, _ = _palsar_open(path, polarization)
-    fields = _palsar_fields(data, hdr)
-    if np.ptp(fields['scan']) == 0:
-        return []
-    table = raw.palsar_burst_table(fields)
-    ut, _ = raw.palsar_line_times(fields, lead['sv_day'])
-    for b in table:
+    return _palsar_burst_list(_PalsarScene(path, polarization))
+
+
+def _palsar_burst_list(scene):
+    out = []
+    for b in scene.table:
         k = min(b['valid'][0], b['first'] + b['lines'] - 1)
-        b['time'] = float(ut[k] - 2.0 * b['slant_range'] / C)
-    return table
+        out.append(dict(b, time=float(scene.times[k] - 2.0 * b['slant_range'] / C)))
+    return out
 
 
 def read_palsar(path, polarization=None, meta=False, height=None, band_margin=1.0, block=512, troposphere='model', reference_range=None,
@@ -1773,8 +1793,14 @@ def read_palsar(path, polarization=None, meta=False, height=None, band_margin=1.
     ScanSAR line in bytes 61 to 64, its pixel count in bytes 25 to 28, PRF in bytes 57 to 60, slant range to the
     first sample in bytes 117 to 120); JAXA EORC, ALOS/PALSAR Level 1.1/1.5 product format description
     (NEB-070062B) for the leader records shared with the processed products."""
+    return _read_palsar(_PalsarScene(path, polarization), meta=meta, height=height, band_margin=band_margin, block=block,
+                        troposphere=troposphere, reference_range=reference_range, burst=burst)
+
+
+def _read_palsar(scene, meta=False, height=None, band_margin=1.0, block=512, troposphere='model', reference_range=None, burst=None):
+    """read_palsar on a product opened once (_PalsarScene)."""
     from . import raw
-    lead, data, hdr, pol = _palsar_open(path, polarization)
+    path, lead, data, hdr, pol = scene.path, scene.lead, scene.data, scene.hdr, scene.pol
     P, n = hdr['records'], hdr['samples']
     fs, fc = lead['sampling_rate'], C / lead['wavelength']
     T = lead['pulse_length']
@@ -1787,11 +1813,11 @@ def read_palsar(path, polarization=None, meta=False, height=None, band_margin=1.
     orbit = raw.hermite_orbit(lead['sv_time'], lead['sv_pos'], lead['sv_vel'])
     y, mo, d = lead['sv_day']
     # the geometry fields of every line first (small), the samples in blocks
-    fields = _palsar_fields(data, hdr)
-    scansar = bool(np.ptp(fields['scan']) > 0)
+    fields = scene.fields
+    scansar = scene.scansar
     lo, hi, entry = 0, P, None
     if scansar:
-        table = raw.palsar_burst_table(fields)
+        table = scene.table
         if burst is None:
             raise ValueError(f'{path}: a ScanSAR product ({len(table)} bursts of {len(set(b["beam"] for b in table))} beams): read one '
                              'burst with burst= (io.palsar_bursts lists them), or form the scene with fastsar.form_scansar')
@@ -1804,7 +1830,7 @@ def read_palsar(path, polarization=None, meta=False, height=None, band_margin=1.
             raise ValueError(f'burst {entry["index"]} has {hi - lo} lines after the {entry["rank"]} that echo the previous beam')
     elif burst is not None:
         raise ValueError(f'burst={burst!r}: {path} is not a ScanSAR product')
-    ut, notes_time = raw.palsar_line_times(fields, lead['sv_day'])
+    ut, notes_time = scene.times, scene.time_note
     fields = {k_: v[lo:hi] for k_, v in fields.items()}
     ut, P = ut[lo:hi], hi - lo
     sr0 = fields['slant_range']
@@ -1827,7 +1853,8 @@ def read_palsar(path, polarization=None, meta=False, height=None, band_margin=1.
     if reference_range is not None:
         notes.append(f'zero-Doppler reference points at {r_mid / 1e3:.1f} km slant range')
     srp = raw.zero_doppler_points(tx_pos, tx_vel, r_mid, 'right', height=height)
-    rcv_pos, _ = orbit(ut + 2.0 * np.linalg.norm(srp - tx_pos, axis=1) / C)
+    rcv_delay = 2.0 * np.linalg.norm(srp - tx_pos, axis=1) / C
+    rcv_pos, rcv_vel = orbit(ut + rcv_delay)
     tau_ref = (np.linalg.norm(tx_pos - srp, axis=1) + np.linalg.norm(rcv_pos - srp, axis=1)) / C
     tau0 = 2.0 * sr0 / C - _tropo(troposphere, tx_pos, rcv_pos, srp, notes)
     bias = complex(lead['dc_bias_i'] or 0.0, lead['dc_bias_q'] or 0.0)
@@ -1852,7 +1879,7 @@ def read_palsar(path, polarization=None, meta=False, height=None, band_margin=1.
                 collector=lead['mission'] or 'ALOS', core_name=lead['scene_id'])
     if entry is not None:
         info.update(burst=entry, slant_range=(float(sr0[0]), float(sr0[0] + n_far * dr)), tx_velocity=None)
-    out = _assemble(S, tx_pos, rcv_pos, srp, fmin, df, notes, None, meta, info)
+    out = _assemble(S, tx_pos, rcv_pos, srp, fmin, df, notes, None, meta, info, receive=(rcv_vel, rcv_delay))
     if meta:
         col, info = out
         info['image_area'] = (corners - info['origin']) @ info['R'].T
@@ -2087,7 +2114,8 @@ def read_ers(path, meta=False, height=None, band_margin=1.0, block=1024, troposp
     if reference_range is not None:
         notes.append(f'reference points at {r_mid / 1e3:.1f} km slant range')
     srp = raw.zero_doppler_points(tx_pos, tx_vel, r_mid, 'right', height=height, squint=squint)
-    rcv_pos, _ = ephem(tx_time + 2.0 * np.linalg.norm(srp - tx_pos, axis=1) / C)
+    rcv_delay = 2.0 * np.linalg.norm(srp - tx_pos, axis=1) / C
+    rcv_pos, rcv_vel = ephem(tx_time + rcv_delay)
     tau_ref = (np.linalg.norm(tx_pos - srp, axis=1) + np.linalg.norm(rcv_pos - srp, axis=1)) / C
     t0 = np.broadcast_to(tau0 - _tropo(troposphere, tx_pos, rcv_pos, srp, notes), (P,))
     # the bias of the 5-bit samples from a spread of lines
@@ -2115,7 +2143,7 @@ def read_ers(path, meta=False, height=None, band_margin=1.0, block=1024, troposp
     info = dict(tx_time=tx_time, rcv_time=tx_time + tau_ref, pulses=(lo, hi), polarization='VV', channel='VV', channel_index=0,
                 mode='STRIPMAP', start=f'{y:04d}-{mo:02d}-{d:02d}T00:00:00 + {tx_time[0]:.6f} s', collector=lead['mission'],
                 core_name=name.rsplit('.', 1)[0], doppler=fdc, prf=1.0 / pri, slant_range=(r0, r0 + n_far * dr))
-    out = _assemble(S, tx_pos, rcv_pos, srp, fmin, df, notes, None, meta, info)
+    out = _assemble(S, tx_pos, rcv_pos, srp, fmin, df, notes, None, meta, info, receive=(rcv_vel, rcv_delay))
     if meta:
         col, info = out
         info['image_area'] = (corners - info['origin']) @ info['R'].T
@@ -2671,7 +2699,8 @@ def read_radarsat1(path, meta=False, height=None, band_margin=1.0, block=1024, t
     if reference_range is not None:
         notes.append(f'reference points at {r_mid / 1e3:.1f} km slant range')
     srp = raw.zero_doppler_points(tx_pos, tx_vel, r_mid, side, height=height, squint=squint)
-    rcv_pos, _ = ephem(tx_time + 2.0 * np.linalg.norm(srp - tx_pos, axis=1) / C)
+    rcv_delay = 2.0 * np.linalg.norm(srp - tx_pos, axis=1) / C
+    rcv_pos, rcv_vel = ephem(tx_time + rcv_delay)
     tau_ref = (np.linalg.norm(tx_pos - srp, axis=1) + np.linalg.norm(rcv_pos - srp, axis=1)) / C
     t0 = np.broadcast_to(tau0 - _tropo(troposphere, tx_pos, rcv_pos, srp, notes), (P,))
     S = None
@@ -2694,7 +2723,7 @@ def read_radarsat1(path, meta=False, height=None, band_margin=1.0, block=1024, t
                 mode='STRIPMAP', start=f'{y:04d}-{mo:02d}-{d:02d}T00:00:00 + {tx_time[0]:.6f} s', collector='RADARSAT-1',
                 core_name=name.rsplit('.', 1)[0], doppler=fdc, prf=1.0 / pri, beam=bname, rank=rank, chirp_rate=rate, pulse_length=T,
                 slant_range=(r0, r0 + n_far * dr))
-    out = _assemble(S, tx_pos, rcv_pos, srp, fmin, df, notes, None, meta, info)
+    out = _assemble(S, tx_pos, rcv_pos, srp, fmin, df, notes, None, meta, info, receive=(rcv_vel, rcv_delay))
     if meta:
         col, info = out
         info['image_area'] = (corners - info['origin']) @ info['R'].T

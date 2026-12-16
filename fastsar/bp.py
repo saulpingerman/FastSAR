@@ -752,7 +752,7 @@ def _rc_jax(S, nfft):
 # ---------------------------------------------------------------------------------------------------- entry point
 
 def backproject(S, ant, fmin, df, points, *, rcv=None, ref=None, backend='auto', upsample=8, window=True, chunk=256,
-                beam=None):
+                beam=None, receive=None):
     """Complex image at points [..., 3] (shape [...], complex64). ant [P, 3] is the antenna phase center
     (monostatic) or the transmitter position when rcv [P, 3] is given. ref [P] is the range (one way, or the mean
     of the two legs) to which each pulse was motion compensated; by default the distance to the origin, the fixed
@@ -771,7 +771,12 @@ def backproject(S, ant, fmin, df, points, *, rcv=None, ref=None, backend='auto',
     value): the echo's envelope is read range_shift * sin_p(x) nearer than its geometric range, its carrier phase at
     that range (a chirp's range-Doppler coupling: |v| f_c / K_r for speed |v|, carrier f_c and chirp rate K_r);
     edge in (0, 1/2): in place of the window, 1 for |u| <= 1/2 - edge and a raised cosine to zero at |u| = 1/2 (a
-    band formed wider than the one kept, whose edges an image-domain window then cuts)."""
+    band formed wider than the one kept, whose edges an image-domain window then cuts).
+    receive: with rcv, the receiver's motion as a raw reader's meta['receive'] gives it, dict(vel [P, 3], delay [P])
+    (or the pair): the receiver positions rcv were taken delay after each pulse's transmit time (the echo time of
+    the reader's reference point at mid swath), and each pixel's receiver is moved to the time its own echo arrives
+    (to first order in the move). Without it a target at range r lies v (r - r_ref) / c along the track from its
+    place (2.5 m per 100 km of range from the reference at 7.5 km/s)."""
     from .api import _backend, _check_history, _check_positions
     backend = 'jax' if backend == 'tpu' else _backend(backend)
     S = _check_history(np.asarray(S))
@@ -789,11 +794,13 @@ def backproject(S, ant, fmin, df, points, *, rcv=None, ref=None, backend='auto',
     shape = points.shape[:-1]
     if beam is not None:
         beam = _beam(beam, P)
+    if receive is not None:
+        beam = _receive_beam(receive, beam, tx, rcv, P)
     # one complex64 copy, windowed in row blocks (whole-array products went through complex128 and took over 128 GB
     # for a 320,360-pulse Capella spotlight)
     Sw = np.empty((P, K), np.complex64)
     wp, wk = _window(P, K) if window else (None, None)
-    if window and beam is not None:
+    if window and beam is not None and not beam.get('open'):
         wp = np.ones(P)
     for p0 in range(0, P, 4096):
         sl = slice(p0, min(P, p0 + 4096))
@@ -806,7 +813,7 @@ def backproject(S, ant, fmin, df, points, *, rcv=None, ref=None, backend='auto',
     kcyc = 2.0 * (fmin + (K // 2) * df) / C
     if backend == 'cpu':
         span = None
-        if beam is not None and os.environ.get('FASTSAR_BEAM_GATE', '1') != '0':
+        if beam is not None and not beam.get('open') and os.environ.get('FASTSAR_BEAM_GATE', '1') != '0':
             # each point's pulses from those of its block (the blocks of the GPU path, a span per 256 points)
             index, mask, cen, d = _order(points)
             blo, bhi = _beam_span(beam, tx, rcv, cen, np.abs(d).max(1).max(1) * np.sqrt(3))
@@ -817,7 +824,7 @@ def backproject(S, ant, fmin, df, points, *, rcv=None, ref=None, backend='auto',
         return _run_cpu(S, tx, rcv, ref, points.reshape(-1, 3), nfft, inv_dr, kcyc, chunk, beam, span).reshape(shape)
     index, mask, cen, d = _order(points)
     if backend == 'cuda':
-        span = (None if beam is None or os.environ.get('FASTSAR_BEAM_GATE', '1') == '0'
+        span = (None if beam is None or beam.get('open') or os.environ.get('FASTSAR_BEAM_GATE', '1') == '0'
                 else _beam_span(beam, tx, rcv, cen, np.abs(d).max(1).max(1) * np.sqrt(3)))
         flat = _run_cuda(S, tx, rcv, ref, cen, d, nfft, inv_dr, kcyc, chunk, beam, span)
     elif backend == 'jax':
@@ -874,6 +881,30 @@ def _beam_span(beam, tx, rcv, cen, radius, step=16, xp=np):
     lo = np.concatenate([p_[0] for p_ in parts]) if parts else np.zeros(0, np.int64)
     hi = np.concatenate([p_[1] for p_ in parts]) if parts else np.zeros(0, np.int64)
     return lo.astype(np.int64), hi.astype(np.int64)
+
+
+def _receive_beam(receive, beam, tx, rcv, P):
+    """backproject's receive= on top of its beam (checked) or, without one, a beam whose window passes every pixel
+    (|u| <= 1/4 for any look angle, weight 1, open: no pulse gating), so that only the receiver moves."""
+    if rcv is None:
+        raise ValueError('receive= moves the receiver of a bistatic collection: give rcv as well')
+    try:
+        vel, delay = (receive['vel'], receive['delay']) if isinstance(receive, dict) else receive
+        vel = np.ascontiguousarray(vel, np.float64)
+        delay = np.ascontiguousarray(delay, np.float64)
+    except (KeyError, TypeError, ValueError):
+        raise ValueError("receive must be dict(vel=[P, 3], delay=[P]) (a raw reader's meta['receive']) or the pair") from None
+    if vel.shape != (P, 3) or delay.shape != (P,) or not (np.isfinite(vel).all() and np.isfinite(delay).all()):
+        raise ValueError(f'receive: vel must be [{P}, 3] and delay [{P}], finite; got {vel.shape} and {delay.shape}')
+    if beam is not None:
+        if beam['rcv_vel'] is not None:
+            raise ValueError("the beam already moves the receiver (rcv_vel): give receive= or the beam's, not both")
+        return dict(beam, rcv_vel=vel, rcv_delay=delay)
+    d = np.gradient(np.asarray(tx, np.float64), axis=0) if P > 1 else np.array([[1.0, 0.0, 0.0]])
+    n = np.linalg.norm(d, axis=1, keepdims=True)
+    d = np.where(n > 0, d / np.where(n > 0, n, 1.0), np.array([1.0, 0.0, 0.0]))
+    return dict(d=d, s=np.zeros(P), w0=4.0, w1=0.0, a=1.0, antenna=0.0, rcv_vel=vel, rcv_delay=delay, range_shift=None,
+                edge=0.0, open=True)
 
 
 def _beam(beam, P):

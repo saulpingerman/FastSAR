@@ -8,6 +8,7 @@ import pytest
 
 import fastsar
 from fastsar import sim, io, raw, products
+from fastsar.bp import backproject
 
 pytestmark = pytest.mark.needs('h5py')
 C = 299792458.0
@@ -748,3 +749,123 @@ def test_form_radarsat1(radarsat):
     worst, pk = _target_errors(out, radarsat['truth'])
     print(f'RADARSAT-1 look-alike: {out["image"].shape} image, peak to median {pk:.0f}, worst target offset {worst:.1f} m')
     assert out['mode'] == 'moving' and worst < 8.0 and pk > 50
+
+
+# ---------------------------------------------------------------------------------------------- the moving receiver
+
+def _wide_track(r0, graze_deg, fc, res, prf, speed=7500.0):
+    """A straight track whose aperture resolves res along the track at range r0, pulses at the PRF for speed."""
+    from fastsar.api import Collect
+    dy = speed / prf
+    n = int(C / fc * r0 / (2 * res) / dy)
+    psi = np.radians(graze_deg)
+    y = (np.arange(n) - (n - 1) / 2.0) * dy
+    ant = np.stack([np.full(n, -r0 * np.cos(psi)), y, np.full(n, r0 * np.sin(psi))], 1)
+    df = C / (2.0 * res) / 64
+    return Collect(fmin=fc - 32 * df, df=df, K=64, ant=ant, res=res)
+
+
+@pytest.fixture(scope='module')
+def wide_swath(tmp_path_factory):
+    """Each raw reader's look-alike of three scatterers 20 km of ground apart across a wide swath (15 km for
+    RADARSAT-1's fine beam), written with the receiver moved on by each echo's travel time as a satellite's is."""
+    d0 = tmp_path_factory.mktemp('wide')
+    h, hd = 700.0, 190.0
+    out = {}
+    for name, fc, prf, r0, graze, x in (('nisar', 1.257e9, 250.0, 800e3, 55.0, 20e3), ('palsar', 1.270e9, 250.0, 800e3, 55.0, 20e3),
+                                         ('ers', 5.3e9, 1679.9, 847.6e3, 67.0, 20e3), ('radarsat1', 5.3e9, 1257.0, 1000e3, 50.0, 15e3)):
+        col = _wide_track(r0, graze, fc, 10.0, prf)
+        tg = np.stack([np.array([-x, 0.0, x]), np.zeros(3), np.zeros(3)], 1)
+        d = str(d0 / name)
+        os.makedirs(d)
+        kw = dict(heading=hd, troposphere=False)
+        if name == 'nisar':
+            path = os.path.join(d, 'l0b.h5')
+            sim.write_nisar(path, col, tg, np.ones(3), lat0, lon0, h, **kw)
+        elif name == 'palsar':
+            path = d
+            sim.write_palsar(d, col, tg, np.ones(3), lat0, lon0, h, **kw)
+        elif name == 'ers':
+            path = d
+            sim.write_ers(d, col, tg, np.ones(3), lat0, lon0, h, prf=prf, **kw)
+        else:
+            path = d
+            sim.write_radarsat1(d, col, tg, np.ones(3), lat0, lon0, h, prf=prf, **kw)
+        out[name] = dict(path=path, truth=sim.to_ecf(tg, lat0, lon0, h, hd), height=h)
+    return out
+
+
+def _read_wide(case, name):
+    opts = dict(meta=True, height=case['height'], troposphere=None)
+    if name in ('ers', 'radarsat1'):
+        opts['doppler'] = 0.0
+    return io.read_collection(case['path'], **opts)
+
+
+def _along(meta):
+    k = len(meta['tx']) // 2
+    v = meta['tx'][k + 1] - meta['tx'][k - 1]
+    v[2] = 0.0
+    return v / np.linalg.norm(v)
+
+
+@pytest.mark.parametrize('backend', ['cpu', 'jax', pytest.param('cuda', marks=pytest.mark.cuda)])
+@pytest.mark.parametrize('name', ['nisar', 'palsar', 'ers', 'radarsat1'])
+def test_receiver_at_each_pixels_echo(wide_swath, name, backend, request):
+    """The raw readers take each pulse's receiver at the echo time of its reference point at mid swath, which puts
+    a target at range r v (r_ref - r) / c along the track from its place (a few tenths of a meter at the edges of
+    these swaths); backproject(receive=meta['receive']) moves each pixel's receiver to its own echo time and puts
+    them where they are, within 0.15 m. ERS's line times, recovered from a counter of 1/256 s, leave a shift common
+    to the three scatterers (0.18 m here), so ERS is judged on the scatterers' spread along the track."""
+    if backend == 'jax':
+        request.getfixturevalue('jax_cpu')
+    case = wide_swath[name]
+    col, meta = _read_wide(case, name)
+    along = _along(meta)
+    across = np.cross([0.0, 0.0, 1.0], along)
+    k = len(meta['tx']) // 2
+    speed = float(np.linalg.norm(meta['receive']['vel'][k]))
+    rref = 0.5 * C * float(meta['receive']['delay'][k])
+    g = (np.arange(41) - 20) * 0.5
+    got = {}
+    for rx in (False, True):
+        offs, pred = [], []
+        for p in case['truth']:
+            c = (p - meta['origin']) @ meta['R'].T
+            pts = c + g[:, None, None] * along + g[None, :, None] * across
+            img = np.abs(backproject(col['S'], meta['tx'], col['fmin'], col['df'], pts, rcv=meta['rcv'], ref=meta['ref'],
+                                     backend=backend, upsample=16, receive=meta['receive'] if rx else None))
+            i, j = np.unravel_index(np.argmax(img), img.shape)
+            assert 0 < i < 40 and 0 < j < 40
+            fi = 0.5 * (img[i - 1, j] - img[i + 1, j]) / (img[i - 1, j] - 2 * img[i, j] + img[i + 1, j])
+            offs.append((i + fi - 20) * 0.5)
+            pred.append(speed * (rref - np.linalg.norm(c - meta['tx'][k])) / C)
+        got[rx] = np.array(offs)
+    pred = np.array(pred)
+    print(f'  {name} {backend}: mid-swath receiver {np.round(got[False], 3)} m (predicted {np.round(pred, 3)}), '
+          f'receive= {np.round(got[True], 3)} m')
+    if name == 'ers':
+        assert np.ptp(got[True]) < 0.05 and np.abs(np.ptp(got[False] - pred)) < 0.05 and np.ptp(pred) > 0.3
+    else:
+        assert np.abs(got[True]).max() < 0.15 and np.abs(got[False] - pred).max() < 0.15 and np.ptp(pred) > 0.3
+
+
+@pytest.mark.parametrize('name', ['nisar', 'palsar'])
+def test_factorized_receiver_per_patch(wide_swath, name):
+    """form_cphd's patches take the receiver at each patch center's echo time (patches.form_mosaic(receive=)): the
+    scatterers at the swath's edges lie within 0.15 m of their place along the track."""
+    case = wide_swath[name]
+    out = fastsar.form_cphd(case['path'], backend='cpu', spacing=(0.5, 1.0), extent=(200.0, 42000.0), height=case['height'],
+                            troposphere=None)
+    img = np.abs(out['image'])
+    lat, lon, hh = io.ecf_to_geodetic(case['truth'])
+    errs = []
+    for (i, j) in products.locate(out, lat, lon, hh):
+        i0, j0 = int(round(i)), int(round(j))
+        w = img[i0 - 40:i0 + 41, j0 - 40:j0 + 41]
+        a, b = np.unravel_index(np.argmax(w), w.shape)
+        A, B = i0 - 40 + a, j0 - 40 + b
+        fa = 0.5 * (img[A - 1, B] - img[A + 1, B]) / (img[A - 1, B] - 2 * img[A, B] + img[A + 1, B])
+        errs.append((A + fa - i) * out['spx'])
+    print(f'  {name}: along-track offsets {np.round(errs, 3)} m')
+    assert np.abs(errs).max() < 0.15
