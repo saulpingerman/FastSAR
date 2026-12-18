@@ -154,6 +154,17 @@ Each still works through 0.x, with a `FastSARDeprecationWarning`, and stops work
   while the three stripmaps of 3.0 focus as Capella's do. The open archive holds no moving beam of 3.17 to 3.19.
 - A `float16` image that overflows the half range is formed again at `float32` on the same backend, with a note.
   The `cuda` former raised an error there, and the `jax` and `tpu` formers returned an image with non-finite pixels.
+- The `jax` former raised `MemoryError` on a phase history whose planes and one first-level child did not fit in
+  device memory: Capella spotlights of 17 to 25 GB of planes on a 24 GB L4, where JAX may use 17.7 GB. It now
+  streams such a history from host memory through the first level, as the `cuda` former does, with a
+  `MemoryWarning`: blocks of pulses go to the device once per pass, every first-level child filters each pulse once,
+  and as many children as fit share a pass (all 64 at the release checks' grid, in about 3.5 GB of the device). The
+  two spotlights' images come out 14 and 22 s after the history is in memory on a workstation GPU held to the L4's
+  limit, -63.5 and -63.3 dB from exact backprojection at `float32` and -61.0 and -60.6 dB at `float16`, as the
+  in-memory former's on an 80 GB A100. A history that fits is formed in memory as before, with the same image.
+  `MemoryError` remains where one block of pulses and one first-level child do not fit. The model of what the
+  in-memory program needs (`former.memory()` on the `jax` backend) now counts the temporaries XLA gives it, about
+  as much again as the planes.
 - Images formed from raw data (NISAR, ALOS PALSAR stripmap and ScanSAR, ERS, RADARSAT-1) no longer place targets
   away from mid swath slightly along the track. The readers took the receiver's position at the echo time of mid
   swath, which put a target at range r about v (r_mid - r) / c from its place: up to 2.9 m on NISAR, 0.3 to 0.5 m
