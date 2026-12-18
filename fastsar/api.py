@@ -165,10 +165,27 @@ def _check_history(S, P=None, name='phase history', finite=True):
     # a sum per block of rows: one pass, no full-size temporary
     for i in range(0, S.shape[0] if finite else 0, 4096):
         if not np.isfinite(complex(S[i:i + 4096].sum())):
-            first = i + int(np.argmax((~np.isfinite(S[i:i + 4096])).any(1)))
-            raise ValueError(f'{name} has non-finite samples (NaN or inf), the first in pulse {first}; '
-                             'zero them (S[~np.isfinite(S)] = 0) or drop the pulses')
+            _non_finite(S, i, name)
     return S
+
+
+def _non_finite(S, i, name='phase history'):
+    first = i + int(np.argmax((~np.isfinite(S[i:i + 4096])).any(1)))
+    raise ValueError(f'{name} has non-finite samples (NaN or inf), the first in pulse {first}; '
+                     'zero them (S[~np.isfinite(S)] = 0) or drop the pulses')
+
+
+def _check_finite_rows(S, name='phase history'):
+    """_check_history's scan of a host history for NaN and inf, its blocks of 4096 rows summed on all cores: the
+    same sums and the same error, naming the first non-finite pulse."""
+    from .patches import _rows
+    ok = np.ones(-(-S.shape[0] // 4096), bool)
+
+    def blk(sl):
+        ok[sl.start // 4096] = np.isfinite(complex(S[sl].sum()))
+    _rows(blk, S.shape[0], chunk=4096)
+    if not ok.all():
+        _non_finite(S, 4096 * int(np.argmin(ok)), name)
 
 
 def _check_positions(a, name='antenna positions', P=None):
@@ -565,20 +582,33 @@ class ImageFormer:
             S = np.asarray(S)
         if S.shape != (self.P, self.K):
             raise ValueError(f'phase history must be {(self.P, self.K)}, got {S.shape}')
-        _check_history(S)
+        host = isinstance(S, np.ndarray)
+        _check_history(S, finite=not host)
+        if host:
+            _check_finite_rows(S)                     # (on all cores: one core took seconds per 10 GB)
         if self.window:
             wp, wk = self.wp, self.wk
-            if not isinstance(S, np.ndarray):
+            if not host:
                 import cupy as cp
                 S = (S * cp.asarray(wp)[:, None] * cp.asarray(wk)[None, :]).astype(np.complex64)
             else:
-                # one complex64 copy, windowed in row blocks: whole-array products would hold two more copies of a
-                # history that is tens of GB for a long spotlight (320,360 pulses by 20,996 samples: 54 GB)
+                # one complex64 copy, windowed in row blocks on all cores: whole-array products would hold two more
+                # copies of a history that is tens of GB for a long spotlight (320,360 pulses by 20,996 samples: 54 GB)
+                from .patches import _rows
                 out = np.empty(S.shape, np.complex64)
-                for p0 in range(0, self.P, 4096):
-                    sl = slice(p0, min(self.P, p0 + 4096))
+
+                def blk(sl):
                     np.multiply(S[sl], (wp[sl, None] * wk[None, :]).astype(np.float32), out=out[sl])
+                _rows(blk, self.P, chunk=self._chunk_rows(S.shape[1]))
                 S = out
+        elif host and S.dtype != np.complex64:
+            from .patches import _rows
+            out = np.empty(S.shape, np.complex64)
+
+            def blk(sl):
+                np.copyto(out[sl], S[sl], casting='same_kind')
+            _rows(blk, self.P, chunk=self._chunk_rows(S.shape[1]))
+            S = out
         else:
             S = S.astype(np.complex64, copy=False)
         if not S.flags.c_contiguous:              # a transposed or strided view (the kernels read rows in place)
@@ -814,6 +844,7 @@ class ImageFormer:
         candidates and np.abs is taken of those alone. A ValueError names the first pulse with non-finite samples,
         as _check_history does."""
         from .patches import _rows
+        from . import ffbp2
         P, K = S.shape
         chunk = self._chunk_rows(K)
         peaks = np.zeros(-(-P // chunk))
@@ -821,14 +852,7 @@ class ImageFormer:
         def blk(sl):
             re, im = np.empty((2, sl.stop - sl.start, K), np.float32)
             self._taken(S, sl, win, re, im)
-            m2 = np.multiply(re, re)
-            m2 += im * im
-            mx = m2.max()
-            if not np.isfinite(mx):                                   # (also a square beyond float32's range)
-                peaks[sl.start // chunk] = np.abs(re + 1j * im.astype(np.complex64)).max()
-                return
-            near = m2 >= mx * (1.0 - 1e-5)
-            peaks[sl.start // chunk] = np.abs(re[near] + 1j * im[near].astype(np.complex64)).max()
+            peaks[sl.start // chunk] = ffbp2._peak_of(re, im, lambda: np.abs(re + 1j * im.astype(np.complex64)).max())
         _rows(blk, P, chunk=chunk)
         peak = float(peaks.max())
         if not np.isfinite(peak):

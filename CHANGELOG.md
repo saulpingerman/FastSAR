@@ -112,6 +112,11 @@ block of the docs, and the suite on macOS and on Python 3.14.
   the SICD's layout (rows, columns).
 - The test suite's memory limit works on macOS, where a process's peak memory cannot be reset.
 
+- The host's work before an in-memory formation on the `jax`, `tpu` and `cpu` backends (the scan for NaN and inf, the
+  window, and on JAX devices the peak and the scaled planes) runs on all cores instead of one, with the same values
+  bit for bit. On 20,000 pulses of a 2026 Capella spotlight at the release checks' grid the `jax` former on a
+  workstation GPU took 12.7 s at `float32` and 11.9 s at `float16`, and now 4.0 and 3.2 s.
+
 ### Deprecated
 
 Each still works through 0.x, with a `FastSARDeprecationWarning`, and stops working in 1.0.0:
@@ -170,7 +175,8 @@ Each still works through 0.x, with a `FastSARDeprecationWarning`, and stops work
   in-memory former's on an 80 GB A100. A history that fits is formed in memory as before, with the same image.
   `MemoryError` remains where one block of pulses and one first-level child do not fit. The model of what the
   in-memory program needs (`former.memory()` on the `jax` backend) now counts the temporaries XLA gives it, about
-  as much again as the planes.
+  as much again as the planes. The `tpu` backend still holds the whole history (up to about 22 GB of planes on a v6e
+  and 9 GB on a v5e, a `MemoryError` beyond); streaming there is planned for 1.1.
 - Images formed from raw data (NISAR, ALOS PALSAR stripmap and ScanSAR, ERS, RADARSAT-1) no longer place targets
   away from mid swath slightly along the track. The readers took the receiver's position at the echo time of mid
   swath, which put a target at range r about v (r_mid - r) / c from its place: up to 2.9 m on NISAR, 0.3 to 0.5 m

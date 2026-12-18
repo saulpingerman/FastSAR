@@ -36,6 +36,12 @@ a TPU v6e-1, 873 s of it in the burst kernel. The same call took 88 s on the 16 
 46 s on an L4. `backend='tpu'`, and `backend='jax'` where JAX's device is a TPU, raise `ValueError` before anything
 is read, and `backend='auto'` on a TPU VM forms on its CPU. A ScanSAR kernel for the TPU is planned for 1.1.
 
+Phase histories larger than the device: the `cpu` backend reads the history in place, and the `cuda` and `jax`
+backends stream it from host memory through the first level. The `tpu` backend holds the whole history on the TPU,
+about 1.2 times its float32 planes (8 bytes a sample) beside about 4 GB: up to about 22 GB of planes on a v6e and
+9 GB on a v5e, and a `MemoryError` beyond. Streaming on the `tpu` backend is planned for 1.1
+([performance.md](performance.md#memory)).
+
 ## Experimental
 
 - **The Metal backend of `ExactFormer`** (`backend='metal'`, Apple GPUs). It was measured on an M2 MacBook Air at

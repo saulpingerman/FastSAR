@@ -420,6 +420,52 @@ def _blocked_upload():
     return jax.devices()[0].platform == 'tpu'
 
 
+def _peak_of(re, im, exact):
+    """The largest np.abs of the samples re + j im (two real arrays of one block), the same value np.abs gives:
+    their squared magnitudes locate the candidates and np.abs is taken of those alone; exact() where the squares
+    leave the range in which they rank the magnitudes (zero, tiny, beyond the type's range, or not finite)."""
+    m2 = np.multiply(re, re)
+    m2 += im * im
+    mx = m2.max()
+    if not 1e-30 < mx < 1e30:
+        return exact()
+    near = m2 >= mx * (1.0 - 1e-5)
+    c = re[near] + 1j * im[near].astype(np.result_type(im.dtype, np.complex64))
+    return np.abs(c).max()
+
+
+def host_peak(S):
+    """float(np.abs(S).max()) of a host history, the same value, from row blocks on all cores (np.abs of every
+    sample on one core took about 2 s per GB)."""
+    from .patches import _rows
+    P, K = S.shape
+    chunk = int(max(1, min(256, (1 << 19) // int(K))))
+    peaks = np.zeros(-(-P // chunk))
+
+    def blk(sl):
+        x = S[sl]
+        peaks[sl.start // chunk] = _peak_of(x.real, x.imag, lambda: np.abs(x).max())
+    _rows(blk, P, chunk=chunk)
+    return float(peaks.max())
+
+
+def host_planes(S, scale, h=np.float32):
+    """(S.real / scale).astype(h) and (S.imag / scale).astype(h), the same values, from row blocks on all cores for a
+    complex64 history and float32 planes (else as written)."""
+    if S.dtype != np.complex64 or h is not np.float32:
+        return (S.real / scale).astype(h), (S.imag / scale).astype(h)
+    from .patches import _rows
+    P, K = S.shape
+    re, im = np.empty(S.shape, np.float32), np.empty(S.shape, np.float32)
+
+    def blk(sl):
+        x = S[sl]
+        np.divide(x.real, scale, out=re[sl])
+        np.divide(x.imag, scale, out=im[sl])
+    _rows(blk, P, chunk=int(max(1, min(256, (1 << 19) // int(K)))))
+    return re, im
+
+
 def prepare(policy, S, layout=None):
     """Phase history [P, K] -> real and imaginary planes in the element-wise type, scaled to unit peak, and the scale.
 
@@ -431,10 +477,11 @@ def prepare(policy, S, layout=None):
     times the history (34 GB for a 22 GB Capella spotlight on a 32 GB v6e). The padded planes are those of form.pad."""
     p = POLICIES[policy]
     h = np.float64 if p['ew'] == 'float64' else np.float32
-    scale = float(np.abs(S).max()) or 1.0          # an all-zero history: zero planes, not 0/0
+    scale = host_peak(S) or 1.0                    # an all-zero history: zero planes, not 0/0
     P = S.shape[0]
     if not _blocked_upload() or P <= UPLOAD_ROWS or S.shape[0] * S.shape[1] * np.dtype(h).itemsize < UPLOAD_MIN_BYTES:
-        return (jnp.asarray((S.real / scale).astype(h)).astype(p['ew']), jnp.asarray((S.imag / scale).astype(h)).astype(p['ew']), scale)
+        re, im = host_planes(S, scale, h)
+        return jnp.asarray(re).astype(p['ew']), jnp.asarray(im).astype(p['ew']), scale
     if layout is not None:
         shape, i0, j0 = (layout['Pp'], layout['Kpad']), layout['front'], layout['left']
         hre, him = jnp.zeros(shape, jnp.float32), jnp.zeros(shape, jnp.float32)
@@ -443,9 +490,9 @@ def prepare(policy, S, layout=None):
     else:
         hre, him, i0, j0, cast = jnp.zeros(S.shape, h), jnp.zeros(S.shape, h), 0, 0, (lambda x: x)
     for i in range(0, P, UPLOAD_ROWS):
-        b = S[i:i + UPLOAD_ROWS]
-        hre = _put_rows(hre, cast((b.real / scale).astype(h)), i0 + i, j0)
-        him = _put_rows(him, cast((b.imag / scale).astype(h)), i0 + i, j0)
+        bre, bim = host_planes(S[i:i + UPLOAD_ROWS], scale, h)
+        hre = _put_rows(hre, cast(bre), i0 + i, j0)
+        him = _put_rows(him, cast(bim), i0 + i, j0)
     if layout is not None:
         return hre, him, scale
     return hre.astype(p['ew']), him.astype(p['ew']), scale

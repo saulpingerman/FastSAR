@@ -215,7 +215,10 @@ of its children (the same values, quietly), and a later level that runs out of m
 halves the group, with a `MemoryWarning`. A CUDA mosaic keeps a GPU window of the range profiles and cuts the gates in
 host memory when a patch's profiles exceed it. Each fallback issues a `MemoryWarning` naming it; warnings issued before formation also give the bytes full speed needs and the bytes free. A size set by
 `FASTSAR_CPU_GROUP_GB`, `FASTSAR_CUDA_GROUP`, `FASTSAR_TPU_GROUP` or an explicit `ng` issues none. A TPU that cannot
-hold the history and one first-level child raises `MemoryError` with the memory those two need; on CUDA, a
+hold the history and one first-level child raises `MemoryError` with the memory those two need: the history's two
+float32 planes padded for the first-level kernel (about 1.2 times 8 bytes a sample) and about 4 GB beside them, so a
+v6e (32 GB) forms Capella spotlights of up to about 22 GB of planes and a v5e (16 GB) about 9 GB. The tpu backend does
+not stream; streaming there is planned for 1.1, and until then the cuda or cpu backend forms larger histories. On CUDA, a
 first-level child that does not fit through the levels even alone raises `MemoryError` naming the remedies; the jax
 backend raises it where one streamed block of pulses and one first-level child do not fit.
 
@@ -261,8 +264,9 @@ The streamed images lie -63.5 and -63.3 dB (float32) and -61.0 and -60.6 dB (flo
 as the in-memory former's did on an 80 GB A100, and -92.7 and -94.2 dB from the cpu former's at float32. The jax
 former is the slowest of the GPU backends on this geometry, where every one of 64 first-level children rotates
 every sample; cuda's kernels are the ones to use on a GPU. On 20,000 pulses of the first spotlight, which fit, the
-in-memory former took 13.2 s at float32 and 12.1 s at float16, and the streamed one (`FASTSAR_JAX_STREAM=1`) 4.0 s
-for the same image bit for bit: the in-memory path windows and scales the history on one host core. On this GPU the
+in-memory former takes 4.0 s at float32 and 3.2 s at float16, and the streamed one (`FASTSAR_JAX_STREAM=1`) 4.0 s,
+for the same image bit for bit (until 0.5.0 the in-memory path checked, windowed and scaled the history on one host
+core: 12.7 and 11.9 s). On this GPU the
 in-memory program failed from 40,000 pulses of that file on (an illegal address in XLA's program, at the 0.5.0
 candidate as well), and the streamed one formed the whole file.
 
