@@ -1138,13 +1138,17 @@ def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams
             timing['read'] += time.perf_counter() - t0
             t0 = time.time()
             ta0 = time.perf_counter()
-            if prep is None:
+            gw = 0.0
+            if prep is None:                              # on this thread (the map on the device): its wait for rows
+                gw0 = grid.wait if grid is not None else 0.0
                 prep = prepare(b, col, meta, xp, goff_d)
+                gw = (grid.wait - gw0) if grid is not None else 0.0
             k = b['beam']
             span[k] = (min(prep['rn'], span.get(k, (prep['rn'], prep['rf']))[0]), max(prep['rf'], span.get(k, (prep['rn'], prep['rf']))[1]))
             entry = dict(b, seconds=0.0, pixels=0)
             done.append(entry)
-            timing['accumulate'] += time.perf_counter() - ta0
+            # the wait for the map's rows counts under grid, not here
+            timing['accumulate'] += time.perf_counter() - ta0 - gw
             if prep['blocks'] == 0:
                 continue
             looks = _BurstLooks(col, meta, backend, range_looks, window, upsample, timing)
