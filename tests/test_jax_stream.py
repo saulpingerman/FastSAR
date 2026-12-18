@@ -252,8 +252,9 @@ def test_gpu_limited_by_xla(tmp_path):
     S = (rng.standard_normal((P, K), np.float32) + 1j * rng.standard_normal((P, K), np.float32)).astype(np.complex64)
     path = tmp_path / 'h.npz'
     np.savez(path, S=S, ant=ant)
-    grid = dict(nx=256, ny=256, spx=0.3, spy=0.3)
-    args = (ant, 9.5e9, 1.0e5, K)
+    sp = 0.6 * 299792458.0 / (2 * K * 2e4)                    # 400 MHz of band, pixels at 0.6 of the resolution (K21's)
+    grid = dict(nx=512, ny=512, spx=sp, spy=sp)
+    args = (ant, 9.5e9, 2e4, K)
     code = f'''
 import sys, warnings, numpy as np
 sys.path.insert(0, {os.path.dirname(os.path.dirname(fastsar.__file__))!r})
@@ -263,7 +264,7 @@ out = {{}}
 for prec in ('float32', 'float16'):
     with warnings.catch_warnings(record=True) as wl:
         warnings.simplefilter('always')
-        f = fastsar.ImageFormer(d['ant'], 9.5e9, 1.0e5, {K}, {grid['nx']}, {grid['ny']}, {grid['spx']}, {grid['spy']}, backend='jax', precision=prec)
+        f = fastsar.ImageFormer(d['ant'], 9.5e9, 2e4, {K}, {grid['nx']}, {grid['ny']}, {grid['spx']!r}, {grid['spy']!r}, backend='jax', precision=prec)
         out[prec] = f(d['S'])
     assert any('streams' in str(w.message) for w in wl), [str(w.message) for w in wl]
     print(prec, f._streamed, jax.devices()[0].memory_stats()['bytes_limit'])
