@@ -210,13 +210,14 @@ and runs in groups of 2. The number of first-level children carried together thr
 memory) does not affect speed. Batches of 1, 2 and 4 formed that spotlight within 1% of each other, and a smaller batch is not reported as a fallback.
 
 The fallbacks are smaller groups or pulse blocks on the CPU, smaller groups on GPU and TPU, and streaming of the
-history through the first level on CUDA. On CUDA a later level whose intermediate does not fit is formed over parts
+history through the first level on CUDA and on the jax backend (below). On CUDA a later level whose intermediate does not fit is formed over parts
 of its children (the same values, quietly), and a later level that runs out of memory for one first-level child
 halves the group, with a `MemoryWarning`. A CUDA mosaic keeps a GPU window of the range profiles and cuts the gates in
 host memory when a patch's profiles exceed it. Each fallback issues a `MemoryWarning` naming it; warnings issued before formation also give the bytes full speed needs and the bytes free. A size set by
 `FASTSAR_CPU_GROUP_GB`, `FASTSAR_CUDA_GROUP`, `FASTSAR_TPU_GROUP` or an explicit `ng` issues none. A TPU that cannot
 hold the history and one first-level child raises `MemoryError` with the memory those two need; on CUDA, a
-first-level child that does not fit through the levels even alone raises `MemoryError` naming the remedies.
+first-level child that does not fit through the levels even alone raises `MemoryError` naming the remedies; the jax
+backend raises it where one streamed block of pulses and one first-level child do not fit.
 
 <!-- snippet: former -->
 ```python
@@ -226,6 +227,44 @@ former = fastsar.ImageFormer(col['ant'], col['fmin'], col['df'], col['S'].shape[
 former.memory()     # bytes: {'backend': 'cuda', 'needed': ..., 'available': ..., 'full_speed': True, 'parts': {...}}
 warnings.simplefilter('ignore', fastsar.MemoryWarning)   # silence the fallback warnings
 ```
+
+### The jax backend on a small GPU
+
+The jax former's in-memory program holds the history's planes and, as XLA schedules the pulse blocks of a
+first-level child together, about as much again: XLA counts 16.6 GB of temporaries beside the 16.9 GB of float32
+planes of an 88,133-pulse Capella spotlight, and 20.7 GB beside the 24.9 GB of a 242,865-pulse one (10.1 and 11.0 GB
+at float16). Such a program ran out of memory on a GPU once its buffers took more than about 0.7 of the memory JAX
+may use, which is 75% of the GPU unless `XLA_PYTHON_CLIENT_MEM_FRACTION` says otherwise (17.7 GB on an L4).
+`former.memory()` gives the model (the planes, 1.1 times them for the child's rotations and one pulse block, within
+three quarters of the free memory). Where it does not fit, the jax former streams the history from host memory,
+with a `MemoryWarning`, and an in-memory call that runs out of device memory all the same is streamed instead.
+
+The streamed first level takes the history in blocks of pulses about as long as the in-memory program's own pulse
+blocks (2^26 samples), scaled as the in-memory path scales them, prepared on all of the host's cores while the
+device works on the block before. Every first-level child of a pass rotates and range filters each block, and the
+pulse filter runs over the block joined to the last rows of the one before, so no pulse is filtered twice; the
+children's outputs then go through the later levels as in memory. As many children go in one pass over the history
+as fit: all 64 on the two spotlights below, in about 3.5 GB of device memory. Device memory that runs short halves
+the children per pass, then the blocks; `MemoryError` comes only where one child and a block of as many pulses as
+the first level decimates by do not fit.
+
+K21's grid (1,024 by 1,024 pixels) on those two Capella spotlights, with JAX held to 24 GB and to 17.7 GB of an RTX
+PRO 6000 (the times at the two limits within 8% of each other), second calls, history in memory to the complex
+image on the host:
+
+| Spotlight | jax float32 | jax float16 | cuda float32 | cpu (8 threads) |
+|---|---|---|---|---|
+| C13 2026-01-05, 88,133 pulses, 16.9 GB of planes | 14.0 to 14.2 s | 13.8 s | 1.5 s | 39 s |
+| C14 2024-09-24, 242,865 pulses, 24.9 GB of planes | 20.4 to 21.9 s | 19.7 to 21.2 s | 2.7 s | 61 s |
+
+The streamed images lie -63.5 and -63.3 dB (float32) and -61.0 and -60.6 dB (float16) from exact backprojection,
+as the in-memory former's did on an 80 GB A100, and -92.7 and -94.2 dB from the cpu former's at float32. The jax
+former is the slowest of the GPU backends on this geometry, where every one of 64 first-level children rotates
+every sample; cuda's kernels are the ones to use on a GPU. On 20,000 pulses of the first spotlight, which fit, the
+in-memory former took 13.2 s at float32 and 12.1 s at float16, and the streamed one (`FASTSAR_JAX_STREAM=1`) 4.0 s
+for the same image bit for bit: the in-memory path windows and scales the history on one host core. On this GPU the
+in-memory program failed from 40,000 pulses of that file on (an illegal address in XLA's program, at the 0.5.0
+candidate as well), and the streamed one formed the whole file.
 
 ### The stages after formation on a small GPU
 
