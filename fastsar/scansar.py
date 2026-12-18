@@ -35,13 +35,17 @@ receive=): io.palsar_bursts and io.read_palsar(burst=) by default, another pair 
 one value per burst (a fixed beam); a beam steered within the burst needs it per pulse.
 
 Speed. The map pixels' positions on the surface are computed once for the scene (the projection's inverse on a
-coarse grid, interpolated; the surface's heights once per pixel). A burst's range looks are formed in one pass:
-the geometry of a pixel and a pulse (both legs, the receiver moved to the pixel's own echo time) is shared by the
-looks, which differ only in the sub-band's profile and carrier phase; the profiles stay on the device ('cuda',
-'jax') and so do the map's positions and the sums of the looks on 'cuda'. Pixels go to the kernels in blocks of
-256 (16 by 16 on square pixels); on 'jax' in batches of a fixed number of blocks and pulses padded to a multiple of
-64, so that a scene compiles a handful of programs whatever its bursts' pixel counts. The next burst is read on a
-worker thread while the current one forms.
+coarse grid, interpolated; the surface's heights once per pixel): on 'cpu' before the bursts, on 'cuda' and 'jax'
+in bands of rows on worker threads while the bursts form, a burst waiting only for its own rows (on 'cuda' the
+interpolation and the conversion to ECF run on the device, the height function on the host). A burst's range
+looks are formed in one pass: the geometry of a pixel and a pulse (both legs, the receiver moved to the pixel's own
+echo time) is shared by the looks, which differ only in the sub-band's profile and carrier phase; the profiles stay
+on the device ('cuda', 'jax'), and on 'cuda' so do the map's positions and the sums of the looks. The beams are
+combined on the device on 'cuda' and 'jax' (the host's arithmetic; the medians by sorting there) when it holds the
+arrays, else on the host. Pixels go to the kernels in blocks of 256 (16 by 16 on square pixels); on 'jax' in batches
+of a fixed number of blocks and pulses padded to a multiple of 64, so that a scene compiles a handful of programs
+whatever its bursts' pixel counts. The next bursts are read on worker threads while the current one forms. The TPU
+is refused (no ScanSAR kernel for it in this release): JAX's program takes about ten times the CPU's time there.
 """
 import os
 import time
