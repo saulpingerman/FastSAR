@@ -215,7 +215,10 @@ of its children (the same values, quietly), and a later level that runs out of m
 halves the group, with a `MemoryWarning`. A CUDA mosaic keeps a GPU window of the range profiles and cuts the gates in
 host memory when a patch's profiles exceed it. Each fallback issues a `MemoryWarning` naming it; warnings issued before formation also give the bytes full speed needs and the bytes free. A size set by
 `FASTSAR_CPU_GROUP_GB`, `FASTSAR_CUDA_GROUP`, `FASTSAR_TPU_GROUP` or an explicit `ng` issues none. A TPU that cannot
-hold the history and one first-level child raises `MemoryError` with the memory those two need; on CUDA, a
+hold the history and one first-level child raises `MemoryError` with the memory those two need: the history's two
+float32 planes padded for the first-level kernel (about 1.2 times 8 bytes a sample) and about 4 GB beside them, so a
+v6e (32 GB) forms Capella spotlights of up to about 22 GB of planes and a v5e (16 GB) about 9 GB. The tpu backend does
+not stream; streaming there is planned for 1.1, and until then the cuda or cpu backend forms larger histories. On CUDA, a
 first-level child that does not fit through the levels even alone raises `MemoryError` naming the remedies; the jax
 backend raises it where one streamed block of pulses and one first-level child do not fit.
 

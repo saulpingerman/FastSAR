@@ -30,6 +30,12 @@ What each function runs on:
 Sentinel-1 bursts are formed on `cpu` and `cuda` only; `jax` and `tpu` are out for 1.0, and a burst former for them
 is planned for 1.1.
 
+Phase histories larger than the device: the `cpu` backend reads the history in place, and the `cuda` and `jax`
+backends stream it from host memory through the first level. The `tpu` backend holds the whole history on the TPU,
+about 1.2 times its float32 planes (8 bytes a sample) beside about 4 GB: up to about 22 GB of planes on a v6e and
+9 GB on a v5e, and a `MemoryError` beyond. Streaming on the `tpu` backend is planned for 1.1
+([performance.md](performance.md#memory)).
+
 ## Experimental
 
 - **The Metal backend of `ExactFormer`** (`backend='metal'`, Apple GPUs). It was measured on an M2 MacBook Air at

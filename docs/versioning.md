@@ -78,7 +78,8 @@ has been formed by then.
 
 Out of scope for 1.0, and refused with a `ValueError` that says so: Sentinel-1 bursts on the `jax` and `tpu`
 backends (`form_sentinel1`, `tops.BurstFormer`, `tops.slc_burst`; `'auto'` forms on the CPU of a TPU host). A burst
-former for them is planned for 1.1.
+former for them is planned for 1.1. Also out for 1.0 and planned for 1.1: streaming a phase history larger than the
+TPU's memory on the `tpu` backend, which raises `MemoryError` there ([platforms.md](platforms.md)).
 
 ## Warnings
 
