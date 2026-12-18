@@ -53,14 +53,17 @@ block of the docs, and the suite on macOS and on Python 3.14.
 
 ### Changed
 
-- `form_scansar` is fast on GPUs and TPUs as well as CPUs. It used to be slower on an Nvidia L4 than on 16 CPU
+- `form_scansar` is fast on GPUs as well as CPUs. It used to be slower on an Nvidia L4 than on 16 CPU
   threads (811 to 874 s against 756 to 781 s for a WB1 scene), and JAX compiled again for nearly every burst. A
   burst's range looks are now formed in one pass, the range profiles stay on the device, the map's positions are
-  computed once, and the next bursts are read while one forms. On our workstation the 2008 WB1 scene (357 bursts,
-  50 m pixels) takes 28 s with `backend='cuda'`, 69 s with `'jax'` on the same GPU and 141 s on 16 CPU threads;
-  the code of 0.4.0 and 0.4.1 took 917 s on 12 CPU threads of the same machine. JAX compiles a few programs per
-  scene, whatever the number of bursts. Mosaics differ from 0.4.1's by -59 dB (single-precision kernels, and the
-  receiver fix below).
+  computed once, and the next bursts are read while one forms. On a GPU (`cuda`, and `jax` on a GPU) the map's
+  rows are computed while the bursts form, with only the height function on the host, and the beams are combined
+  on the device: with the host held to four cores the 2008 WB1 scene (357 bursts, 50 m pixels) takes 17 s with
+  `backend='cuda'` on our workstation's GPU, against 34 s at the 0.5.0 candidate, whose L4 time (46 s against
+  88 s on a c4d-highmem-16) was mostly those two host stages. On the same machine it takes 69 s with `'jax'` and
+  141 s on 16 CPU threads; the code of 0.4.0 and 0.4.1 took 917 s on 12 CPU threads of the same machine. JAX
+  compiles a few programs per scene, whatever the number of bursts. Mosaics differ from 0.4.1's by -59 dB
+  (single-precision kernels, and the receiver fix below).
 - The package's classifier says Beta (`Development Status :: 4 - Beta`), for the API candidate; 1.0.0 will say
   Production/Stable.
 - The environment variables are in two groups (`docs/performance.md`). The stable ones, which 1.0 keeps, choose the
@@ -87,6 +90,9 @@ block of the docs, and the suite on macOS and on Python 3.14.
 - `form_sentinel1`, `tops.BurstFormer` and `tops.slc_burst` refuse the `jax` and `tpu` backends with an error that
   says so: Sentinel-1 bursts have no JAX former in this release (one is planned for 1.1). `backend='auto'` on a TPU
   host forms on its CPU.
+- `form_scansar` refuses `backend='tpu'`, and `backend='jax'` where JAX's device is a TPU, before reading anything.
+  On a TPU v6e JAX's program took 918 s for a WB1 scene that 16 CPU threads form in 88 s; a ScanSAR kernel for the
+  TPU is planned for 1.1. `backend='auto'` on a TPU host forms on its CPU, and `jax` on a GPU is unchanged.
 - The warnings about an input file (a band off its sample grid, a grid wider than the band its samples hold, a
   delay window wider than the frequency spacing allows, a Capella moving beam of processor 3.10 to 3.15, an ERS-2
   Doppler centroid that may lie beyond half a PRF, an ERS orbit far from the pulses, a per-vector parameter's size

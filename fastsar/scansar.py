@@ -35,14 +35,19 @@ receive=): io.palsar_bursts and io.read_palsar(burst=) by default, another pair 
 one value per burst (a fixed beam); a beam steered within the burst needs it per pulse.
 
 Speed. The map pixels' positions on the surface are computed once for the scene (the projection's inverse on a
-coarse grid, interpolated; the surface's heights once per pixel). A burst's range looks are formed in one pass:
-the geometry of a pixel and a pulse (both legs, the receiver moved to the pixel's own echo time) is shared by the
-looks, which differ only in the sub-band's profile and carrier phase; the profiles stay on the device ('cuda',
-'jax') and so do the map's positions and the sums of the looks on 'cuda'. Pixels go to the kernels in blocks of
-256 (16 by 16 on square pixels); on 'jax' in batches of a fixed number of blocks and pulses padded to a multiple of
-64, so that a scene compiles a handful of programs whatever its bursts' pixel counts. The next burst is read on a
-worker thread while the current one forms.
+coarse grid, interpolated; the surface's heights once per pixel): on 'cpu' before the bursts, on 'cuda' and 'jax'
+in bands of rows on worker threads while the bursts form, a burst waiting only for its own rows (on 'cuda' the
+interpolation and the conversion to ECF run on the device, the height function on the host). A burst's range
+looks are formed in one pass: the geometry of a pixel and a pulse (both legs, the receiver moved to the pixel's own
+echo time) is shared by the looks, which differ only in the sub-band's profile and carrier phase; the profiles stay
+on the device ('cuda', 'jax'), and on 'cuda' so do the map's positions and the sums of the looks. The beams are
+combined on the device on 'cuda' and 'jax' (the host's arithmetic; the medians by sorting there) when it holds the
+arrays, else on the host. Pixels go to the kernels in blocks of 256 (16 by 16 on square pixels); on 'jax' in batches
+of a fixed number of blocks and pulses padded to a multiple of 64, so that a scene compiles a handful of programs
+whatever its bursts' pixel counts. The next bursts are read on worker threads while the current one forms. The TPU
+is refused (no ScanSAR kernel for it in this release): JAX's program takes about ten times the CPU's time there.
 """
+import functools
 import os
 import time
 
@@ -256,6 +261,30 @@ def _cuda_kernel(nl):
         import cupy as cp
         _cuda_kernels[nl] = cp.RawKernel(f'#define NL {nl}\n' + _CUDA_SRC, 'scansar_looks', options=('-use_fast_math',))
     return _cuda_kernels[nl]
+
+
+_HIST_SRC = r'''
+extern "C" __global__ void scansar_hist(const float* p, const int* q, const long long n, double* h, double* c) {
+    __shared__ double sh[NU], sc[NU];
+    for (int i = threadIdx.x; i < NU; i += blockDim.x) { sh[i] = 0.0; sc[i] = 0.0; }
+    __syncthreads();
+    for (long long i = blockIdx.x * (long long)blockDim.x + threadIdx.x; i < n; i += (long long)gridDim.x * blockDim.x) {
+        const int b = q[i];
+        atomicAdd(&sh[b], (double)p[i]);
+        atomicAdd(&sc[b], 1.0);
+    }
+    __syncthreads();
+    for (int i = threadIdx.x; i < NU; i += blockDim.x) { atomicAdd(&h[i], sh[i]); atomicAdd(&c[i], sc[i]); }
+}
+'''
+
+
+@functools.lru_cache(maxsize=None)
+def _cuda_hist(nu):
+    """The beam-center histograms of a burst's pixels on cuda (the power and the count in nu bins of the look sine):
+    per block in shared memory, then one atomic per bin (global atomics on a few addresses serialize)."""
+    import cupy as cp
+    return cp.RawKernel(f'#define NU {nu}\n' + _HIST_SRC, 'scansar_hist')
 
 
 def _jax_program(nl, nfft):
@@ -480,6 +509,296 @@ def _map_grid(xmin, ymax, sx, sy, rows, cols, inv, surface, step=16):
     return center, off
 
 
+_ECF_SRC = r'''
+double la = lat * (M_PI / 180.0), lo = lon * (M_PI / 180.0);
+double s = sin(la), cl = cos(la);
+double n = 6378137.0 / sqrt(1.0 - E2 * (s * s));
+x = (float)((n + h) * cl * cos(lo) - cx);
+y = (float)((n + h) * cl * sin(lo) - cy);
+z = (float)((n * (1.0 - E2) + h) * s - cz);
+'''
+
+
+class _GridRows:
+    """_map_grid's values computed in bands of rows on worker threads while the bursts form: rows(r0, r1) waits until
+    the map rows r0 to r1 are done (the bands it asks for go first). device: the bilinear step and the ECF on the
+    CUDA device (CuPy; the offsets then on the device), else on the host as _map_grid; the surface's heights on the
+    host, one band at a time (the caller's function, as in _map_grid). close() stops the workers."""
+
+    def __init__(self, xmin, ymax, sx, sy, rows, cols, inv, surface, device=False, reverse=False, workers=2, band=128,
+                 step=16):
+        import threading
+        self.rows_n, self.cols, self.device, self.band = rows, cols, device, band
+        self.ri = np.unique(np.r_[np.arange(0, rows, step), rows - 1])
+        self.ci = np.unique(np.r_[np.arange(0, cols, step), cols - 1])
+        X, Y = np.meshgrid(xmin + (self.ci + 0.5) * sx, ymax - (self.ri + 0.5) * sy)
+        lon_c, lat_c = inv(X, Y)
+        self.lon_c = np.unwrap(np.radians(lon_c), axis=1)
+        self.lat_c = np.asarray(lat_c, np.float64)
+        self.rr = np.interp(np.arange(rows), self.ri, np.arange(len(self.ri)))
+        self.cc = np.interp(np.arange(cols), self.ci, np.arange(len(self.ci)))
+        la, lo = np.radians(self.lat_c[len(self.ri) // 2, len(self.ci) // 2]), self.lon_c[len(self.ri) // 2, len(self.ci) // 2]
+        self.center = io.geodetic_to_ecf(np.degrees(la), np.degrees(lo), 0.0)
+        self.surface = surface
+        self.nb = -(-rows // band)
+        self.order = list(range(self.nb))[::-1] if reverse else list(range(self.nb))
+        self.done = np.zeros(self.nb, bool)
+        self.taken = np.zeros(self.nb, bool)
+        self.want = []
+        self.error = None
+        self.stop = False
+        self.cond = threading.Condition()
+        self.hlock = threading.Lock()                  # the surface function is called one band at a time
+        self.wait = 0.0
+        if device:
+            import cupy as cp
+            self.off = cp.empty((rows, cols, 3), cp.float32)
+            self.lat_d, self.lon_d = cp.asarray(self.lat_c), cp.asarray(self.lon_c)
+            self.cc_d = cp.asarray(self.cc)
+            self.ecf = cp.ElementwiseKernel(
+                'float64 lat, float64 lon, float64 h, float64 cx, float64 cy, float64 cz', 'float32 x, float32 y, float32 z',
+                _ECF_SRC, 'fastsar_scansar_ecf', preamble=f'#define E2 {repr(io_e2())}')
+        else:
+            self.off = np.empty((rows, cols, 3), np.float32)
+        self.threads = [threading.Thread(target=self._work, daemon=True) for _ in range(max(1, workers))]
+        for t in self.threads:
+            t.start()
+
+    def _next(self):
+        with self.cond:
+            if self.stop or self.error is not None:
+                return None
+            for b in self.want + self.order:
+                if not self.taken[b]:
+                    self.taken[b] = True
+                    return b
+            return None
+
+    def _work(self):
+        while True:
+            b = self._next()
+            if b is None:
+                return
+            try:
+                self._band(b * self.band, min(self.rows_n, (b + 1) * self.band))
+            except BaseException as e:                 # to the formation, which raises it
+                with self.cond:
+                    self.error = e
+                    self.cond.notify_all()
+                return
+            with self.cond:
+                self.done[b] = True
+                self.cond.notify_all()
+
+    def _latlon_host(self, r0, r1):
+        from scipy.ndimage import map_coordinates
+        g0, g1 = np.meshgrid(self.rr[r0:r1], self.cc, indexing='ij')
+        lat = map_coordinates(self.lat_c, [g0, g1], order=1, mode='nearest')
+        lon = np.degrees(map_coordinates(self.lon_c, [g0, g1], order=1, mode='nearest'))
+        return lat, (lon + 180.0) % 360.0 - 180.0
+
+    def _band(self, r0, r1):
+        if not self.device:
+            lat, lon = self._latlon_host(r0, r1)
+            with self.hlock:
+                h = self.surface(lat, lon)
+            self.off[r0:r1] = io.geodetic_to_ecf(lat, lon, np.broadcast_to(np.asarray(h, np.float64), lat.shape)) - self.center
+            return
+        import cupy as cp
+        # bilinear between the coarse grid's points, as map_coordinates(order=1, mode='nearest')
+        def axis(x, n):
+            i0 = cp.minimum(cp.floor(x).astype(cp.int64), n - 2) if n > 1 else cp.zeros(x.shape, cp.int64)
+            return i0, x - i0
+        nr, nc = self.lat_d.shape
+        i0, fi = axis(cp.asarray(self.rr[r0:r1]), nr)
+        j0, fj = axis(self.cc_d, nc)
+        i1, j1 = cp.minimum(i0 + 1, nr - 1), cp.minimum(j0 + 1, nc - 1)
+        fi, fj = fi[:, None], fj[None, :]
+
+        def bil(a):
+            return ((1.0 - fi) * ((1.0 - fj) * a[i0[:, None], j0[None, :]] + fj * a[i0[:, None], j1[None, :]])
+                    + fi * ((1.0 - fj) * a[i1[:, None], j0[None, :]] + fj * a[i1[:, None], j1[None, :]]))
+        lat = bil(self.lat_d)
+        lon = cp.degrees(bil(self.lon_d))
+        lon = (lon + 180.0) % 360.0 - 180.0
+        lat_h, lon_h = lat.get(), lon.get()
+        with self.hlock:
+            h = np.broadcast_to(np.asarray(self.surface(lat_h, lon_h), np.float64), lat_h.shape)
+        o = self.off[r0:r1]
+        self.ecf(lat, lon, cp.asarray(h), *(float(v) for v in np.ravel(self.center)), o[..., 0], o[..., 1], o[..., 2])
+        cp.cuda.get_current_stream().synchronize()
+
+    def rows(self, r0, r1):
+        """Wait until the rows r0 to r1 are done (raise a worker's error)."""
+        if r1 <= r0:
+            return
+        need = range(r0 // self.band, (r1 - 1) // self.band + 1)
+        with self.cond:
+            if all(self.done[b] for b in need):
+                return
+            t0 = time.perf_counter()
+            self.want[:0] = [b for b in need if not self.taken[b]]
+            while self.error is None and not all(self.done[b] for b in need):
+                self.cond.wait()
+            self.wait += time.perf_counter() - t0
+            if self.error is not None:
+                raise self.error
+
+    def close(self):
+        with self.cond:
+            self.stop = True
+            self.cond.notify_all()
+        for t in self.threads:
+            t.join()
+
+
+def io_e2():
+    """WGS-84's first eccentricity squared, as io.geodetic_to_ecf computes it."""
+    f = 1 / 298.257223563
+    return f * (2 - f)
+
+
+def _sorted_by_bin(xp, key, db):
+    """db sorted by (key, db): key int32 [N] (bin + 1, invalid entries a large key), db float32 [N]. CuPy: one radix
+    sort of 64-bit keys (db's bits ordered as numbers); JAX: two stable sorts of one key each."""
+    if xp.__name__.startswith('cupy'):
+        u = db.view(xp.uint32)
+        neg = u >= xp.uint32(0x80000000)
+        u = xp.where(neg, ~u, u | xp.uint32(0x80000000))              # the float's bits, in the order of its value
+        k = (key.astype(xp.uint64) << xp.uint64(32)) | u.astype(xp.uint64)
+        k = xp.sort(k)
+        u = (k & xp.uint64(0xFFFFFFFF)).astype(xp.uint32)
+        u = xp.where(u >= xp.uint32(0x80000000), u & xp.uint32(0x7FFFFFFF), ~u)
+        return u.view(xp.float32)
+    import jax
+    # two stable passes of one key each (by value, then by bin), which XLA hands to a radix sort on a GPU; one sort
+    # on two keys takes its general sort
+    db, key = jax.lax.sort((db, key), num_keys=1, is_stable=True)
+    return jax.lax.sort((key, db), num_keys=1, is_stable=True)[1]
+
+
+def _middle(xp, s, start, n):
+    """np.median of the n values from start of the sorted s (n >= 1): the middle one, or the mean of the two."""
+    a, b = s[start + (n - 1) // 2], s[start + n // 2]
+    return (a + b) * xp.float32(0.5) if n % 2 == 0 else a
+
+
+def _combine_device(xp, num, den, rsum, used, span, flatten, floor, jit=None):
+    """The combination of form_scansar (the host's arithmetic, in the same order and precision) on the device: xp
+    CuPy or jax.numpy, the sums per beam on the device. Returns (data, looks, beam) on the host, the range fits
+    ({beam: dict or None}), the beams' offsets ({beam: dB}) and the pairs not leveled."""
+    J = jit or (lambda f, **kw: f)
+    f32 = np.float32
+    cupy = xp.__name__.startswith('cupy')
+    host = (lambda a: a.get()) if cupy else np.asarray
+    if not cupy:
+        den = {k: xp.asarray(v) for k, v in den.items()}          # used twice: on the device once
+
+    @J
+    def est_rng(n_, d_, r_):
+        ok = d_ > f32(floor)
+        dk = xp.where(ok, d_, f32(1.0))
+        return xp.where(ok, n_ / dk, f32(np.nan)), xp.where(ok, r_ / dk, f32(np.nan))
+    est, rng = {}, {}
+    for k in used:
+        est[k], rng[k] = est_rng(num.pop(k), den[k], rsum.pop(k))
+
+    @J
+    def bin_keys(e, r, edges):
+        m = xp.isfinite(e) & (e > 0)
+        db = f32(10.0) * xp.log10(xp.where(m, e, f32(1.0)))
+        which = xp.searchsorted(edges, r.astype(edges.dtype) if cupy else r, side='right').astype(xp.int32) - 1
+        key = xp.where(m, which + 1, xp.int32(1 << 30)).ravel()
+        return key, db.ravel()
+
+    def fit(k):
+        edges = np.linspace(span[k][0], span[k][1], 97)
+        key, db = bin_keys(est[k], rng[k], xp.asarray(edges if cupy else edges.astype(np.float32)))
+        s = _sorted_by_bin(xp, key, db)
+        cnt = host(xp.bincount(xp.minimum(key, 98), minlength=99)[:98] if cupy else
+                   xp.bincount(xp.minimum(key, 98), length=99)[:98]).astype(np.int64)
+        starts = np.r_[0, np.cumsum(cnt)]                                  # key q + 1 is bin q; key 0 below the edges
+        if starts[-1] == 0:
+            return None
+        cen, idx = [], []
+        for q in range(96):
+            n = int(cnt[q + 1])
+            if n >= 50:
+                cen.append(0.5 * (edges[q] + edges[q + 1]))
+                idx.append((int(starts[q + 1]), n))
+        if len(cen) < 6:
+            return None
+        pick = np.array([[st + (n - 1) // 2, st + n // 2] for st, n in idx])
+        ab = host(s[xp.asarray(pick.ravel())]).reshape(-1, 2)
+        med = np.where(np.array([n % 2 == 0 for _, n in idx]), (ab[:, 0] + ab[:, 1]) * f32(0.5), ab[:, 0]).astype(np.float32)
+        cen = np.array(cen)
+        mid, half = 0.5 * (span[k][0] + span[k][1]), 0.5 * (span[k][1] - span[k][0])
+        c = _robust_quadratic((cen - mid) / half, med)
+        c[2] = min(c[2], 0.0)
+        return dict(range=cen, db=med, fit=c, mid=mid, half=half)
+
+    @J
+    def flat(e, r, c, mid, half):
+        xr = (r.astype(np.float64) - mid) / half if cupy else (r - mid) / half
+        return (e / f32(10.0) ** ((c[0] + c[1] * xr + c[2] * xr * xr) / 10.0) if cupy else
+                e / xp.float32(10.0) ** ((c[0] + c[1] * xr + c[2] * xr * xr) / xp.float32(10.0))).astype(np.float32)
+    fits = {k: (fit(k) if flatten else None) for k in used}
+    for k in used:
+        if fits[k] is not None:
+            f_ = fits[k]
+            est[k] = flat(est[k], rng[k], xp.asarray(f_['fit'] if cupy else f_['fit'].astype(np.float32)),
+                          f_['mid'] if cupy else f32(f_['mid']), f_['half'] if cupy else f32(f_['half']))
+
+    @J
+    def ratio(a_, b_):
+        both = xp.isfinite(a_) & xp.isfinite(b_) & (a_ > 0) & (b_ > 0)
+        v = f32(10.0) * xp.log10(xp.where(both, b_, f32(1.0)) / xp.where(both, a_, f32(1.0)))
+        return xp.where(both, v, f32(np.inf)).ravel(), both.sum()
+    offsets, unleveled = {}, []
+    if flatten and len(used) > 1:
+        for k0, k1 in zip(used[:-1], used[1:]):
+            v, n = ratio(est[k0], est[k1])
+            n = int(n)
+            if n >= 200:
+                s = xp.sort(v)
+                d = float(_middle(xp, s, 0, n))
+                offsets[k1] = d
+                est[k1] = est[k1] * f32(10.0 ** (-d / 10.0))
+            else:
+                unleveled.append((k0, k1))
+
+    def join(es, rs, ds, spans):
+        total = wsum = lk = best = None
+        bm = None
+        for (e, rg, dn), (s0, s1, kk) in zip(zip(es, rs, ds), spans):
+            ok = xp.isfinite(e)
+            half = 0.5 * (s1 - s0)
+            rr = xp.where(ok, rg.astype(np.float64) if cupy else rg, s0)
+            edge = xp.clip((half - xp.abs(rr - 0.5 * (s0 + s1))) / (0.1 * half), 0.02, 1.0)
+            w = xp.where(ok, dn * edge, 0.0).astype(np.float32)
+            t_ = xp.where(ok, e, f32(0.0)) * w
+            l_ = xp.where(ok, dn, f32(0.0))
+            if total is None:
+                total, wsum, lk = t_, w, l_
+                bm = xp.where(w > 0, xp.int8(kk), xp.int8(0))
+                best = xp.maximum(xp.zeros_like(w), w)
+            else:
+                total, wsum, lk = total + t_, wsum + w, lk + l_
+                bm = xp.where(w > best, xp.int8(kk), bm)
+                best = xp.maximum(best, w)
+        data = xp.where(wsum > 0, xp.sqrt(total / xp.where(wsum > 0, wsum, f32(1.0))), f32(np.nan))
+        return data, lk, bm
+    spans = [(span[k][0], span[k][1], k) if cupy else (f32(span[k][0]), f32(span[k][1]), k) for k in used]
+    if cupy:
+        data, lk, bm = join([est[k] for k in used], [rng[k] for k in used], [den[k] for k in used], spans)
+    else:
+        import jax
+        jj = jax.jit(lambda es, rs, ds, sp: join(es, rs, ds, [(a, b, k) for (a, b), k in zip(sp, used)]))
+        data, lk, bm = jj([est[k] for k in used], [rng[k] for k in used], [den[k] for k in used], [s[:2] for s in spans])
+    out = tuple(host(a) for a in (data, lk, bm))
+    return out, fits, offsets, unleveled
+
+
 class _BurstLooks:
     """One burst's range looks on a backend: the sub-band profiles (on the device for 'cuda' and 'jax') and the
     pulses' geometry, then the power of the looks summed at blocks of 256 points (the block centers [nb, 3] float64,
@@ -579,6 +898,33 @@ class _BurstLooks:
         return out
 
 
+def _jax_on_tpu():
+    """Whether JAX's default device (where arrays go) is a TPU."""
+    import jax.numpy as jnp
+    return next(iter(jnp.zeros(()).devices())).platform == 'tpu'
+
+
+def _scansar_backend(backend):
+    """form_scansar's backend: 'cpu', 'cuda' or 'jax'. 'auto' takes the GPU where CuPy has one, else the CPU (a TPU
+    host's included); 'tpu', and 'jax' on a TPU, are refused with a ValueError that says why: JAX's program, the one
+    the TPU would run, took 918 s for a PALSAR WB1 scene on a TPU v6e against 88 s on 16 CPU threads (a TPU kernel is
+    planned for 1.1)."""
+    from .api import _backend, _resolved, BACKENDS as ALL
+    if backend == 'tpu' or (backend == 'jax' and _jax_on_tpu()):
+        raise ValueError(f"form_scansar: ScanSAR forms on the 'cpu', 'cuda' and 'jax' (GPU) backends; the {backend} backend "
+                         "on a TPU has no ScanSAR kernel in this release (JAX's program took 918 s for a PALSAR WB1 scene on "
+                         "a TPU v6e against 88 s on 16 CPU threads; a TPU kernel is planned for FastSAR 1.1). On a TPU VM use "
+                         "backend='cpu', which backend='auto' takes there")
+    if backend == 'metal' or backend not in ALL:
+        raise ValueError(f"form_scansar: backend must be one of 'auto', 'cpu', 'cuda', 'jax', not {backend!r}")
+    b = _resolved(backend)
+    if b == 'tpu':
+        b = 'cpu'
+    if b == 'jax':
+        _backend(b)                                   # JAX's compilation cache settled
+    return b
+
+
 def _tiles(sx, sy):
     """Block shape (a rows, b columns), a * b = 256, about square in meters."""
     a = min((2 ** k for k in range(9)), key=lambda a: max(a * sy, (256 // a) * sx))
@@ -600,7 +946,9 @@ def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams
     resolution, about the along-track resolution of a burst). azimuth_fraction: the part of the PRF band of each
     burst that is used. squint: the sine of the beam center's angle from the zero-Doppler plane, one number or
     {beam: number} (PALSAR is yaw steered: 0). antenna_length: m, default by collector (PALSAR 8.9). flatten: divide
-    each beam by its fitted range profile and level the beams in their overlaps. backend: fastsar.backproject's.
+    each beam by its fitted range profile and level the beams in their overlaps. backend: 'cpu', 'cuda', 'jax' (JAX
+    on a GPU) or 'auto' (the GPU where CuPy has one, else the CPU, a TPU host's included); 'tpu', and 'jax' where
+    JAX's device is a TPU, are refused before reading: no ScanSAR kernel for the TPU in this release (planned for 1.1).
     troposphere: the reader's. reader: (bursts(path), read(path, index)) in place of PALSAR's. progress: a function
     called with (bursts done, bursts) after each burst.
 
@@ -611,14 +959,9 @@ def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams
     formed, each with seconds and pixels), notes, meta (collector, scene, polarization, wavelength), timing (seconds:
     read (waiting for the reader), grid, profiles, kernel, accumulate, combine, total), backend (the one that ran), and
     seconds, the same total (deprecated: read timing['total'])."""
-    from .api import _backend
     t_start = time.time()
     timing = dict(read=0.0, grid=0.0, profiles=0.0, kernel=0.0, accumulate=0.0, combine=0.0)
-    backend = _backend(backend)
-    if backend == 'tpu':
-        backend = 'jax'
-    if backend not in ('cpu', 'cuda', 'jax'):
-        raise ValueError(f"form_scansar runs on 'cpu', 'cuda', 'jax' or 'tpu', not {backend!r}")
+    backend = _scansar_backend(backend)
     if reader is None:
         scene = io._PalsarScene(path, polarization)          # the file parsed once for all its bursts
         list_bursts = lambda p: io._palsar_burst_list(scene)
@@ -706,14 +1049,23 @@ def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams
     notes.append(f'map grid {rows} x {cols} at {sx:g} x {sy:g} ({crs}), {len(sel)} bursts of beams {used}, {range_looks} range looks, '
                  f'azimuth band {azimuth_fraction:.2f} of the PRF, antenna {La:g} m')
     t0 = time.perf_counter()
-    gcen, goff = _map_grid(xmin, ymax, sx, sy, rows, cols, inv, surface)
-    timing['grid'] = time.perf_counter() - t0
     xp, on_dev = np, False
     if backend == 'cuda':
         import cupy as xp
         # the map's positions and the sums of the looks stay on the device when they fit in half its free memory
         on_dev = (12 + 12 * len(used)) * rows * cols < 0.5 * xp.cuda.Device().mem_info[0]
-    goff_d = xp.asarray(goff) if on_dev else None
+    grid = None
+    if backend == 'cpu':
+        gcen, goff = _map_grid(xmin, ymax, sx, sy, rows, cols, inv, surface)
+    else:
+        # on a device the map rows are computed while the bursts form, in the order of the track (row 0 is north)
+        lat_ends = io.ecf_to_geodetic(io.local_to_ecf(np.asarray(meta0['tx'])[[0, -1]], meta0))[0]
+        from .exact import _threads
+        grid = _GridRows(xmin, ymax, sx, sy, rows, cols, inv, surface, device=on_dev,
+                         reverse=bool(np.ravel(lat_ends)[1] > np.ravel(lat_ends)[0]), workers=2 if on_dev else min(4, _threads()))
+        gcen, goff = grid.center, grid.off
+    timing['grid'] = time.perf_counter() - t0
+    goff_d = goff if on_dev else None
     acc = xp if backend == 'cuda' and on_dev else np
     # per beam: the sum of the looks' powers, of their pattern weights, and of the weights times the slant range
     num = {k: acc.zeros((rows, cols), np.float32) for k in used}
@@ -724,6 +1076,7 @@ def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams
     nu = 48                                               # bins of the look sine across the band used, per beam
     upow = {k: np.zeros(nu) for k in used}
     ucnt = {k: np.zeros(nu) for k in used}
+    upow_d, ucnt_d = {}, {}                               # the same on the device ('cuda' with the map there)
     uhalf = {}
     ta, tb = _tiles(sx, sy)
     guard = 2.0 * C / (2.0 * K0 * col0['df']) * range_looks          # two range cells of a look inside the window
@@ -747,6 +1100,8 @@ def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams
         # the block's pixel centers in the burst's local frame, single precision (centimeters at orbital range)
         Rm = dx.asarray(meta['R'], np.float32)
         c0 = dx.asarray((gcen - meta['origin']) @ meta['R'].T, np.float32)
+        if grid is not None:
+            grid.rows(i0, i1)
         blk = src[i0:i1, j0:j1]
         pts = (blk[dx.minimum(dx.arange(m0), n0 - 1)][:, dx.minimum(dx.arange(m1), n1 - 1)] @ Rm.T + c0)
         m = len(meta['tx']) // 2
@@ -777,7 +1132,8 @@ def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams
         I, J = ri[I], ci[J]
         g = (dx.sinc(La * (uk - sq(b['beam'])) / lam) ** 4).astype(np.float32)
         q = dx.clip(((uk - ul) / (uh - ul) * nu).astype(np.int32), 0, nu - 1)
-        out.update(blocks=len(tsel), cen=cen, doff=doff, mask=kb, I=I, J=J, g=g, gr=g * rk, q=q, pixels=int(len(I)))
+        out.update(blocks=len(tsel), cen=cen, doff=doff, mask=kb, flat=tt * 256 + ss, I=I, J=J, g=g, gr=g * rk, q=q,
+                   pixels=int(len(I)))
         if backend == 'jax':                              # the program's float64 terms, here on the reader's thread
             out['terms'] = _jax_terms(col, meta, cen, range_looks, upsample)
         return out
@@ -785,8 +1141,10 @@ def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams
     from collections import deque
     from concurrent.futures import ThreadPoolExecutor
     # readers ahead of the formation: one on the cpu backend (whose kernel takes every core) and for a reader= of the
-    # caller's (which need not be safe to call from two threads at once), two for a device
-    ahead = 1 if backend == 'cpu' or reader is not None else 2
+    # caller's (which need not be safe to call from two threads at once); for a device two to four, one per four of
+    # the host's threads (the reader's decoding and range compression are the host's share of a burst there)
+    from .exact import _threads
+    ahead = 1 if backend == 'cpu' or reader is not None else max(2, min(4, _threads() // 4))
     pool = ThreadPoolExecutor(ahead)
     mid0 = meta0['burst']['index']
     host_prep = not (backend == 'cuda' and on_dev)
@@ -805,13 +1163,17 @@ def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams
             timing['read'] += time.perf_counter() - t0
             t0 = time.time()
             ta0 = time.perf_counter()
-            if prep is None:
+            gw = 0.0
+            if prep is None:                              # on this thread (the map on the device): its wait for rows
+                gw0 = grid.wait if grid is not None else 0.0
                 prep = prepare(b, col, meta, xp, goff_d)
+                gw = (grid.wait - gw0) if grid is not None else 0.0
             k = b['beam']
             span[k] = (min(prep['rn'], span.get(k, (prep['rn'], prep['rf']))[0]), max(prep['rf'], span.get(k, (prep['rn'], prep['rf']))[1]))
             entry = dict(b, seconds=0.0, pixels=0)
             done.append(entry)
-            timing['accumulate'] += time.perf_counter() - ta0
+            # the wait for the map's rows counts under grid, not here
+            timing['accumulate'] += time.perf_counter() - ta0 - gw
             if prep['blocks'] == 0:
                 continue
             looks = _BurstLooks(col, meta, backend, range_looks, window, upsample, timing)
@@ -823,16 +1185,26 @@ def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams
             ta0 = time.perf_counter()
             if backend == 'cuda' and host_prep:
                 pw = pw.get()
-            dx = xp if not host_prep else np
-            p_ = pw[prep['mask']]
             I, J, q = prep['I'], prep['J'], prep['q']
             uhalf[k] = 0.5 * (prep['uh'] - prep['ul'])
-            bp_, bc_ = dx.bincount(q, p_, minlength=nu), dx.bincount(q, None, minlength=nu)
-            upow[k] += bp_.get() if dx is not np else bp_
-            ucnt[k] += bc_.get() if dx is not np else bc_
-            num[k][I, J] += p_
-            den[k][I, J] += prep['g']
-            rsum[k][I, J] += prep['gr']
+            if host_prep:
+                p_ = pw[prep['mask']]
+                upow[k] += np.bincount(q, p_, minlength=nu)
+                ucnt[k] += np.bincount(q, None, minlength=nu)
+                num[k][I, J] += p_
+                den[k][I, J] += prep['g']
+                rsum[k][I, J] += prep['gr']
+            else:
+                # on the device without a wait: the pixels in the blocks' order by index, the sums by scatter (a pixel
+                # once per burst: the same float32 additions as the indexed +=)
+                p_ = pw.ravel()[prep['flat']]
+                if k not in upow_d:
+                    upow_d[k], ucnt_d[k] = xp.zeros(nu, np.float64), xp.zeros(nu, np.float64)
+                if len(q):
+                    _cuda_hist(nu)((int(min(1024, -(-len(q) // 256))),), (256,), (p_, q, np.int64(len(q)), upow_d[k], ucnt_d[k]))
+                xp.add.at(num[k], (I, J), p_)
+                xp.add.at(den[k], (I, J), prep['g'])
+                xp.add.at(rsum[k], (I, J), prep['gr'])
             if backend == 'cuda':
                 xp.cuda.Device().synchronize()
             timing['accumulate'] += time.perf_counter() - ta0
@@ -842,12 +1214,50 @@ def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams
                 progress(nb + 1, len(sel))
     finally:
         pool.shutdown(wait=True, cancel_futures=True)
+        if grid is not None:
+            grid.close()
+            timing['grid'] += grid.wait
+    for k in upow_d:
+        upow[k] += upow_d[k].get()
+        ucnt[k] += ucnt_d[k].get()
     t_comb = time.perf_counter()
-    if acc is not np:                                     # the sums to the host for the combination
-        num, den, rsum = ({k: v.get() for k, v in dd.items()} for dd in (num, den, rsum))
-        del goff_d
-    # each beam's estimate, flattened by its range profile; the beams leveled in their overlaps and joined. The
-    # arithmetic runs in row bands on threads (the same values as on the whole arrays at once)
+    del goff_d, goff, grid
+    dev_comb = None
+    if backend == 'cuda' and acc is not np:
+        # the combination's working arrays (two per beam, the sort's keys) beside the sums, else the host combines
+        pool_free = xp.get_default_memory_pool().free_bytes()
+        if 4 * rows * cols * (2 * len(used) + 8) < 0.8 * (xp.cuda.Device().mem_info[0] + pool_free):
+            dev_comb = xp
+    elif backend == 'jax':
+        dev_comb = _jax_combine_fits(rows, cols, len(used))
+    if dev_comb is not None:
+        # the combination on the device: the host's arithmetic, the medians by sorting there
+        res = _combine_device(dev_comb, num, den, rsum, used, span, flatten, 0.02, jit=None if backend == 'cuda' else _jax_jit())
+    else:
+        if acc is not np:                                 # the sums to the host for the combination
+            num, den, rsum = ({k: v.get() for k, v in dd.items()} for dd in (num, den, rsum))
+        res = _combine_host(num, den, rsum, used, span, flatten, 0.02, rows, cols)
+    del num, den, rsum
+    (data, looks, beam), fits, offsets, unleveled = res
+    profiles = {}
+    for k in used:
+        profiles[k] = dict(offset=0.0)
+        _beam_center(profiles[k], k, uhalf, upow, ucnt, nu, sq, lam, La)
+        if fits.get(k) is not None:
+            profiles[k].update(fits[k])
+        if k in offsets:
+            profiles[k]['offset'] = offsets[k]        # dB above its (leveled) neighbour before leveling
+    for k0, k1 in unleveled:
+        notes.append(f'beams {k0} and {k1} do not overlap on the map: not leveled')
+    return _finish(data, looks, beam, profiles, flatten, notes, sx, sy, xmin, ymax, crs, done, meta0, lam, La, timing, t_comb,
+                   t_start, backend)
+
+
+def _combine_host(num, den, rsum, used, span, flatten, floor, rows, cols):
+    """form_scansar's combination on the host (the sums per beam, NumPy): each beam's estimate, flattened by its
+    range profile; the beams leveled in their overlaps and joined, in row bands on threads (the same values as on
+    the whole arrays at once). -> ((data, looks, beam), {beam: range fit or None}, {beam: dB}, pairs not leveled)"""
+    from concurrent.futures import ThreadPoolExecutor
     from .exact import _threads
     nthr = _threads()
     band = max(16, -(-rows // (4 * nthr)))
@@ -856,8 +1266,7 @@ def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams
     def bands(fn):
         with ThreadPoolExecutor(nthr) as ex:
             return list(ex.map(lambda r0: fn(r0, min(rows, r0 + band)), starts))
-    floor = 0.02                                          # least sum of pattern weights for a pixel to count
-    est, rng, profiles = {}, {}, {}
+    est, rng, fits, offsets, unleveled = {}, {}, {}, {}, []
     for k in used:
         est[k], rng[k] = np.empty((rows, cols), np.float32), np.empty((rows, cols), np.float32)
 
@@ -868,15 +1277,6 @@ def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams
             rng[k][r0:r1] = np.where(ok, rsum[k][r0:r1] / dk, np.nan)
         bands(f)
         del num[k], rsum[k]
-        profiles[k] = dict(offset=0.0)
-        if k in uhalf and np.all(ucnt[k] > 0):
-            # the beam center the looks show: the shift of the model pattern that fits the mean power against u
-            uc = (np.arange(nu) + 0.5) / nu * 2 * uhalf[k] - uhalf[k] + sq(k)
-            pdb = 10.0 * np.log10(upow[k] / ucnt[k])
-            trial = np.linspace(-0.4, 0.4, 161) * uhalf[k]
-            cost = [np.var(pdb - 10.0 * np.log10(pattern(uc - sq(k) - t, lam, La))) for t in trial]
-            profiles[k].update(u=uc, u_db=pdb - pdb.max(), beam_center=float(sq(k) + trial[int(np.argmin(cost))]),
-                               beam_fit_db=float(np.sqrt(np.min(cost))))
 
     def fit(k):
         """The beam's range profile: the median power (dB) in 96 bins of slant range, a robust quadratic."""
@@ -912,7 +1312,6 @@ def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams
         for k in used:
             if fits[k] is None:
                 continue
-            profiles[k].update(fits[k])
             c, mid, half = fits[k]['fit'], fits[k]['mid'], fits[k]['half']
 
             def fl(r0, r1, k=k, c=c, mid=mid, half=half):
@@ -929,13 +1328,13 @@ def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams
             ratio = np.concatenate(bands(ov))
             if ratio.size >= 200:
                 d = float(np.median(ratio))
-                profiles[k1]['offset'] = d                # dB above its (leveled) neighbour before leveling
+                offsets[k1] = d
 
                 def lv(r0, r1, k1=k1, d=d):
                     est[k1][r0:r1] = est[k1][r0:r1] * 10.0 ** (-d / 10.0)
                 bands(lv)
             else:
-                notes.append(f'beams {k0} and {k1} do not overlap on the map: not leveled')
+                unleveled.append((k0, k1))
     looks = np.empty((rows, cols), np.float32)
     beam = np.empty((rows, cols), np.int8)
     data = np.empty((rows, cols), np.float32)
@@ -961,7 +1360,23 @@ def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams
         data[r0:r1] = np.where(wsum > 0, np.sqrt(total / np.where(wsum > 0, wsum, 1.0)), np.nan)
         looks[r0:r1], beam[r0:r1] = lk, bm
     bands(join)
-    del est, rng, den
+    return (data, looks, beam), fits, offsets, unleveled
+
+
+def _beam_center(prof, k, uhalf, upow, ucnt, nu, sq, lam, La):
+    """The beam center the looks show: the shift of the model pattern that fits the mean power against u."""
+    if k in uhalf and np.all(ucnt[k] > 0):
+        uc = (np.arange(nu) + 0.5) / nu * 2 * uhalf[k] - uhalf[k] + sq(k)
+        pdb = 10.0 * np.log10(upow[k] / ucnt[k])
+        trial = np.linspace(-0.4, 0.4, 161) * uhalf[k]
+        cost = [np.var(pdb - 10.0 * np.log10(pattern(uc - sq(k) - t, lam, La))) for t in trial]
+        prof.update(u=uc, u_db=pdb - pdb.max(), beam_center=float(sq(k) + trial[int(np.argmin(cost))]),
+                    beam_fit_db=float(np.sqrt(np.min(cost))))
+
+
+def _finish(data, looks, beam, profiles, flatten, notes, sx, sy, xmin, ymax, crs, done, meta0, lam, La, timing, t_comb,
+            t_start, backend):
+    """form_scansar's result."""
     coef = (sx, 0.0, xmin, 0.0, -sy, ymax)
     try:
         from rasterio.transform import Affine
@@ -977,3 +1392,23 @@ def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams
         meta=dict(collector=meta0.get('collector'), scene=meta0.get('core_name'), polarization=meta0.get('polarization'),
                   wavelength=lam, start=meta0.get('start'), antenna_length=La),
         timing=timing, backend=backend, seconds=timing['total']), old=dict(seconds="out['timing']['total']"))
+
+
+def _jax_jit():
+    import jax
+    return jax.jit
+
+
+def _jax_combine_fits(rows, cols, nbeams):
+    """jax.numpy when the default device holds the combination (the beams' three sums and as many working arrays,
+    within half its free memory), else None (the host combines)."""
+    try:
+        import jax.numpy as jnp
+        dev = next(iter(jnp.zeros(()).devices()))        # where arrays go (a default_device context included)
+        if dev.platform == 'cpu':
+            return None
+        st = dev.memory_stats() or {}
+        free = st.get('bytes_limit', 0) - st.get('bytes_in_use', 0)
+        return jnp if 4 * rows * cols * (3 * nbeams + 8) < 0.5 * free else None
+    except Exception:
+        return None

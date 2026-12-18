@@ -49,6 +49,9 @@ release: `warnings.simplefilter('ignore', fastsar.DataWarning)` in place of
 - `form_sentinel1`, `tops.BurstFormer` and `tops.slc_burst` refuse the `jax` and `tpu` backends with a `ValueError`
   before reading anything: Sentinel-1 bursts have no JAX former in this release (one is planned for 1.1). The SLC
   grid ran on JAX in 0.4, untested; `backend='auto'` on a TPU host now forms on its CPU.
+- `form_scansar` refuses `backend='tpu'`, and `backend='jax'` where JAX's device is a TPU, with a `ValueError` before
+  reading anything; in 0.4 they ran JAX's program, which takes about ten times as long as the CPU on a TPU v6e. A
+  ScanSAR kernel for the TPU is planned for 1.1. `backend='auto'` on a TPU host forms on its CPU.
 - Parameters meant for FastSAR's own calls left the public signatures, without a deprecation since they were
   never public: `form_cphd`'s `_plan` and the `_cuda` and `_jax` keywords of `planes.deramp`, `to_slant`,
   `to_ground`, `regrid`, `weighting.sva` and `moving.baseband`.

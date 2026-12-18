@@ -24,11 +24,17 @@ What each function runs on:
 |---|---|---|---|---|
 | `form_cphd`, `process_cphd`, `quicklook`, `process_stack`, `ImageFormer`, `form_image` | yes | yes | yes | yes |
 | `ExactFormer`, `backproject` | yes | yes | yes | runs the `jax` program |
-| `form_scansar` | yes | yes | yes | runs the `jax` program; not yet timed on a TPU |
+| `form_scansar` | yes | yes | yes, on a GPU | no |
 | `form_sentinel1`, `tops.BurstFormer` | yes | yes | no | no |
 
 Sentinel-1 bursts are formed on `cpu` and `cuda` only; `jax` and `tpu` are out for 1.0, and a burst former for them
 is planned for 1.1.
+
+ScanSAR (`form_scansar`) forms on `cpu`, `cuda`, and `jax` on a GPU. The TPU is out for 1.0. On the PALSAR WB1
+scene of record (ALPSRS104252900, 50 m spacing, GLO-90 heights) at the 0.5.0 candidate, JAX's program took 918 s on
+a TPU v6e-1, 873 s of it in the burst kernel. The same call took 88 s on the 16 threads of a c4d-highmem-16 and
+46 s on an L4. `backend='tpu'`, and `backend='jax'` where JAX's device is a TPU, raise `ValueError` before anything
+is read, and `backend='auto'` on a TPU VM forms on its CPU. A ScanSAR kernel for the TPU is planned for 1.1.
 
 ## Experimental
 
