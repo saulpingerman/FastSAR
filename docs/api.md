@@ -85,8 +85,11 @@ warning ([below](#deprecated)).
   `transform`, `crs` (the arguments of `products.write_geotiff`), `looks`, `beam`, `profiles` (each beam's fitted
   range profile, leveling and measured azimuth beam center), `bursts`, `notes`, `meta`, `timing` (seconds: `read`
   waiting for the reader, `grid`, `profiles`, `kernel`, `accumulate`, `combine`, `total`) and `backend`.
-  `seconds`, the same total, is deprecated. `backend`: `'cpu'`, `'cuda'`, `'jax'` or `'tpu'` (the JAX program); a
-  burst's range looks are formed in one pass with the receiver moved to each pixel's echo time.
+  `seconds`, the same total, is deprecated. `backend`: `'cpu'`, `'cuda'`, `'jax'` (JAX on a GPU) or `'auto'` (the
+  GPU where CuPy has one, otherwise the CPU, a TPU host's included). `'tpu'`, and `'jax'` where JAX's device is a
+  TPU, raise `ValueError` before reading: there is no ScanSAR kernel for the TPU in this release (planned for 1.1;
+  [platforms.md](platforms.md)). A burst's range looks are formed in one pass with the receiver moved to each
+  pixel's echo time.
 - `form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=None, grid='ground', spacing=(10.0, 5.0),
   height=None, backend='auto', window=None, range_hamming=None, troposphere='auto', annotation=None, quicklook=None,
   keep_image=True, image=None, progress=None, aux_cal=None, aux_ins=None, overlap='select', strip=1024, dem=None,

@@ -432,12 +432,17 @@ overlap; this is an empirical flattening, and the result is not radiometrically 
 
 Speed. Each burst's range looks are formed in one pass on the pixels of its footprint (the geometry of a pixel
 and a pulse shared by the looks, the receiver moved to each pixel's echo time), the range profiles stay on the
-device, the map's positions are computed once per scene, and the next bursts are read while one forms. The 2008
-WB1 scene ALPSRS104252900 (357 bursts, 9,374 by 8,796 pixels at 50 m on the Copernicus 90 m DEM) took 28.5 s with
-`backend='cuda'` and 69 s with `'jax'` on one workstation GPU (an RTX PRO 6000 Blackwell), and 141 s on 16 CPU
-threads of the same machine while other jobs ran; 0.4.x took 15 minutes on the CPU, and longer on an L4 GPU than
-on 16 CPU threads. The backends agree to -80 dB. JAX compiles a handful of programs per scene (one per beam's
-profile shape and one per padded pulse count), however many bursts it has.
+device, the map's positions are computed once per scene, and the next bursts are read while one forms. On a GPU
+the map's rows are computed while the bursts form (the interpolation and the conversion to ECF on the device; the
+height function, which may be any Python function, on the host), and the beams are combined on the device. The
+2008 WB1 scene ALPSRS104252900 (357 bursts, 9,374 by 8,796 pixels at 50 m on the Copernicus 90 m DEM) took 16.7 s
+with `backend='cuda'` on one workstation GPU (an RTX PRO 6000 Blackwell) with the host held to four cores, where
+the 0.5.0 candidate took 33.6 s (7.8 s of it for the map's positions and 13.1 s for the combination). It took
+141 s on 16 CPU threads of the same machine while other jobs ran, and 88 s on the 16 threads of a
+c4d-highmem-16; 0.4.x took 15 minutes on the CPU, and longer on an L4 GPU than on 16 CPU threads. The backends
+agree to -80 dB. JAX compiles a handful of programs per scene (one per beam's profile shape and one per padded
+pulse count), however many bursts it has. On a TPU the JAX program took 918 s (a v6e-1), so the TPU is refused
+for 1.0 ([platforms.md](platforms.md)).
 
 Accuracy. Against surveyed corner reflectors at Rosamond (JPL's array; the ten 2.4 m trihedrals that face
 descending passes) in three WB1 scenes of 2007, 2008 and 2010, imaged at 5 m with one range look: along the track

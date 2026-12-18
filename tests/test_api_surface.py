@@ -741,6 +741,25 @@ def test_sentinel1_refuses_jax_and_tpu(monkeypatch):
     assert tops._burst_backend('auto', 'x') == 'cpu'                       # a TPU host forms on its CPU
 
 
+def test_scansar_refuses_tpu(monkeypatch):
+    """form_scansar refuses the tpu backend, and jax on a TPU, before reading anything (no ScanSAR kernel for the TPU
+    in 1.0); 'auto' on a TPU host forms on its CPU; jax on a GPU or the CPU stays."""
+    from fastsar import api, scansar
+    with pytest.raises(ValueError, match='tpu backend on a TPU has no ScanSAR kernel'):
+        fastsar.form_scansar('no-such-product', backend='tpu')
+    with pytest.raises(ValueError, match='backend must be one of'):
+        fastsar.form_scansar('no-such-product', backend='metal')
+    monkeypatch.setattr(api, 'available_backends', lambda: ['tpu', 'cpu'])
+    assert scansar._scansar_backend('auto') == 'cpu'
+    monkeypatch.setattr(api, 'available_backends', lambda: ['tpu', 'cuda', 'cpu'])
+    assert scansar._scansar_backend('auto') == 'cpu'
+    monkeypatch.setattr(scansar, '_jax_on_tpu', lambda: True)
+    with pytest.raises(ValueError, match='jax backend on a TPU has no ScanSAR kernel'):
+        fastsar.form_scansar('no-such-product', backend='jax')
+    monkeypatch.setattr(scansar, '_jax_on_tpu', lambda: False)
+    assert scansar._scansar_backend('jax') == 'jax'
+
+
 # ------------------------------------------------------------------------------------------------ update
 
 def main(argv):
