@@ -47,6 +47,7 @@ of a fixed number of blocks and pulses padded to a multiple of 64, so that a sce
 whatever its bursts' pixel counts. The next bursts are read on worker threads while the current one forms. The TPU
 is refused (no ScanSAR kernel for it in this release): JAX's program takes about ten times the CPU's time there.
 """
+import functools
 import os
 import time
 
@@ -260,6 +261,30 @@ def _cuda_kernel(nl):
         import cupy as cp
         _cuda_kernels[nl] = cp.RawKernel(f'#define NL {nl}\n' + _CUDA_SRC, 'scansar_looks', options=('-use_fast_math',))
     return _cuda_kernels[nl]
+
+
+_HIST_SRC = r'''
+extern "C" __global__ void scansar_hist(const float* p, const int* q, const long long n, double* h, double* c) {
+    __shared__ double sh[NU], sc[NU];
+    for (int i = threadIdx.x; i < NU; i += blockDim.x) { sh[i] = 0.0; sc[i] = 0.0; }
+    __syncthreads();
+    for (long long i = blockIdx.x * (long long)blockDim.x + threadIdx.x; i < n; i += (long long)gridDim.x * blockDim.x) {
+        const int b = q[i];
+        atomicAdd(&sh[b], (double)p[i]);
+        atomicAdd(&sc[b], 1.0);
+    }
+    __syncthreads();
+    for (int i = threadIdx.x; i < NU; i += blockDim.x) { atomicAdd(&h[i], sh[i]); atomicAdd(&c[i], sc[i]); }
+}
+'''
+
+
+@functools.lru_cache(maxsize=None)
+def _cuda_hist(nu):
+    """The beam-center histograms of a burst's pixels on cuda (the power and the count in nu bins of the look sine):
+    per block in shared memory, then one atomic per bin (global atomics on a few addresses serialize)."""
+    import cupy as cp
+    return cp.RawKernel(f'#define NU {nu}\n' + _HIST_SRC, 'scansar_hist')
 
 
 def _jax_program(nl, nfft):
@@ -1175,8 +1200,8 @@ def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams
                 p_ = pw.ravel()[prep['flat']]
                 if k not in upow_d:
                     upow_d[k], ucnt_d[k] = xp.zeros(nu, np.float64), xp.zeros(nu, np.float64)
-                xp.add.at(upow_d[k], q, p_.astype(np.float64))
-                xp.add.at(ucnt_d[k], q, 1.0)
+                if len(q):
+                    _cuda_hist(nu)((int(min(1024, -(-len(q) // 256))),), (256,), (p_, q, np.int64(len(q)), upow_d[k], ucnt_d[k]))
                 xp.add.at(num[k], (I, J), p_)
                 xp.add.at(den[k], (I, J), prep['g'])
                 xp.add.at(rsum[k], (I, J), prep['gr'])

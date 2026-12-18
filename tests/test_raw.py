@@ -528,6 +528,8 @@ def test_form_scansar_backends_agree(scansar, backend, request):
     err = np.linalg.norm(b['data'][fa] - a['data'][fa]) / np.linalg.norm(a['data'][fa])
     print(f'  {backend}: {20 * np.log10(err + 1e-30):.0f} dB from the cpu mosaic; timing {b["timing"]}')
     assert err < 1e-3 and (b['beam'] == a['beam']).mean() > 0.999
+    for k in a['profiles']:                              # the beam centers the looks show (the histograms of u)
+        assert abs(b['profiles'][k].get('beam_center', 0.0) - a['profiles'][k].get('beam_center', 0.0)) < 1e-9
 
 
 # --------------------------------------------------------------------------------------------- ERS-1/2 raw (CEOS)
