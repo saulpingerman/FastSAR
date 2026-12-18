@@ -264,8 +264,9 @@ The streamed images lie -63.5 and -63.3 dB (float32) and -61.0 and -60.6 dB (flo
 as the in-memory former's did on an 80 GB A100, and -92.7 and -94.2 dB from the cpu former's at float32. The jax
 former is the slowest of the GPU backends on this geometry, where every one of 64 first-level children rotates
 every sample; cuda's kernels are the ones to use on a GPU. On 20,000 pulses of the first spotlight, which fit, the
-in-memory former took 13.2 s at float32 and 12.1 s at float16, and the streamed one (`FASTSAR_JAX_STREAM=1`) 4.0 s
-for the same image bit for bit: the in-memory path windows and scales the history on one host core. On this GPU the
+in-memory former takes 4.0 s at float32 and 3.2 s at float16, and the streamed one (`FASTSAR_JAX_STREAM=1`) 4.0 s,
+for the same image bit for bit (until 0.5.0 the in-memory path checked, windowed and scaled the history on one host
+core: 12.7 and 11.9 s). On this GPU the
 in-memory program failed from 40,000 pulses of that file on (an illegal address in XLA's program, at the 0.5.0
 candidate as well), and the streamed one formed the whole file.
 
