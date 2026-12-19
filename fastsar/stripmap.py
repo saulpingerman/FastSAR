@@ -362,7 +362,8 @@ def focus_orbit(data, p, ant, *, algorithm='omegak', compressed=False, rwin=None
     Other keywords as omegak and rda. -> dict(image [na, nr], eta [na], r [nr], points (function of row and column
     indices, broadcast, -> the pixels' points [..., 3] of the local frame on the plane), velocity, blocks (per block:
     columns, v, r_ref, e_off_s, r_off_m, sig_s_per_m, predicted_error_db), predicted_error_db (the model's worst),
-    velocity_gradient (d(V^2)/dr, m/s^2), aperture_s, track_residual_m (of the degree-7 fit of ant), notes)."""
+    velocity_gradient (d(V^2)/dr, m/s^2), aperture_s, track_residual_m (of the polynomial fit of ant: the lowest
+    degree from 3 to 7 within 1 micrometer), notes)."""
     from . import _wk
     if algorithm not in ('omegak', 'rda'):
         raise ValueError("algorithm must be 'omegak' or 'rda'")

@@ -36,8 +36,9 @@ class Block:
     """One block of columns: the effective straight track it is focused with (speed v, zero-Doppler reference range
     r_ref, squint sq and antenna length La, as stripmap.StripParams has them), its input columns jin0 .. jin0 + nin
     of the data (zero outside it), its output columns c0 .. c0 + nc of the image, the range by which its focused
-    columns are moved (roff: output column c holds the block's range r_c + roff) and its azimuth shift (dt, s: the
-    image row i holds the block's time t_i + dt + sig (r - rb) at the column of range r)."""
+    columns are moved (roff: output column c holds the block's range r_c + roff, and its azimuth compression uses
+    r_c + roff + rsig (r_c + roff - rb)) and its azimuth shift (dt, s: the image row i holds the block's time
+    t_i + dt + sig (r - rb) at the column of range r)."""
     v: float
     r_ref: float
     sq: float
@@ -50,6 +51,7 @@ class Block:
     dt: float = 0.0
     sig: float = 0.0
     rb: float = 0.0
+    rsig: float = 0.0
     tl: int = 0
     tr: int = 0
     info: dict = field(default_factory=dict)
@@ -195,6 +197,8 @@ def vectors(p, b, algorithm, na, n, *, compressed, rwin, src, umax=1.0, band=Fal
     rsb = C * t0b / 2
     dR = C / (2 * p.fs)
     rp = C * p.t0 / 2 + (b.c0 + np.arange(b.nc)) * dR + b.roff     # the block's range of each output column
+    if b.rsig:
+        rp = rp + b.rsig * (rp - b.rb)
     kap = 4 * np.pi * p.fc * omD / C
     out = dict(av=a, Dv=D, fr=fr, kap=kap, ka=b.La / lam, sin_s=float(np.sin(b.sq)), fe=fe)
     dr = np.concatenate([rp - b.r_ref, b.sig * (rp - b.rb)])
@@ -234,7 +238,8 @@ def vectors(p, b, algorithm, na, n, *, compressed, rwin, src, umax=1.0, band=Fal
         out['klo'], out['khi'] = klo, khi
         mu = omD / D
         out['mu'] = mu
-        out['s2'] = _split_cycles(-kap * dR / (2 * np.pi), max(b.nc, 1))
+        step = float(rp[1] - rp[0]) if b.nc > 1 else dR                # rp is linear in the column
+        out['s2'] = _split_cycles(-kap * step / (2 * np.pi), max(b.nc, 1))
         out['ezj'] = out['ez'] * _cis(-kap * (rp[0] - b.r_ref))
         if algorithm == 'omegak':
             out['s1'] = _split_cycles(out['kR'] * mu * (p.fs / n) / (2 * np.pi), n // 2 + 1)
@@ -839,20 +844,27 @@ MIN_BLOCK = 32             # fewest output columns of a range block
 
 
 class Track:
-    """A track given by antenna positions ant [P, 3] at times t [P]: a polynomial in time of degree deg (least
-    squares; the residual is fit_residual_m), with its velocity and acceleration."""
+    """A track given by antenna positions ant [P, 3] at times t [P]: a polynomial in time (least squares) of the
+    lowest degree from 3 to 7 that fits the positions to tol (1 micrometer), else of degree 7; the residual is
+    fit_residual_m and the degree deg. A low degree matters where the track is evaluated beyond the pulses (the
+    zero-Doppler times of a squinted collection, seconds away): a degree-7 fit extrapolated 4.6 times its half span
+    turned rounding into centimeters, while an orbit over a few seconds is a degree-4 polynomial to nanometers."""
 
-    def __init__(self, t, ant, deg=7):
+    def __init__(self, t, ant, deg=None, tol=1e-6):
         P = len(t)
-        deg = int(min(deg, max(P - 1, 1)))
         self.tc, self.ts = float(np.mean(t)), float(max(np.ptp(t) / 2, 1e-9))
         x = (np.asarray(t, np.float64) - self.tc) / self.ts
         ant = np.asarray(ant, np.float64)
         P_ = np.polynomial.polynomial
-        self.coef = [P_.polyfit(x, ant[:, k], deg) for k in range(3)]
+        top = int(min(7, max(P - 1, 1)))
+        for d in ([int(min(deg, top))] if deg is not None else range(min(3, top), top + 1)):
+            self.coef = [P_.polyfit(x, ant[:, k], d) for k in range(3)]
+            self.fit_residual_m = float(np.abs(self.pos(t) - ant).max())
+            self.deg = d
+            if self.fit_residual_m <= tol:
+                break
         self.dcoef = [P_.polyder(c) for c in self.coef]
         self.ddcoef = [P_.polyder(c, 2) for c in self.coef]
-        self.fit_residual_m = float(np.abs(self.pos(t) - ant).max())
 
     def _ev(self, cs, eta, scale):
         x = (np.asarray(eta, np.float64) - self.tc) / self.ts
@@ -916,10 +928,13 @@ class Track:
         return eta
 
 
-def _fit(track, T, eta_c, sin_s, half, win, nfit=1201):
+def _fit(track, T, eta_c, sin_s, half, win, nfit=1201, v=None):
     """The effective straight track of each point T [m, 3]: the hyperbola R^2 = r^2 + V^2 (eta - e0)^2 fitted by
     least squares, weighted by the azimuth window, to its true range history over its processed aperture (look
-    angles with |sin - sin_s| <= half). -> dict(v, e0, r, T (aperture, s), rmax (largest range over it))."""
+    angles with |sin - sin_s| <= half); with v [m], V held at v (where a block's velocity focuses the point: its apex
+    then moves with the velocity's error, by that error times the time from the aperture to the apex, centimeters
+    per 40 m of range offset at 2 degrees of squint). -> dict(v, e0, r, T (aperture, s), rmax (largest range over
+    it))."""
     a = track.crossing(T, sin_s + half, eta_c)              # the look angle falls with time
     b = track.crossing(T, sin_s - half, eta_c)
     out = dict(v=[], e0=[], r=[], T=[], rmax=[])
@@ -934,9 +949,16 @@ def _fit(track, T, eta_c, sin_s, half, win, nfit=1201):
         ec = np.average(e, weights=w)
         t = e - ec
         sw = np.sqrt(w)
-        A = np.stack([np.ones_like(t), t, t * t], 1) * sw[:, None]
-        c = np.linalg.lstsq(A, (R2 - R2.mean()) * sw, rcond=None)[0]
-        c0, c1, v2 = c[0] + R2.mean(), c[1], c[2]
+        if v is None:
+            A = np.stack([np.ones_like(t), t, t * t], 1) * sw[:, None]
+            c = np.linalg.lstsq(A, (R2 - R2.mean()) * sw, rcond=None)[0]
+            c0, c1, v2 = c[0] + R2.mean(), c[1], c[2]
+        else:                                             # R^2 - V^2 t^2 = (r^2 + V^2 t0^2) - 2 V^2 t0 t
+            v2 = float(v[k]) ** 2
+            y = R2 - v2 * t * t
+            A = np.stack([np.ones_like(t), t], 1) * sw[:, None]
+            c = np.linalg.lstsq(A, (y - y.mean()) * sw, rcond=None)[0]
+            c0, c1 = c[0] + y.mean(), c[1]
         t0 = -c1 / (2 * v2)
         out['v'].append(np.sqrt(v2))
         out['e0'].append(ec + t0)
@@ -997,11 +1019,11 @@ def orbit_plan(p, ant, *, algorithm, velocity, target_db, block, height, awin, u
     win = window(awin)
     var = _var_t2(awin)
 
-    def fit(r):
+    def fit(r, v=None):
         r = np.atleast_1d(np.asarray(r, np.float64))
         ec = tmid + r * tq
         T = track.zero_doppler_point(ec, r, height, side)
-        f = _fit(track, T, ec, sin_s, half, win)
+        f = _fit(track, T, ec, sin_s, half, win, v=v)
         f['eta_c'] = ec
         f['T_pts'] = T
         return f
@@ -1018,8 +1040,12 @@ def orbit_plan(p, ant, *, algorithm, velocity, target_db, block, height, awin, u
         notes.append(f'the processed aperture ({Tap:.3f} s) reaches beyond the pulses ({eta[-1] - eta[0]:.3f} s): the '
                      'effective velocities are fitted to the track extrapolated there')
     if track.fit_residual_m > lam / 100:
-        notes.append(f'the antenna positions depart from a smooth track (degree-7 fit) by {track.fit_residual_m:.3g} m; '
-                     'effective velocities model a smooth orbit only')
+        notes.append(f'the antenna positions depart from a smooth track (degree-{track.deg} fit) by '
+                     f'{track.fit_residual_m:.3g} m; effective velocities model a smooth orbit only')
+    zd = float(np.max(np.abs(tmid + np.array([r_cols[0], r_cols[-1]]) * tq - tmid)))
+    if zd > (eta[-1] - eta[0]) / 2:
+        notes.append(f'the zero-Doppler times lie up to {zd:.2f} s from the middle pulse, beyond the pulses: the track '
+                     f'(degree {track.deg}) is extrapolated there')
     if velocity == 'scene':
         edges = [(0, nr)]
     else:
@@ -1039,7 +1065,7 @@ def orbit_plan(p, ant, *, algorithm, velocity, target_db, block, height, awin, u
     lo_r = np.array([rs + c0 * dR for c0, _ in edges])
     hi_r = np.array([rs + (c1 - 1) * dR for _, c1 in edges])
     fc_ = fit(centers)
-    flo, fhi = fit(lo_r), fit(hi_r)
+    flo, fhi = fit(lo_r, fc_['v']), fit(hi_r, fc_['v'])          # the edges' apexes under the block's velocity
     far = np.ceil((fhi['rmax'] - hi_r) / dR).astype(int)
     nin = max(c1 - c0 for c0, c1 in edges) + 2 * (guard + taper) + int(far.max())
     for k, (c0, c1) in enumerate(edges):
@@ -1049,6 +1075,10 @@ def orbit_plan(p, ant, *, algorithm, velocity, target_db, block, height, awin, u
         # the apex's departure from the true zero-Doppler time across the block: one slope per block
         eo_lo, eo_hi = flo['e0'][k] - flo['eta_c'][k], fhi['e0'][k] - fhi['eta_c'][k]
         sig = float((eo_hi - eo_lo) / (hi_r[k] - lo_r[k])) if hi_r[k] > lo_r[k] else 0.0
+        # and of the fitted range from the true one (a fraction of a millimeter across a block, but tenths of a
+        # radian of the carrier at 2 degrees of squint)
+        ro_lo, ro_hi = flo['r'][k] - lo_r[k], fhi['r'][k] - hi_r[k]
+        rsig = float((ro_hi - ro_lo) / (hi_r[k] - lo_r[k])) if hi_r[k] > lo_r[k] else 0.0
         sq = float(np.arcsin(np.clip(Vs * sin_s / v, -1, 1)))
         dt = float(r_ref0 * tq - rref * np.tan(sq) / v + e_off)
         hw = max(abs(centers[k] - lo_r[k]), abs(hi_r[k] - centers[k]))
@@ -1056,9 +1086,9 @@ def orbit_plan(p, ant, *, algorithm, velocity, target_db, block, height, awin, u
         worst = max(worst, err)
         j0, ni, tp = (0, nr, 0) if velocity == 'scene' else (c0 - guard - taper, nin, taper)   # one pass: the data
         blocks.append(Block(v=v, r_ref=rref, sq=sq, La=p.La * v / Vs, jin0=j0, nin=ni, c0=c0, nc=c1 - c0, tl=tp, tr=tp,
-                            roff=roff, dt=dt, sig=sig, rb=float(centers[k]) + roff,
+                            roff=roff, dt=dt, sig=sig, rsig=rsig, rb=float(centers[k]) + roff,
                             info=dict(columns=(c0, c1), v=v, r_ref=rref, e_off_s=e_off, r_off_m=roff, sig_s_per_m=sig,
-                                      predicted_error_db=err)))
+                                      rsig=rsig, predicted_error_db=err)))
     rows_eta = p.eta0 + r_ref0 * tq + np.arange(na) / p.prf
     if velocity == 'block':
         w0 = edges[0][1] - edges[0][0]
