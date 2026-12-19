@@ -10,7 +10,7 @@ is needed. `io.read_sicd(path)` returns a SICD's pixels (a memory map) and its m
 the ellipsoid normal, with its origin at the (mid-aperture) scene reference point. The reader handles:
 
 - per-pulse frequency grids, resampled by a 16-tap Kaiser sinc (-80 dB on a test signal); on Panama the largest
-  offset is 0.0045 samples and the image changes by -65 to -94 dB
+  offset is 0.0045 samples and the image changes by -65 dB (-63 to -70 dB on 512-pixel regions)
 - a moving scene reference point, re-referenced to mid-aperture when the range change is small, else left for
   `backproject` with `ref=meta['ref']`
 - channels by index, identifier or polarization
@@ -23,7 +23,10 @@ the ellipsoid normal, with its origin at the (mid-aperture) scene reference poin
 - a vendor SICD's grid: the image is the SICD array (transposed when range runs along rows); non-planar SICD grids
   need `io.sicd_points` and `backproject` ([processing-chain.md](processing-chain.md#2-form))
 - the troposphere delay at the scene reference point, removed by default when the file gives a nonzero delay
-  (`troposphere=False` keeps it; Umbra's SICD images keep it, Capella's remove it). ICEYE's files give no delay
+  (`troposphere=False` keeps it). Umbra's SICD images keep it, and so does Capella's image of the 2024 spotlight
+  below, while a Capella stripmap of the 0.1.1 checks removed it; with the default, FastSAR's image of a file whose
+  vendor image keeps the delay lies nearer the radar than the vendor's by the delay (3.8 m of slant range on the
+  Umbra Panama collection, 2.0 m on that Capella spotlight). ICEYE's files give no delay
   (`TDTropoSRP` is zero) while ICEYE's images include the correction, so an uncorrected image lies about 6 m in
   ground range from theirs at 26 degrees of incidence. For an ICEYE file that gives none, the default removes the
   delay of a standard atmosphere (`io.troposphere_delay`, hydrostatic, about 2.3 m at the zenith at sea level), with
@@ -112,19 +115,31 @@ in the TOA domain.
 
 ## form_cphd against vendor images
 
-`form_cphd` was checked against the vendors' SICD images on 600 m grids around the scene center: correlation over
-256 by 256 vendor pixels projected to the grid's height. These values were measured before `read_cphd`'s z axis
-changed from the geocentric radial to the ellipsoid normal (up to 0.19 degrees apart; see the CHANGELOG). They
-are also without the troposphere correction, which `read_cphd` applies by default since 0.1.1.
+`form_cphd` was checked against the vendors' SICD images on 600 m grids around the scene center, at the spacing of
+the table (`spacing=`, along by across the track): correlation over the 256 by 256 vendor pixels nearest the grid's
+center, projected by the SICD's own model onto the surface at the grid's height. Measured at 0.5.0 on the files of
+the first check (0.1.0), with the troposphere delay the files state kept (`troposphere=False`), as these vendor
+images keep it.
 
-| Collection (SICD given) | Amplitude | Intensity, 5 by 5 average |
-|---|---|---|
-| Capella stripmap, 2021-11-12 (no) | 0.921 | 0.979 |
-| Capella stripmap, 2021-11-12 (yes) | 0.891 | 0.973 |
-| Umbra spotlight, Panama Canal (no) | 0.621 | 0.897 |
-| Capella spotlight, mountains (no) | 0.440 | 0.868 |
-| Capella spotlight, mountains (yes) | 0.605 | 0.904 |
-| Capella dynamic stripmap, 2022 (yes) | 0.224 | 0.752 |
+| Collection (SICD given) | Spacing (m) | Amplitude | Intensity, 5 by 5 average |
+|---|---|---|---|
+| Capella stripmap, 2021-11-12 (no) | 0.3 by 0.6 | 0.920 | 0.979 |
+| Capella stripmap, 2021-11-12 (yes) | 0.3 by 0.6 | 0.892 | 0.973 |
+| Umbra spotlight, Panama Canal (no) | 0.25 by 0.29 | 0.624 | 0.896 |
+| Capella spotlight, mountains (no) | 0.15 by 0.3 | 0.466 | 0.878 |
+| Capella spotlight, mountains (yes) | 0.15 by 0.3 | 0.710 | 0.922 |
+| Capella dynamic stripmap, 2022 (yes) | 0.45 by 0.5 | 0.209 | 0.724 |
+
+The first check, before 0.1.0, gave 0.921 and 0.979, 0.891 and 0.973, 0.621 and 0.897, 0.440 and 0.868, 0.605 and
+0.904, 0.224 and 0.752. Every release from 0.1.1 on gives the values of the table. Between the first check and 0.1.1
+the dynamic stripmap's values fell by 0.015 and 0.028, all of it at the change of `read_cphd`'s z axis from the
+geocentric radial to the ellipsoid normal, which makes the grid horizontal at the scene; the spotlight's rose by
+0.026 and 0.010 (0.105 and 0.018 with the SICD) in the same interval, which also moved `form_cphd`'s spotlight phase
+reference; the stripmap and Panama rows moved by 0.003 at most. With the default, which
+removes the delay a file states, FastSAR's image lies nearer the radar than the vendor's by that delay: the Panama
+image by 3.8 m of slant range (11 of the SICD's range pixels), where the correlations fall to 0.005 and 0.021, and
+the Capella spotlight's by 2.0 m (8 pixels), where they fall to 0.044 and 0.081 without the SICD and 0.238 and 0.449
+with it. The two stripmaps state no delay.
 
 Amplitude correlation is limited by speckle where the two processors' windows or azimuth bands differ; the averaged intensity is the better indicator of common structure. The 2022 dynamic stripmap (Capella's name for sliding
 spotlight) is the collection [below](#capella-dynamic-stripmap-of-2022), measured there over its whole scene.
@@ -144,9 +159,15 @@ Three Umbra open-data spotlight collections were formed on the vendor's grid:
 *Float64 exact backprojection, downsampled (45 dB, azimuth horizontal, 1 km bar). Boxes: the regions of
 [precision.md](precision.md).*
 
-Near the scene center FastSAR's pixels match the vendor's to a quarter pixel. The vendor's polar format does not correct the planar-wavefront displacement; its Panama image is displaced by up to 13.2 pixels in
-azimuth and 9.0 in range, against 13.2 and 9.1 predicted from the geometry. After resampling the vendor image
-through that model, the residual is at most 0.25 pixel rms on all three collections.
+Near the scene center FastSAR's pixels match the vendor's to a fiftieth of a pixel (0.003, 0.02 and 0.008 pixel on
+Panama, Melbourne and Iowa, 512 by 512 pixels at the center) with the troposphere delay the files state kept
+(`troposphere=False`), as Umbra's images keep it; with the default, which removes it, FastSAR's image lies 10.7,
+12.2 and 9.7 range pixels nearer the radar. The vendor's polar format does not correct the planar-wavefront
+displacement: on 512 by 512 pixel tiles over the image (a 7 by 7 lattice reaching to 256 pixels of its edges) the
+vendor's Panama image is displaced from FastSAR's by up to 16.8 pixels in azimuth and 11.2 in range, Melbourne's by
+9.2 and 9.0, Iowa's by 8.3 and 10.0. Measured with 0.1.0 against the displacement the geometry
+predicts, Panama's reached 13.2 pixels in azimuth and 9.0 in range (13.2 and 9.1 predicted), and after resampling
+the vendor image through that model the residual was at most 0.25 pixel rms on all three collections.
 
 ![Panama port, lock and ship regions: reference, vendor SICD, resampled vendor SICD and their coherence](images/sicd_panama.png)
 
@@ -158,11 +179,15 @@ two processors.
 
 ### Geolocation
 
-A 2048 by 2048 Panama crop geocoded onto the vendor's GEC GeoTIFF grid, or formed there by exact backprojection,
-lands 6.98 m from the GEC with the surface at the scene reference point's height (-0.34 m). The offset changes by
-1.33 m per meter of assumed height and vanishes 5.3 m higher, where exact backprojection also focuses best
-(correlation with the GEC 0.75, against 0.13 at -0.34 m). The vendor's SICD projected through its own model lands on
-the GEC with no offset. These figures also predate the z-axis change noted above.
+A 2048 by 2048 crop of the vendor's GEC GeoTIFF about the scene center, with FastSAR's image formed on the crop's
+pixels by exact backprojection and the surface at the scene reference point's height (-0.34 m), lands 0.004 m from
+the GEC when the troposphere delay the file states is kept (`troposphere=False`), as Umbra's products keep it. The
+vendor's SICD projected through its own model onto the same pixels lands 0.002 m from it. The offset grows by
+1.33 m per meter of assumed height, and the image focuses best at the scene reference point's height. With the
+default, which removes the delay (25.1 ns), the image lies 5.1 m from the GEC on the ground, the 3.8 m of slant range
+that Umbra's products keep. Up to 0.4.1 these docs gave 6.98 m at the scene reference point's height, vanishing
+5.3 m higher. That check had placed the surface at the height of `read_cphd`'s local origin, which with `sicd=` is
+the center of the vendor's slant-plane grid, 5.3 m below the scene reference point.
 
 ## Capella
 
@@ -173,7 +198,8 @@ Two Capella Open Data collections were compared with the vendor's SICD:
   vendor's range / zero-Doppler grid by the patch mosaic (165 patches of about 10,300 pulses). The amplitude images correlate at 0.993.
 - Spotlight (2024-10-04, 74,203 pulses of 17,282 samples): exact backprojection onto the vendor's pixels correlates
   with the vendor's polar-format image at 0.78 at the scene center and 0.54 off center, where the vendor's image
-  carries the polar-format distortion.
+  carries the polar-format distortion, with the troposphere delay the file states kept (`troposphere=False`), as
+  Capella's image of this collection keeps it.
 
 A 2025 Capella spotlight (54,267 pulses of 17,282 samples) serves the timings of
 [performance.md](performance.md#memory).
@@ -340,13 +366,15 @@ carries, taken to the frequency domain over the chirp's band and compensated to 
 point at mid swath, with the antenna positions interpolated from the orbit state vectors. `form_cphd(path.h5)` then
 forms the collection in moving mode over the swath (or an `extent`); `height` sets the ground plane. Samples in the
 transmit gaps are zeroed; the per-receiver calibration tables (caltone, attenuation, TRM phases) are not applied.
-A 2 s, 20 MHz granule (4,096 pulses by 25,970 samples) reads in 6 s and forms a 12 by 24 km patch in 9 s on 8 cores.
+A 3 s window of a 40 MHz granule with dithered pulses (6,000 pulses of 54,030 samples) reads in 84 s on 8 cores
+(0.4.1 the same), and `form_cphd` forms a 6 km square of it (1,264 by 1,109 pixels) in 92 s, the read included.
 
 NISAR dithers its pulse timing (`isDithered`; intervals varying by a few percent). The factorized former's pulse
 filters assume evenly spaced pulses, and on a dithered granule its image differed from exact backprojection by
 -38 dB where an undithered one gave -58 dB; the reader therefore resamples the referenced history onto uniform
 pulse times (cubic splines across pulses, the positions and reference delays with it) when the timing is dithered,
-which restored -60 dB. Exact backprojection needs none of this.
+which restored -60 dB (-58.7 dB at 0.5.0 on a 6 km square of the Rosamond pass of 2026-09-19, a 40 MHz granule).
+Exact backprojection needs none of this.
 
 The file's slant ranges count from the transmit event, and the echoes arrive late by the instrument's delay, which
 JPL's processor subtracts as a calibration constant: `commonDelay` in the calibration metadata of RSLC and GCOV
@@ -359,20 +387,28 @@ which moves an image 14 m in ground range; `read_nisar(orbit=)` takes JPL's medi
 GCOV product of the pass instead (or state vectors given). The standard atmosphere's delay is removed by default
 (`troposphere='model'`; JPL's processor applies a dry troposphere model); `troposphere=False` keeps it.
 
-Checked against the surveyed corner reflectors of JPL's Rosamond calibration site (eleven 2.4 m trihedrals facing
-the pass) on NISAR's descending track 13 of 2026-09-19, each reflector imaged by exact backprojection on a 1 m
-grid at its surveyed position: with the L0B's orbit, the 53.24 m delay and no troposphere correction the
-reflectors fell 1.8 m along track and 30.6 m across track from the survey, away from the radar; with the 57.125 m
-delay 19.9 m; with JPL's orbit from the RSLC of the pass 10.2 m; with the troposphere model 5.7 m (the defaults,
-given the orbit; the spread over the reflectors is 0.1 m). JPL's own RSLC of the pass places the same reflectors
-3.8 m beyond their geometric slant range, 6 m in ground range, which is the atmosphere its processor does not
-model, the L-band ionosphere mostly: the two images agree to 0.2 m in slant range. The along-track remainder was
-the receiver's position: the readers take it at the echo time of each pulse's reference point at mid swath, so
-that a target at range r sat v (r_mid - r) / c along track from its true position, 2.5 m per 100 km of range from
-the reference (0.7 m at the reflectors' range with `reference_range=938e3`, 1.4 m from mid swath, 2.9 m with the
-reference 100 km away). Since 0.5.0 the readers also give the receiver's velocity and that delay
+Checked against the surveyed corner reflectors of JPL's Rosamond calibration site (the thirteen 2.4 m trihedrals
+facing the pass) on NISAR's descending track 13 of 2026-09-19 (pulses 494,400 to 500,400 of the granule), each
+reflector imaged by exact backprojection on a 1 m grid at its surveyed position, and its offset from the survey
+split along and across the track in the reflector's own east-north frame. Measured at 0.5.0, the median over the
+reflectors: with the L0B's orbit, the 53.24 m delay and no troposphere correction the reflectors lie 0.0 m along
+and 30.7 m across the track from the survey, away from the radar; with the 57.125 m delay and the troposphere
+model 20.0 m across; with JPL's orbit from the RSLC of the pass and the 57.125 m delay 10.3 m; with the troposphere
+model as well (the defaults, given the orbit) 5.8 m across and 0.3 m along the track, with a spread over the
+reflectors of 0.15 m. JPL's own RSLC of the pass places the same reflectors 3.8 m beyond their geometric slant
+range, which is the atmosphere its processor does not model, the L-band ionosphere mostly: FastSAR's 5.8 m across
+the track at 39 degrees of incidence is 3.6 m of slant range, so the two images agree to 0.2 m in slant range. On
+the pass of 2026-12-12 the reflectors lie 0.9 m behind their place along the track and 1.6 m across it, away from
+the radar, the ionosphere of that date being smaller. The across-track values are those of 0.1.x to 0.15 m. The
+along-track values published up to 0.5.0 (1.4 to 1.8 m) split the offsets in the east-north frame at the satellite,
+whose north lies 3.25 degrees from the reflectors' 600 km away. The along-track offset also depended on the receiver's
+position: the readers take it at the echo time of each pulse's reference point at mid swath, so that a target at
+range r sat v (r_mid - r) / c along track from its true position, 2.5 m per 100 km of range from the reference
+(+0.4 m at the reflectors' range with `reference_range=938e3`, +1.0 m from mid swath, +2.7 m with the reference
+100 km away). Since 0.5.0 the readers also give the receiver's velocity and that delay
 (`meta['receive']`), and `form_cphd` (each patch at its center's echo time), `form_scansar` and
-`backproject(receive=)` (each pixel at its own) move the receiver to the echo's arrival, as JPL's processor does: on
+`backproject(receive=)` (each pixel at its own) move the receiver to the echo's arrival, as JPL's processor does:
+the Rosamond reflectors then lie +0.33, +0.37 and +0.31 m along the track for the three references, and on
 look-alikes of every raw reader with scatterers 20 km of ground either side of mid swath, the edge scatterers lie
 within 0.01 m of their place where the mid-swath receiver put them 0.25 to 0.29 m off.
 
@@ -595,9 +631,10 @@ delay. ESA's processor takes the stamp as the receive time of the window's first
 correction is applied (9.23.1, 9.23.2; not applied by default), so the azimuth times annotated in a Level-1 product
 lie SWST plus the latch offset, about 123 µs or 0.8 m of track, before the physical ones; Schmidt et al. (2018) found
 an azimuth bias of about 2 m in Level-1 stripmap products of that era and 0.15 m when they processed the Level-0 data
-themselves. The reader keeps the physical convention. A 15 s stripmap file
-(28,065 echo packets of 25,670 samples) decodes at about 35 million samples per second on one core; 1,500 pulses
-read in 4 s and form a 6 by 20 km patch in 8 s on 8 cores. Stripmap (S1 to S6) and wave products are read whole
+themselves. The reader keeps the physical convention. On the 2014 San Francisco stripmap datatake (60,510 echo
+packets of 25,756 samples) the decoder runs at 93 million samples per second on one core; 1,500 pulses read in
+1.0 s, and `form_cphd` reads and forms them on a 6 by 20 km grid in 9.9 s on 8 cores. Stripmap (S1 to S6) and wave
+products are read whole
 (wave reads are experimental and warn: neither ASF nor the Copernicus Data Space distributes wave Level-0 data,
 so none has been compared with ESA's WV SLC; a wave file's imagettes of the swath read come as one collection,
 and `pulses=` picks one);
@@ -614,18 +651,20 @@ samples. On 16 IW and EW products of Sentinel-1A, 1C and 1D it gives ESA's annot
 `read_sentinel1(internal_delay=)` takes a value in seconds instead, 0 for none, or an ESA SLC annotation file for
 ESA's value. In IW and EW bursts the reader also takes out ESA's SWST bias of the mission and adds a range
 calibration found against surveyed corner reflectors (`sentinel1.echo_delay_correction`,
-[sentinel1.md](sentinel1.md)). The packets' position records agree with ESA's precise orbit to 1.4 m on a 2014 San
-Francisco stripmap datatake; `read_sentinel1(orbit=)` takes an ESA orbit file (AUX_POEORB or
-AUX_RESORB, `sentinel1.orbit_from_file`) or state vectors instead. The standard atmosphere's delay is removed by
+[sentinel1.md](sentinel1.md)). The packets' position records agree with ESA's precise orbit to 1.5 m rms (2.5 m
+at most) on the 2014 San Francisco stripmap datatake; `read_sentinel1(orbit=)` takes an ESA orbit file (AUX_POEORB
+or AUX_RESORB, `sentinel1.orbit_from_file`) or state vectors instead. The standard atmosphere's delay is removed by
 default (`troposphere=False` keeps it, as ESA's products do).
 
 Checked against ESA's SLC of the same datatake in the SLC's own coordinates (each SLC pixel's zero-Doppler time and
 slant range mapped to a ground point through ESA's annotation, our image formed on those points by exact
 backprojection, the two amplitude images cross-correlated): on two 1024 by 1024 patches at 23 and 25 degrees of
-incidence our image sat 0.5 m beyond ESA's in slant range and 1.5 m behind it along track. That was measured with the
-delay estimate of 0.3.1, 3.5 ns (0.5 m) shorter than ESA's on that datatake, and has not been repeated with the
-replica's estimate. ESA's GRD, compared the same way through its slant-to-ground
-polynomials, agrees to 1.6 m in slant range and 7 m along track at its 10 m posting. That SLC's annotated state
-vectors lie 450 m from the precise orbit (50 ms along track); the comparison maps through the annotation and removes
-the annotated orbit's departure from the precise one, and a check that geocodes against such a product must do the
-same.
+incidence of the 2014 San Francisco datatake our image lies +0.18 and -0.11 m from ESA's in slant range and 1.5 m
+behind it along track with the packets' orbit, and -0.03 and -0.06 m in slant range and 1.3 and 1.4 m along track
+with ESA's precise orbit (0.5.0). The replica's internal-delay estimate gives ESA's annotated value on this datatake
+(433.2 against 433.16 ns); with the estimate of 0.3.1, 3.5 ns shorter, the image lay 0.46 and 0.64 m beyond ESA's,
+and nothing else in the reader moved it. The 1.5 m along the track is ESA's azimuth-time convention described
+above. ESA's GRD, compared the same way through its slant-to-ground polynomials, agrees to 2.0 m in slant range and
+6.7 m along track at its 10 m posting. That SLC's annotated state vectors lie 450 m from the precise orbit (50 ms
+along track); the comparison maps through the annotation and removes the annotated orbit's departure from the
+precise one, and a check that geocodes against such a product must do the same.

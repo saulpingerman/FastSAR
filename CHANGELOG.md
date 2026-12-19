@@ -3,6 +3,24 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The date of a version is the day it
 was published on PyPI.
 
+## Unreleased (1.0)
+
+### Changed
+
+- Documentation: the checks against vendors' own products that predated 0.4.0 were measured again at 0.5.0's code, on
+  the files they were first made on ([real-data.md](docs/real-data.md)). The correlation of `form_cphd`'s images
+  with Umbra's and Capella's SICDs holds with the troposphere delay the files state kept (`troposphere=False`), as
+  those images keep it. The default removes the delay and so moves the image by it (3.8 m of slant range on the Umbra
+  Panama collection, 2.0 m on a 2024 Capella spotlight, whose Capella image keeps it too, where the docs had said
+  that Capella's images remove it).
+  On Umbra's GEC of Panama, FastSAR's image lands within 4 mm at the scene's height; the 6.98 m published before came
+  from a check that placed the surface 5.3 m too low. The NISAR reflectors at Rosamond lie 0.3 m along and 5.8 m
+  across the track with JPL's orbit and delay and the receiver moved (1.4 to 1.8 m along before, split in the
+  satellite's frame rather than each reflector's). Against ESA's SLC of the 2014 Sentinel-1 stripmap datatake the
+  image lies within 0.2 m in slant range with the replica's internal-delay estimate (0.46 and 0.64 m with 0.3.1's),
+  and the Sentinel-1 and NISAR timings, Umbra's registration on its own grid and the per-pulse frequency resampling
+  on Panama are given as measured at 0.5.0.
+
 ## [0.5.0] - Unreleased
 
 FastSAR 0.5.0 is the candidate for the public API of 1.0. It draws the line around what is public, writes down what
