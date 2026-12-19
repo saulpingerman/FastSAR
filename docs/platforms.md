@@ -24,8 +24,16 @@ What each function runs on:
 |---|---|---|---|---|
 | `form_cphd`, `process_cphd`, `quicklook`, `process_stack`, `ImageFormer`, `form_image` | yes | yes | yes | yes |
 | `ExactFormer`, `backproject` | yes | yes | yes | runs the `jax` program |
+| `stripmap.omegak`, `stripmap.rda`, `stripmap.focus_stripmap`, `stripmap.focus_orbit`, `burst.focus_burst` | yes | yes | yes | yes |
 | `form_scansar` | yes | yes | yes, on a GPU | no |
 | `form_sentinel1`, `tops.BurstFormer` | yes | yes | no | no |
+
+Polar format with subimage curvature correction (`form_image(..., algorithm='pfa', pfa_subimages=...)`) forms on
+every backend, as one polar-format picture does. Omega-k and the range-Doppler algorithm run on every backend too:
+C++ kernels on `cpu`, CUDA kernels on `cuda`, and one compiled program on `jax` and `tpu`, whose phase remainders are
+float32 on a GPU or a TPU and float64 on a CPU or for `dtype='float64'`
+([precision.md](precision.md#omega-k-and-the-range-doppler-algorithm)). `backend='auto'` takes the TPU, else the
+GPU, else the CPU, as `form_image` does.
 
 Sentinel-1 bursts are formed on `cpu` and `cuda` only; `jax` and `tpu` are out for 1.0, and a burst former for them
 is planned for 1.1.

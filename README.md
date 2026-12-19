@@ -175,8 +175,11 @@ docs, on small simulated files.
 | Precision | float32 | float32, float16 | three-pass (default), single-pass | float32, float16 |
 | Exact backprojection (`ExactFormer`) | C++ (OpenMP on Linux), float32 with float64 tile centers | CUDA, the same | falls back to `jax` | float32, float64 block centers |
 
-Polar format (`algorithm='pfa'`) and `quicklook` run as C++ stages on the CPU, CUDA kernels on a GPU and compiled
-float32 programs on a TPU or any JAX device.
+Polar format (`algorithm='pfa'`, also with its wavefront curvature corrected in subimages, `pfa_subimages=`) and
+`quicklook` run as C++ stages on the CPU, CUDA kernels on a GPU and compiled float32 programs on a TPU or any JAX
+device. So do omega-k and the range-Doppler algorithm (`fastsar.stripmap`, `burst.focus_burst`), and
+`stripmap.focus_orbit`, which focuses a stripmap collected along an orbit with an effective velocity per block of
+slant range ([stripmap-burst.md](https://github.com/saulpingerman/FastSAR/blob/main/docs/stripmap-burst.md)).
 
 ## Documentation
 
@@ -184,9 +187,11 @@ float32 programs on a TPU or any JAX device.
 [Versioning](https://github.com/saulpingerman/FastSAR/blob/main/docs/versioning.md) says what the public API is, what a
 release may change, how deprecations work and what "experimental" means; [migrating](https://github.com/saulpingerman/FastSAR/blob/main/docs/migrating.md)
 lists the changes of 0.5.0 and the line to write instead of each. The
-[changelog](https://github.com/saulpingerman/FastSAR/blob/main/CHANGELOG.md) states the known issues of this release:
-a first quick look that stays on the CPU below 1e8 samples, the TPU's limit on the history it holds, and float16 on
-CUDA's extra pass over each image.
+[changelog](https://github.com/saulpingerman/FastSAR/blob/main/CHANGELOG.md) states what each release changes and
+its known issues. One limit stands: the `tpu` backend holds the whole phase history in device memory, about 22 GB of
+float32 planes on a v6e and 9 GB on a v5e, and raises `MemoryError` beyond that, where the `cuda`, `jax` and `cpu`
+backends stream it from host memory; streaming on the `tpu` backend is planned for 1.1
+([platforms](https://github.com/saulpingerman/FastSAR/blob/main/docs/platforms.md)).
 Measurement records are in [sar-accel-study](https://github.com/saulpingerman/sar-accel-study). To cite FastSAR, use
 [CITATION.cff](https://github.com/saulpingerman/FastSAR/blob/main/CITATION.cff).
 
