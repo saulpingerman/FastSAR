@@ -417,7 +417,7 @@ def window_cover(fx, ant, pts, lo, hi):
     return float((np.abs(dR) < reach).any(axis=1).mean())
 
 
-def patch_history(fx, ant, center, pts, lo, hi, margin=None, guard=None, prof=None, gate_len=None):
+def patch_history(fx, ant, center, pts, lo, hi, margin=None, guard=None, prof=None, gate_len=None, offset=0.0):
     """Phase history of one patch: pulses lo:hi of fx re-referenced to center [3] and gated in range to the extent
     of the points pts [m, 3] (the patch outline) plus margin (m), with the guard taper. prof: range_profiles(fx, guard)
     computed once for all patches (faster; the same result up to the gate's edge samples). gate_len: maps the gate's
@@ -426,6 +426,9 @@ def patch_history(fx, ant, center, pts, lo, hi, margin=None, guard=None, prof=No
     slant range about each pulse's reference range plus its offset. The gate then takes each pulse's bins inside
     its period and zeros for the others, where it would otherwise read the period again (the samples are periodic
     in range), and a gate longer than the period is laid out among zeros on a finer frequency grid.
+    offset: a range (m, one way: one value, or one per pulse lo:hi) by which the echoes of the center arrive beyond
+    its distance from the antenna (a raw reader's troposphere delay beyond the one it removed, io._troposphere_offset):
+    the history is referenced to the distance plus offset, so that the patch forms with it removed.
     -> (S [hi - lo, K'] complex128, ant - center, fmin', df')."""
     S, df = fx['S'], float(fx['df'])
     K = S.shape[1]
@@ -434,7 +437,7 @@ def patch_history(fx, ant, center, pts, lo, hi, margin=None, guard=None, prof=No
     f = f0 + df * np.arange(K2)
     a = np.asarray(ant[lo:hi], np.float64)
     rc = np.linalg.norm(a - center, axis=1)
-    shift = np.asarray(fx['ref'], np.float64)[lo:hi] - rc
+    shift = np.asarray(fx['ref'], np.float64)[lo:hi] - (rc + offset)
     N = _gate_bins(a, rc, center, pts, margin, K2, df)
     if gate_len is not None and N < K2:
         N = min(gate_len(N), K2)
@@ -686,7 +689,7 @@ def choose_buckets(counts, compile_cost, step=256):
 def form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), *, patch=(128, 128), crop=0,
                 beam=None, umax=1.0, awin=None, pulses=None, margin=None, guard=None, backend='cpu', T='auto',
                 levels='auto', target_db=-40.0, sub='auto', wtol_db=None, exact=False, info=None, precision='float32',
-                amask=False, receive=None):
+                amask=False, receive=None, troposphere=None):
     """Complex image [nx, ny] (complex64) on the grid origin + i spx e1 + j spy e2 from the FX phase history fx
     (see echoes_to_fx and the module docstring) and the antenna positions ant [P, 3] of any track, formed patch by
     patch with ImageFormer on backend ('cpu', 'jax', 'cuda', 'tpu').
@@ -718,7 +721,10 @@ def form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
     ant and the delay [P] after each pulse's transmit time at which its position was taken): each patch is formed
     with the receiver at its own center's echo time, ant moved by vel (2 |c - ant| / c - delay) / 2, so that a
     target lies where it is whatever its range (the factorized formers take one antenna position per pulse and
-    patch); without it a target at range r lies v (r - r_ref) / c along the track from its place."""
+    patch); without it a target at range r lies v (r - r_ref) / c along the track from its place. troposphere: a
+    raw reader's meta['troposphere'] (ant in its frame): each patch is formed with the troposphere delay of its own
+    center removed (io._troposphere_offset, patch_history's offset) in place of the one the reader removed at each
+    pulse's reference point; across a patch the delay changes by about a centimeter (NISAR, 1024 pixels of 5 m)."""
     from scipy.interpolate import RectBivariateSpline
     from .api import _MosaicFormer, Collect, _backend, _check_history, _check_positions, _check_grid
     from .ffbp2 import make_plan, pulse_plan
@@ -854,10 +860,15 @@ def form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
         if beam is not None and awin is not None and not in_kernel:
             wt = weight_terms(wu(beam(slice(lo, hi), pts)), wtol_db)
         tm('beam span')
+        off = 0.0
+        if troposphere is not None:                # the patch center's own troposphere delay
+            from .io import _troposphere_offset
+            off = float(_troposphere_offset(troposphere, ant, c[None])[0][0])
         for attempt in range(40):
             try:
                 S, a, f0, df = patch_history(fx, ant_at(c), c, pts, lo, hi, margin, guard, prof,
-                                             gate_len=padded_gate if backend in ('jax', 'tpu') and not exact else None)
+                                             gate_len=padded_gate if backend in ('jax', 'tpu') and not exact else None,
+                                             offset=off)
                 break
             except Exception as e:
                 # a CUDA gather on a prefetch thread while the former holds its peak, or CuPy's pool is fragmented

@@ -40,6 +40,8 @@ def main():
     if a.points:
         points = np.atleast_2d(np.loadtxt(a.points, delimiter=',', comments='#'))
     reader = dict(orbit=a.rslc, range_delay=a.rslc) if a.rslc else None
+    if a.simulate:              # the look-alike has no antenna beam, so no beam center to find in its echoes
+        reader = dict(doppler=None)
     t = time.perf_counter()
     out = fastsar.form_cphd(a.l0b, extent=None if a.extent is None else (a.extent, a.extent), spacing=a.spacing,
                             height=a.height, reader_options=reader, backend=a.backend)

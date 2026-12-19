@@ -752,7 +752,7 @@ def _rc_jax(S, nfft):
 # ---------------------------------------------------------------------------------------------------- entry point
 
 def backproject(S, ant, fmin, df, points, *, rcv=None, ref=None, backend='auto', upsample=8, window=True, chunk=256,
-                beam=None, receive=None):
+                beam=None, receive=None, troposphere=None):
     """Complex image at points [..., 3] (shape [...], complex64). ant [P, 3] is the antenna phase center
     (monostatic) or the transmitter position when rcv [P, 3] is given. ref [P] is the range (one way, or the mean
     of the two legs) to which each pulse was motion compensated; by default the distance to the origin, the fixed
@@ -776,7 +776,14 @@ def backproject(S, ant, fmin, df, points, *, rcv=None, ref=None, backend='auto',
     (or the pair): the receiver positions rcv were taken delay after each pulse's transmit time (the echo time of
     the reader's reference point at mid swath), and each pixel's receiver is moved to the time its own echo arrives
     (to first order in the move). Without it a target at range r lies v (r - r_ref) / c along the track from its
-    place (2.5 m per 100 km of range from the reference at 7.5 km/s)."""
+    place (2.5 m per 100 km of range from the reference at 7.5 km/s).
+    troposphere: a raw reader's meta['troposphere'] (the points in the reader's frame): the reader removed the
+    standard atmosphere's delay at each pulse's reference point, and each point is formed with its own delay
+    instead (io._troposphere_points: the point's latitude, height and line of sight; the image is evaluated that
+    much farther along the line of sight). Without it a point away from the reference range or height keeps the
+    difference: 0.11 m of slant range at NISAR's reflectors at Rosamond with the reference at mid swath, 0.38 m with
+    it 100 km beyond them. On 'cuda' and 'jax' the offset is taken per block of 256 points, at the block's center
+    with its first-order change across the block (_troposphere_blocks), the CPU's per point."""
     from .api import _backend, _check_history, _check_positions
     backend = 'jax' if backend == 'tpu' else _backend(backend)
     S = _check_history(np.asarray(S))
@@ -786,6 +793,10 @@ def backproject(S, ant, fmin, df, points, *, rcv=None, ref=None, backend='auto',
     points = np.asarray(points, np.float64)
     if points.ndim < 1 or points.shape[-1] != 3 or points.size == 0:
         raise ValueError(f'points must be [..., 3] with at least one point, got shape {points.shape}')
+    if troposphere is not None and backend == 'cpu':
+        # each point's own troposphere delay (the GPU and JAX paths take it per block of points, below)
+        from .io import _troposphere_points
+        points = _troposphere_points(troposphere, tx, points, rcv)
     if ref is None:
         ref = np.linalg.norm(tx, axis=1) if rcv is None else 0.5 * (np.linalg.norm(tx, axis=1) + np.linalg.norm(rcv, axis=1))
     ref = np.asarray(ref, np.float64)
@@ -823,6 +834,9 @@ def backproject(S, ant, fmin, df, points, *, rcv=None, ref=None, backend='auto',
             span = (plo, phi)
         return _run_cpu(S, tx, rcv, ref, points.reshape(-1, 3), nfft, inv_dr, kcyc, chunk, beam, span).reshape(shape)
     index, mask, cen, d = _order(points)
+    if troposphere is not None:
+        from .io import _troposphere_blocks
+        cen, d = _troposphere_blocks(troposphere, tx, cen, d, rcv)
     if backend == 'cuda':
         span = (None if beam is None or beam.get('open') or os.environ.get('FASTSAR_BEAM_GATE', '1') == '0'
                 else _beam_span(beam, tx, rcv, cen, np.abs(d).max(1).max(1) * np.sqrt(3)))

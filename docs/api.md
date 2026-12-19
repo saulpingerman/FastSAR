@@ -176,14 +176,18 @@ warning ([below](#deprecated)).
   once. `backend='metal'` (experimental) runs the kernel on an Apple GPU, the tile centers' float64 terms computed
   by numpy per chunk since Apple GPUs have no float64; `'auto'` never chooses it.
 - `backproject(S, ant, fmin, df, points, *, rcv=None, ref=None, backend='auto', upsample=8, window=True, chunk=256,
-  beam=None, receive=None)`: exact backprojection at points [..., 3]; `rcv` for bistatic, `ref` for per-pulse reference ranges.
+  beam=None, receive=None, troposphere=None)`: exact backprojection at points [..., 3]; `rcv` for bistatic, `ref` for per-pulse reference ranges.
   `beam`: a per-pixel azimuth window for a steered or moving beam (a TOPS burst's from `sentinel1.tops_beam`), a
   dict of each pulse's direction of flight `d` [P, 3] and beam-center sine `s` [P], the band of the sine `width`
   and the window's coefficient `window`; each pulse then weighs a pixel by the pixel's place in its beam.
   `receive`: with `rcv`, a raw reader's `meta['receive']` (the receiver's velocity [P, 3] and the delay [P] after
   each pulse's transmit time at which its position was taken): each pixel's receiver is moved to the time its own
   echo arrives, so that a target lies where it is at any range (without it, v (r_ref - r) / c along the track from
-  its place, r_ref the reader's mid-swath reference range).
+  its place, r_ref the reader's mid-swath reference range). `troposphere`: a raw reader's `meta['troposphere']` (the
+  points in the reader's frame): each point is formed with the standard atmosphere's delay at its own latitude,
+  height and line of sight in place of the one the reader removed at each pulse's reference point (without it, a
+  point away from the reference range or height keeps the difference: 0.11 m of slant range at Rosamond's
+  reflectors on NISAR with the reference at mid swath).
 - `plane_points(nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), height=None)`: the `form_image` grid as
   points [nx, ny, 3]. `available_backends()`: backends this machine runs, in `'auto'` order.
 
@@ -235,13 +239,17 @@ Warning classes ([versioning.md](versioning.md#warnings)); filter by class, sinc
   raw or `.SAFE`) to `read_sentinel1`, a CEOS product (a directory, a zip, or a data file beside its leader) by the
   mission its leader names to `read_ers`, `read_radarsat1` or `read_palsar`, anything else to `read_cphd`.
 - `read_nisar(path, *, frequency=None, polarization=None, meta=False, height=None, band_margin=1.0, block=1024,
-  range_delay=None, troposphere='model', orbit=None, reference_range=None)`: a
+  range_delay=None, troposphere='model', orbit=None, reference_range=None, doppler='auto')`: a
   NISAR L0B RRSD granule as `read_cphd` returns a CPHD (range compressed, frequency domain, a moving scene
-  reference point at mid swath); `meta` adds `image_area` (the swath's corners). `range_delay`: the common delay
-  removed, in m, by default `NISAR_RANGE_DELAY` of the frequency (`{'A': 57.125, 'B': 19.65}`). Needs h5py
-  (`fastsar[raw]`).
-- `nisar_product(path)`: the orbit (time, position, velocity, epoch, type) and the common delays per frequency of an
-  RSLC, GSLC or GCOV product, for `read_nisar(orbit=, range_delay=)`.
+  reference point at mid swath in the center of the beam); `meta` adds `image_area` (the swath's corners),
+  `doppler` (the beam center, Hz) and `prf`. `range_delay`: the common delay
+  removed, in m, by default `NISAR_RANGE_DELAY` of the frequency (`{'A': 57.125, 'B': 19.65}`). `doppler`: the
+  beam center's Doppler frequency: `'auto'` from the echoes (their dithered timing resolves the PRF's ambiguity;
+  evenly timed echoes leave the points at zero Doppler, with a `DataWarning`), a number in Hz, the path of an RSLC
+  or GCOV product for JPL's, or `None` for zero Doppler (0.5.0's placement). Needs h5py (`fastsar[raw]`).
+- `nisar_product(path)`: the orbit (time, position, velocity, epoch, type), the common delays per frequency and
+  JPL's Doppler centroid per frequency (time by slant range) of an RSLC, GSLC or GCOV product, for
+  `read_nisar(orbit=, range_delay=, doppler=)`.
 - `read_palsar(path, *, polarization=None, meta=False, height=None, band_margin=1.0, block=512,
   troposphere='model', reference_range=None, burst=None)`: an ALOS PALSAR
   level 1.0 product (CEOS directory, zip, or `IMG-` file beside its `LED-` leader) as `read_cphd` returns a CPHD.
@@ -269,7 +277,11 @@ Warning classes ([versioning.md](versioning.md#warnings)); filter by class, sinc
 - The raw readers (`read_nisar`, `read_palsar`, `read_ers`, `read_radarsat1`, `read_sentinel1`) take each pulse's
   receiver position at the echo time of its reference point at mid swath; `meta['receive']` (`vel` [P, 3] in the
   local frame, `delay` [P] in s) lets `backproject(receive=)` move it to each pixel's own echo time, and
-  `form_cphd` and `form_scansar` do so themselves (`patches.form_mosaic(receive=)` per patch).
+  `form_cphd` and `form_scansar` do so themselves (`patches.form_mosaic(receive=)` per patch). They remove the
+  standard atmosphere's delay (`troposphere='model'`) at each pulse's reference point; `meta['troposphere']`
+  (`delay` [P], the two-way seconds removed, with the frame's `origin` and `R`) lets `backproject(troposphere=)`
+  take each pixel's own delay instead, and `form_cphd` (`patches.form_mosaic(troposphere=)`, each patch at its
+  center) and `form_sentinel1` (each block of 256 pixels) do so themselves; `form_scansar` (50 m power) does not.
 - `read_sentinel1(path, *, polarization=None, meta=False, height=None, band_margin=1.0, block=512, pulses=None,
   swath=None, internal_delay=None, troposphere='model', reference_range=None, orbit=None, burst=None,
   range_calibration=True, aux_ins=None)`:
@@ -556,10 +568,13 @@ this release), and `'auto'` takes the GPU where CuPy has one and otherwise the C
 ## `fastsar.patches`
 
 - `form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), *, patch=(128, 128),
-  crop=0, beam=None, umax=1.0, awin=None, ..., backend='cpu', ..., exact=False, ..., amask=False)`: image on the
+  crop=0, beam=None, umax=1.0, awin=None, ..., backend='cpu', ..., exact=False, ..., amask=False, receive=None,
+  troposphere=None)`: image on the
   grid `origin + i spx e1 + j spy e2`. `fx`:
   `dict(S, fmin, df, ref, band)`. `beam(idx, points) -> u`: normalized azimuth coordinate; pulses with |u| <=
   `umax` serve a patch. `amask`: the azimuth window is zero beyond `umax` instead of held at its edge value.
+  `receive`, `troposphere`: a raw reader's `meta['receive']` and `meta['troposphere']`, each patch then formed with
+  the receiver at its center's echo time and the troposphere delay of its own center removed.
 - `form_stripmap(data, p, *, ...)`: mosaic of straight-track echoes; returns `(image, r, x)`.
 - `echoes_to_fx(data, p, compressed=False, rwin=None)`, `stripmap_beam(p, ant, direction=(1.0, 0.0, 0.0))`,
   `straight_track(p, height=0.0)`, `simulate(p, ant, targets, amp=None, beam=None)`, `backproject(data, p, ant,

@@ -46,7 +46,8 @@ fastsar.tops.write_slc(path='iw2_burst0', result=slcs[0])
 
 - `path`: the `.SAFE` directory of a Level-0 product, its zip, or one measurement `.dat` file. `orbit`: ESA's
   precise or restituted orbit file (AUX_POEORB or AUX_RESORB, the `.EOF` file or its path); without it the
-  packets' own position records are used, which agreed with the precise orbit to 1.4 m on a stripmap datatake.
+  packets' own position records are used, which agreed with the precise orbit to 1.45 m rms (2.46 m at most) on a
+  stripmap datatake.
   Give the precise orbit when it exists (ESA publishes it about three weeks after the acquisition).
 - `swaths` and `bursts` limit the call to some subswaths and bursts; `spacing` is the ground pixel (along, across
   the track, m); `height` the plane's height (default 0).

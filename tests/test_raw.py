@@ -132,6 +132,107 @@ def test_form_nisar_dithered(tmp_path):
     assert max(err) < 0.5 and pk > 50
 
 
+def test_doppler_centroid_estimator():
+    """raw.doppler_centroid on echoes of a Gaussian Doppler spectrum about 950 Hz sampled at 1,910 Hz (NISAR's
+    centroid near half its PRF): with NISAR's dither (23 intervals from 423 to 621 us) the centroid is found whole,
+    within 10 Hz; evenly timed, only within the PRF (-960 Hz, flagged unresolved) until near= picks the ambiguity."""
+    rng = np.random.default_rng(3)
+    pri = np.tile(np.linspace(423e-6, 621e-6, 23), 23)[:512]
+    for t, dithered in ((np.r_[0.0, np.cumsum(pri)][:512], True), (np.arange(512) / 1910.0, False)):
+        f = 950.0 + 250.0 * rng.standard_normal((40, 300))           # 40 scatterers in each of 300 range samples
+        a = rng.standard_normal((40, 300)) + 1j * rng.standard_normal((40, 300))
+        z = np.einsum('ir,pir->pr', a, np.exp(2j * np.pi * f[None] * t[:, None, None]))
+        c = np.einsum('ij,ij->i', z[1:], np.conj(z[:-1]))
+        fe, resolved, err = raw.doppler_centroid(c, np.diff(t))
+        print(f'  {"dithered" if dithered else "even"}: {fe:.1f} Hz, resolved {resolved}, error {err:.1f} Hz')
+        if dithered:
+            assert resolved and abs(fe - 950.0) < 10.0 and err < 50.0
+        else:
+            assert not resolved and abs(fe - (950.0 - 1910.0)) < 10.0
+            fn, ok, _ = raw.doppler_centroid(c, np.diff(t), near=700.0)
+            assert ok and abs(fn - 950.0) < 10.0
+
+
+def test_resample_pulses_about_centroid():
+    """NISAR's dither (423 to 621 us) and a history whose scatterers turn at 950 Hz +- 600 Hz from pulse to pulse (a
+    history referenced to a range per pulse turns at the Doppler of the beam, half the PRF): resampled onto uniform
+    pulse times with the centroid taken out and put back (raw.resample_pulses(doppler=)), within -45 dB of the
+    truth; with 0.5.0's cubic splines, the history is lost (above -6 dB); the positions take cubic splines either way."""
+    rng = np.random.default_rng(5)
+    t = np.r_[0.0, np.cumsum(np.tile(np.repeat(np.linspace(621e-6, 423e-6, 23), 2), 40))][:1500]
+    tu = np.linspace(t[0], t[-1], len(t))
+    fk = 1.239e9 + np.linspace(-20e6, 20e6, 9)
+    fd = 950.0 + rng.uniform(-600.0, 600.0, 60)
+    a = rng.standard_normal(60) + 1j * rng.standard_normal(60)
+    hist = lambda tt: np.einsum('i,tik->tk', a, np.exp(2j * np.pi * fd[None, :, None] * (fk / fk[4])[None, None, :] * tt[:, None, None]))
+    S, truth = hist(t).astype(np.complex64), hist(tu)
+    pos = np.stack([7500.0 * t, np.zeros_like(t), np.zeros_like(t)], 1)
+    err = lambda x: 10 * np.log10(np.sum(np.abs(x - truth) ** 2) / np.sum(np.abs(truth) ** 2))
+    new, (p_new,) = raw.resample_pulses(S, t, tu, (pos,), doppler=950.0, freqs=fk)
+    old, _ = raw.resample_pulses(S, t, tu, (pos,))
+    print(f'  about the centroid {err(new):.1f} dB, cubic splines {err(old):.1f} dB')
+    assert err(new) < -45.0 and err(old) > -6.0 and np.abs(p_new[:, 0] - 7500.0 * tu).max() < 1e-6
+
+
+def _squinted_nisar(path, dither):
+    """A NISAR look-alike of three scatterers under a 12 m antenna whose beam leads zero Doppler by 600 Hz (L band,
+    800 km, PRF 1,900 Hz), the pulses over 27 km of track: the beam's whole band and the zero-Doppler band both."""
+    from fastsar.api import Collect
+    n, dy, r0, psi, fc = 6840, 7500.0 / 1900.0, 800e3, np.radians(50.0), 1.257e9
+    y = (np.arange(n) - (n - 1) / 2.0) * dy
+    ant = np.stack([np.full(n, -r0 * np.cos(psi)), y, np.full(n, r0 * np.sin(psi))], 1)
+    df = C / (2 * 15.0) / 64
+    col = Collect(fmin=fc - 32 * df, df=df, K=64, ant=ant, res=15.0)
+    tg = np.array([[0.0, 3800.0, 0.0], [-400.0, 3500.0, 0.0], [400.0, 4100.0, 0.0]])
+    sim.write_nisar(path, col, tg, np.ones(3), 34.8, -118.1, 700.0, heading=190.0, beam=(600.0, 12.0), dither=dither,
+                    chirp_duration=5e-6)
+    return io.ecf_to_geodetic(sim.to_ecf(tg, 34.8, -118.1, 700.0, 190.0))
+
+
+def _peaks(out, truth):
+    img = np.abs(out['image'])
+    pk, off = [], []
+    for (i, j) in products.locate(out, *truth):
+        i0, j0 = int(round(i)), int(round(j))
+        w = img[i0 - 10:i0 + 11, j0 - 10:j0 + 11]
+        a, b = np.unravel_index(np.argmax(w), w.shape)
+        pk.append(20 * np.log10(w.max()))
+        off.append(np.hypot((a - 10 + i0 - i) * out['spx'], (b - 10 + j0 - j) * out['spy']))
+    return np.array(pk), np.array(off)
+
+
+def test_nisar_squinted_beam(tmp_path):
+    """NISAR's beam leads zero Doppler (about 1 kHz in 2026). With dithered pulses read_nisar finds the beam center
+    from the echoes (600 Hz here, within 30 Hz) and places the reference points there, so form_cphd's band is centered
+    on the beam: the scatterers stand 4 dB brighter than with the band at zero Doppler (doppler=None, as 0.5.0), and
+    within a meter of their places; the centroid given in Hz forms the same image."""
+    path = os.path.join(tmp_path, 'squinted.h5')
+    truth = _squinted_nisar(path, 0.15)
+    _, meta = io.read_nisar(path, meta=True, height=700.0)
+    assert meta['doppler'] == pytest.approx(600.0, abs=30.0) and meta['prf'] == pytest.approx(1900.0, rel=0.01)
+    assert any('from the echoes' in n and 'resolved by the dithered' in n for n in meta['notes'])
+    kw = dict(backend='cpu', spacing=(4.0, 8.0), extent=(10000.0, 1500.0), height=700.0)
+    pk = {}
+    for d in ('auto', None, 600.0):
+        out = fastsar.form_cphd(path, reader_options=dict(doppler=d), **kw)
+        pk[d], off = _peaks(out, truth)
+        assert off.max() < (1.5 if d is not None else 6.0), (d, off)
+    print(f'  peaks: beam center {np.round(pk["auto"], 2)} dB, zero Doppler {np.round(pk[None], 2)} dB')
+    assert np.all(pk['auto'] - pk[None] > 4.0) and np.abs(pk['auto'] - pk[600.0]).max() < 0.5
+
+
+def test_nisar_doppler_evenly_timed(tmp_path):
+    """Pulses evenly timed give the centroid only within the PRF, and NISAR's lies near half of it: the reference
+    points stay at zero Doppler, with a warning that says how to give the centroid."""
+    path = os.path.join(tmp_path, 'even.h5')
+    _squinted_nisar(path, 0.0)
+    with pytest.warns(fastsar.DataWarning, match='known only within the PRF'):
+        _, meta = io.read_nisar(path, meta=True, height=700.0)
+    assert meta['doppler'] == 0.0
+    _, meta = io.read_nisar(path, meta=True, height=700.0, doppler=600.0)
+    assert meta['doppler'] == 600.0 and any('beam center of 600 Hz' in n for n in meta['notes'])
+
+
 def test_read_collection_dispatch(nisar):
     col, meta = io.read_collection(nisar['path'], channel=0, meta=True, troposphere='model', block=16)
     assert col['S'].shape[0] > 0 and any('troposphere delay removed' in n for n in meta['notes'])
@@ -339,6 +440,29 @@ def test_nisar_product_options(nisar, tmp_path):
     _, meta3 = io.read_nisar(path, meta=True, reference_range=float(meta0['ref'].mean()) + 500.0, troposphere=False)
     assert any('reference points at' in n for n in meta3['notes']) and not any('troposphere' in n for n in meta3['notes'])
     assert any('troposphere delay removed' in n for n in meta0['notes'])            # the model by default
+    assert 'troposphere' in meta0 and 'troposphere' not in meta3
+    # JPL's Doppler centroid LUT (time x slant range, as RSLCs carry it): doppler= the product takes it at the reference
+    # range and each pulse's time, and the reference points move to that beam center
+    with h5py.File(prod, 'a') as f:
+        g = f.create_group('science/LSAR/RSLC/metadata/processingInformation/parameters')
+        t = g.create_dataset('zeroDopplerTime', data=np.linspace(ot[0], ot[-1], 7) - 3600.0)
+        t.attrs['units'] = 'seconds since 2026-01-01T01:00:00'
+        g['slantRange'] = np.linspace(15e3, 25e3, 5)
+        g.create_group('frequencyA')['dopplerCentroid'] = 40.0 + np.zeros((7, 5)) + np.linspace(0.0, 4.0, 5)[None]
+    info = io.nisar_product(prod)
+    assert info['doppler']['A'][2].shape == (7, 5) and info['doppler_epoch'] == '2026-01-01T01:00:00'
+    _, meta4 = io.read_nisar(path, meta=True, doppler=prod)
+    r_mid = float(np.mean(np.linalg.norm(meta4['srp_pulses'] - meta4['tx'], axis=1)))
+    assert meta4['doppler'] == pytest.approx(40.0 + 4.0 * (r_mid - 15e3) / 10e3, abs=0.05)
+    assert any('from the RSLC file' in n and 'Doppler centroid' in n for n in meta4['notes'])
+    # the beam center's points: ahead of the zero-Doppler ones by the squint's sine times the range
+    lam = C / (col0['fmin'] + col0['S'].shape[1] // 2 * col0['df'])
+    k = len(meta4['tx']) // 2
+    v = meta4['tx'][k + 1] - meta4['tx'][k - 1]
+    v /= np.linalg.norm(v)
+    w = meta4['srp_pulses'][k] - meta4['tx'][k]
+    sine = (w @ v) / np.linalg.norm(w)
+    assert sine == pytest.approx(lam * meta4['doppler'] / (2 * 7500.0), rel=0.02)
 
 
 def test_sentinel1_orbit_file(sentinel1, tmp_path):
@@ -965,3 +1089,134 @@ def test_factorized_receiver_per_patch(wide_swath, name):
         errs.append((A + fa - i) * out['spx'])
     print(f'  {name}: along-track offsets {np.round(errs, 3)} m')
     assert np.abs(errs).max() < 0.15
+
+
+# ---------------------------------------------------------------------------------------------- each pixel's troposphere
+
+@pytest.fixture(scope='module')
+def tropo_swath(tmp_path_factory):
+    """Each raw reader's look-alike of three scatterers 20 km of ground apart across a wide swath (15 km for
+    RADARSAT-1's beam), the middle one 1,500 m above the others, written twice: every echo carrying the standard
+    atmosphere's delay of its own scatterer (the simulator's troposphere=True), and without any (the twin whose
+    image gives each look-alike's own range offsets: the PALSAR look-alike's are 0.35 m)."""
+    d0 = tmp_path_factory.mktemp('tropo')
+    h, hd = 700.0, 190.0
+    out = {}
+    for name, fc, prf, r0, graze, x in (('nisar', 1.257e9, 250.0, 800e3, 55.0, 20e3), ('palsar', 1.270e9, 250.0, 800e3, 55.0, 20e3),
+                                         ('ers', 5.3e9, 1679.9, 847.6e3, 67.0, 20e3), ('radarsat1', 5.3e9, 1257.0, 1000e3, 50.0, 15e3)):
+        col = _wide_track(r0, graze, fc, 10.0, prf)
+        tg = np.stack([np.array([-x, 0.0, x]), np.zeros(3), np.array([0.0, 1500.0, 0.0])], 1)
+        case = dict(truth=sim.to_ecf(tg, lat0, lon0, h, hd), height=h)
+        for tropo in (True, False):
+            d = str(d0 / f'{name}_{int(tropo)}')
+            os.makedirs(d)
+            path = os.path.join(d, 'l0b.h5') if name == 'nisar' else d
+            dict(nisar=sim.write_nisar, palsar=sim.write_palsar,
+                 ers=lambda *a_, **k_: sim.write_ers(*a_, prf=prf, **k_),
+                 radarsat1=lambda *a_, **k_: sim.write_radarsat1(*a_, prf=prf, **k_))[name](
+                path, col, tg, np.ones(3), lat0, lon0, h, heading=hd, troposphere=tropo)
+            case['path' if tropo else 'path0'] = path
+        out[name] = case
+    return out
+
+
+def _read_tropo(case, name, twin=False, **kw):
+    opts = dict(meta=True, height=case['height'], troposphere=False if twin else 'model', **kw)
+    if name in ('ers', 'radarsat1'):
+        opts['doppler'] = 0.0
+    if name == 'nisar':
+        opts['doppler'] = None                       # the look-alike has no beam
+    return io.read_collection(case['path0' if twin else 'path'], **opts)
+
+
+def _range_peak(col, meta, X, backend, troposphere):
+    """The image's peak near the point X (local) along the line of sight from the middle pulse: on a grid 0.25 m
+    apart along the track (2 m either side) by 5 cm along the line of sight (1.5 m either side), the range profiles
+    upsampled 128 times (backproject reads them linearly: 16 times leaves centimeters on these 10 m resolution
+    look-alikes), the row of the peak read by a parabola: its distance from X (m, positive away from the radar)."""
+    k = len(meta['tx']) // 2
+    u = (X - meta['tx'][k]) / np.linalg.norm(X - meta['tx'][k])
+    v = meta['tx'][k + 1] - meta['tx'][k - 1]
+    v -= (v @ u) * u
+    v /= np.linalg.norm(v)
+    a, s = np.arange(-2.0, 2.001, 0.25), np.arange(-1.5, 1.5001, 0.05)
+    img = np.abs(backproject(col['S'], meta['tx'], col['fmin'], col['df'], X + a[:, None, None] * v + s[None, :, None] * u,
+                             rcv=meta['rcv'], ref=meta['ref'], backend=backend, upsample=128, receive=meta['receive'],
+                             troposphere=troposphere))
+    i, j = np.unravel_index(np.argmax(img), img.shape)
+    assert 0 < j < len(s) - 1
+    r = img[i]
+    return s[j] + 0.05 * 0.5 * (r[j - 1] - r[j + 1]) / (r[j - 1] - 2 * r[j] + r[j + 1])
+
+
+@pytest.mark.parametrize('backend', ['cpu', 'jax', pytest.param('cuda', marks=pytest.mark.cuda)])
+@pytest.mark.parametrize('name', ['nisar', 'palsar', 'ers', 'radarsat1'])
+def test_troposphere_at_each_pixel(tropo_swath, name, backend, request):
+    """The raw readers remove the standard atmosphere's delay of each pulse's reference point (mid swath, at the
+    scene's height) from every range bin; a scatterer elsewhere keeps the difference from its own delay: here 0.42
+    to 0.46 m of slant range for the one 1,500 m up, and centimeters at the swath's edges (more with the reference
+    range 60 km away). backproject(troposphere=meta['troposphere']) forms each point with its own delay: every
+    scatterer within 1.5 cm of where the twin look-alike without a troposphere puts it, whatever the reference."""
+    if backend == 'jax':
+        request.getfixturevalue('jax_cpu')
+    case = tropo_swath[name]
+    col0, meta0 = _read_tropo(case, name, twin=True)
+    base = np.array([_range_peak(col0, meta0, (p - meta0['origin']) @ meta0['R'].T, backend, None) for p in case['truth']])
+    for shift in (0.0, 60e3):
+        kw = {}
+        if shift:
+            kw['reference_range'] = float(np.mean(np.linalg.norm(meta0['srp_pulses'] - meta0['tx'], axis=1))) + shift
+        col, meta = _read_tropo(case, name, **kw)
+        pts = np.array([(p - meta['origin']) @ meta['R'].T for p in case['truth']])
+        pred = io._troposphere_offset(meta['troposphere'], meta['tx'], pts, meta['rcv'])[0]
+        old = np.array([_range_peak(col, meta, X, backend, None) for X in pts]) - base
+        new = np.array([_range_peak(col, meta, X, backend, meta['troposphere']) for X in pts]) - base
+        print(f'  {name} {backend} reference +{shift / 1e3:.0f} km: per pulse {np.round(old, 3)} m (predicted {np.round(pred, 3)}), '
+              f'per pixel {np.round(new, 3)} m')
+        assert np.abs(old - pred).max() < 0.015 and pred[1] < -0.3
+        assert np.abs(new).max() < 0.015
+
+
+@pytest.mark.parametrize('name', ['nisar', 'palsar'])
+def test_factorized_troposphere_per_patch(tropo_swath, name):
+    """form_cphd's patches take the troposphere delay of their own centers (patches.form_mosaic(troposphere=)): each
+    scatterer, the high one too, lies within 2 cm in slant range of where the twin look-alike without a troposphere
+    puts it."""
+    from fastsar import stack
+    case = tropo_swath[name]
+    lat, lon, hh = io.ecf_to_geodetic(case['truth'])
+    opts = dict(doppler=None) if name == 'nisar' else None
+    errs = {}
+    for twin in (False, True):
+        e = []
+        for k in range(3):
+            g = stack.ground_grid((float(lat[k]), float(lon[k]), float(hh[k])), (60.0, 60.0), (1.0, 0.25), azimuth=100.0)
+            out = fastsar.form_cphd(case['path0' if twin else 'path'], backend='cpu', grid=g, reader_options=opts,
+                                    troposphere=False if twin else 'model')
+            img = np.abs(out['image'])
+            i, j = np.unravel_index(np.argmax(img), img.shape)
+            fi = 0.5 * (img[i - 1, j] - img[i + 1, j]) / (img[i - 1, j] - 2 * img[i, j] + img[i + 1, j])
+            fj = 0.5 * (img[i, j - 1] - img[i, j + 1]) / (img[i, j - 1] - 2 * img[i, j] + img[i, j + 1])
+            m = out['meta']
+            X = (case['truth'][k] - m['origin']) @ m['R'].T
+            pk = out['origin'] + (i + fi) * out['spx'] * out['e1'] + (j + fj) * out['spy'] * out['e2']
+            kk = len(m['tx']) // 2
+            u = (X - m['tx'][kk]) / np.linalg.norm(X - m['tx'][kk])
+            e.append(float((pk - X) @ u))
+        errs[twin] = np.array(e)
+    d = errs[False] - errs[True]
+    print(f'  {name}: slant-range offsets {np.round(errs[False], 3)} m, the twin without a troposphere {np.round(errs[True], 3)} m')
+    assert np.abs(d).max() < 0.02
+
+
+def test_troposphere_offset_reference():
+    """At a pulse's own reference point the offset is nil; higher ground has less atmosphere above it (negative),
+    and a lower line of sight more (positive)."""
+    srp = io.geodetic_to_ecf(np.full(5, 34.8), np.full(5, -118.1), np.full(5, 700.0))
+    up = srp[2] / np.linalg.norm(srp[2])
+    east = np.cross([0.0, 0.0, 1.0], up)
+    east /= np.linalg.norm(east)
+    tx = srp + 800e3 * (0.6 * up - 0.8 * east)
+    trop = dict(delay=io.troposphere_delay(tx, tx, srp), origin=np.zeros(3), R=np.eye(3))
+    off = io._troposphere_offset(trop, tx, np.stack([srp[2], srp[2] + 1500.0 * up, srp[2] + 30e3 * east]))[0]
+    assert abs(off[0]) < 1e-6 and off[1] < -0.3 and off[2] > 0.01

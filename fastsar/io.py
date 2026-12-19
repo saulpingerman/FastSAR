@@ -602,7 +602,8 @@ def _start(v):
     return str(v)
 
 
-def _assemble(S, tx, rcv, srp, f0, df, notes, sicd, meta, info, first=0, keep=None, total=None, receive=None):
+def _assemble(S, tx, rcv, srp, f0, df, notes, sicd, meta, info, first=0, keep=None, total=None, receive=None,
+              troposphere=None):
     """The tail shared by the readers: the local frame at the mid-aperture scene reference point, the reference
     range of each pulse (re-referenced to one point when the scene reference point barely moves), the SICD grid
     when one is given, and the (col, meta) outputs. S [P, K] is the frequency-domain phase history on the grid
@@ -612,7 +613,9 @@ def _assemble(S, tx, rcv, srp, f0, df, notes, sicd, meta, info, first=0, keep=No
     total: the samples of the whole grid. receive: (velocity [P, 3] ECF, delay [P] s) of a raw reader's receiver,
     whose positions rcv were taken `delay` after each pulse's transmit time (the echo time of its reference point):
     meta['receive'] in the local frame, for fastsar.backproject(receive=), which moves each pixel's receiver to the
-    time its own echo arrives."""
+    time its own echo arrives. troposphere: the two-way delay [P] (s) a raw reader removed from each pulse (the
+    standard atmosphere's at its reference point, _tropo): meta['troposphere'] = dict(delay, origin, R) (the frame
+    in which the positions are given), from which the formers remove each pixel's own delay (_troposphere_offset)."""
     P, K = S.shape
     # local frame at the mid-aperture scene reference point, z along the ellipsoid normal (not the geocentric radial,
     # which leans up to 0.19 degrees from it: 3 m of height across 1 km)
@@ -691,6 +694,9 @@ def _assemble(S, tx, rcv, srp, f0, df, notes, sicd, meta, info, first=0, keep=No
         info['range_window'] = ref + np.asarray(info['range_window'], np.float64)
     if receive is not None:
         info['receive'] = dict(vel=np.asarray(receive[0], np.float64) @ R.T, delay=np.asarray(receive[1], np.float64))
+    if troposphere is not None and np.ndim(troposphere) == 1:
+        info['troposphere'] = dict(delay=np.asarray(troposphere, np.float64), origin=np.asarray(origin, np.float64),
+                                   R=np.asarray(R, np.float64))
     return out, info
 
 
@@ -1584,7 +1590,10 @@ def read_collection(path, **kw):
 
 def _tropo(troposphere, tx, rcv, srp, notes):
     """The two-way troposphere delay [P] (s) a raw reader subtracts from its echoes' delays: 'model' or 'auto' the
-    standard atmosphere of troposphere_delay, False nothing (None, deprecated: nothing)."""
+    standard atmosphere of troposphere_delay at each pulse's reference point, False nothing (None, deprecated:
+    nothing). The reader subtracts it from every range bin of the pulse; a pixel elsewhere in the swath has a delay
+    of its own (larger at far range, where the line of sight is lower, and smaller on high ground), and the formers
+    take each pixel's own in place of the reference point's from meta['troposphere'] (_troposphere_offset)."""
     troposphere = _warnings.troposphere(troposphere, False, "a raw-data reader's")
     if troposphere == 'auto':
         troposphere = 'model'
@@ -1594,8 +1603,92 @@ def _tropo(troposphere, tx, rcv, srp, notes):
         raise ValueError("troposphere must be 'model', 'auto' or False for raw data, which states no delay of its "
                          f"own, not {troposphere!r}")
     td = troposphere_delay(tx, rcv, srp)
-    notes.append(f'modeled troposphere delay removed ({td.mean() * C / 2:.2f} m one way, standard atmosphere)')
+    notes.append(f'modeled troposphere delay removed ({td.mean() * C / 2:.2f} m one way at the reference points, '
+                 "standard atmosphere; form_cphd and backproject(troposphere=) take each pixel's own)")
     return td
+
+
+def _troposphere_offset(trop, tx, points, rcv=None, chunk=1 << 16):
+    """For points [..., 3] in the frame of a raw reader's positions tx [P, 3] (and rcv): the one-way range (m) by
+    which each point's own troposphere delay exceeds the one the reader removed from its pulses, and the unit line
+    of sight [..., 3] from the antenna to it. trop: the reader's meta['troposphere'] (dict(delay [P], two-way
+    seconds removed from each pulse at its reference point; origin [3] and R [3, 3], local = (ecf - origin) @ R.T)).
+    The delay is troposphere_delay's at the point (its latitude and height) from the antenna at the pulse nearest it
+    along the track (a point's delay changes by about a millimeter over its aperture). An echo of the point arrives
+    that much later than the reader's removal leaves it, so the point is imaged where its range from every pulse is
+    that much longer: _troposphere_points moves it so, by the offset along the line of sight (exact to second order
+    in the aperture's angle, under a micrometer here). -> (offset [...] m, los [..., 3])."""
+    tx = np.asarray(tx, np.float64)
+    P = len(tx)
+    pts = np.asarray(points, np.float64)
+    shape = pts.shape[:-1]
+    pts = pts.reshape(-1, 3)
+    rx = tx if rcv is None else np.asarray(rcv, np.float64)
+    delay = np.broadcast_to(np.asarray(trop['delay'], np.float64), (P,))
+    R, o = np.asarray(trop['R'], np.float64), np.asarray(trop['origin'], np.float64)
+    # the pulse nearest each point along the track: its place along the line from the first to the last pulse,
+    # read on up to 257 pulses (a point's delay changes little over tens of kilometers of track)
+    k = np.unique(np.linspace(0, P - 1, min(P, 257)).astype(np.int64))
+    d = tx[k[-1]] - tx[k[0]]
+    nd = float(np.linalg.norm(d))
+    d = d / nd if nd > 0 else np.array([1.0, 0.0, 0.0])
+    s = (tx[k] - tx[k[0]]) @ d
+    mono = len(k) > 1 and np.all(np.diff(s) > 0)
+    off = np.empty(len(pts))
+    los = np.empty_like(pts)
+
+    def one(a):
+        x = pts[a:a + chunk]
+        if mono:
+            j = np.rint(np.interp((x - tx[k[0]]) @ d, s, np.arange(len(k), dtype=np.float64))).astype(np.int64)
+        else:
+            j = np.zeros(len(x), np.int64)
+        kk = k[j]
+        td = troposphere_delay(tx[kk] @ R + o, rx[kk] @ R + o, x @ R + o)
+        off[a:a + chunk] = 0.5 * C * (td - delay[kk])
+        w = x - tx[kk]
+        los[a:a + chunk] = w / np.linalg.norm(w, axis=1, keepdims=True)
+    starts = list(range(0, len(pts), chunk))
+    if len(starts) > 1:                         # chunks side by side on the process's threads (NumPy releases the GIL)
+        from concurrent.futures import ThreadPoolExecutor
+        from .exact import _threads
+        with ThreadPoolExecutor(max(1, min(len(starts), _threads()))) as pool:
+            list(pool.map(one, starts))
+    else:
+        for a in starts:
+            one(a)
+    return off.reshape(shape), los.reshape(shape + (3,))
+
+
+def _troposphere_blocks(trop, tx, cen, d, rcv=None, step=10.0):
+    """_troposphere_points for points in blocks (fastsar.bp's: centers cen [nb, 3] float64, each point's offset from
+    its center d [nb, B, 3] float32), at a 64th of its cost: the offset and line of sight at each center, and the
+    offset's gradient there (differences over `step` m along each axis), so that each point moves by the center's
+    offset plus the gradient's part along its own offset, along the center's line of sight (within a block of a few
+    hundred meters the offset is linear to a fraction of a millimeter, mostly in height, and the line of sight turns by
+    a ten-thousandth of a radian). -> (cen, d) moved."""
+    cen = np.asarray(cen, np.float64)
+    off, los = _troposphere_offset(trop, tx, cen, rcv)
+    g = np.stack([(_troposphere_offset(trop, tx, cen + step * e, rcv)[0] - off) / step for e in np.eye(3)], -1)
+    d = np.array(d, np.float32)
+    # the change across a block, where it moves a point by more than a tenth of a millimeter (a flat grid's blocks
+    # tens of meters across do not; points on terrain do, 0.3 mm per meter of height)
+    if np.abs(g).sum(1).max() * float(np.abs(d).max()) > 1e-4:
+        dd = np.einsum('nbk,nk->nb', d, g.astype(np.float32))
+        l32 = los.astype(np.float32)
+        for k in range(3):
+            d[..., k] += dd * l32[:, None, k]
+    return cen + off[:, None] * los, d
+
+
+def _troposphere_points(trop, tx, points, rcv=None):
+    """points [..., 3] each moved by its troposphere offset along its line of sight (_troposphere_offset): where
+    fastsar.backproject evaluates the image of the point, so that the point is formed with its own delay removed
+    (the reader having removed the delay at its pulses' reference points). None: the points as given."""
+    if trop is None:
+        return np.asarray(points, np.float64)
+    off, los = _troposphere_offset(trop, tx, points, rcv)
+    return np.asarray(points, np.float64) + off[..., None] * los
 
 
 NISAR_RANGE_DELAY = {'A': 57.125, 'B': 19.65}
@@ -1609,8 +1702,10 @@ def nisar_product(path):
     """Ancillary data of a NISAR level 1 or 2 product (RSLC, GSLC, GCOV; HDF5) for read_nisar: dict(orbit=(time [n],
     position [n, 3], velocity [n, 3]) (ECF, m, m/s), epoch (the times' reference, 'YYYY-MM-DDThh:mm:ss'), orbit_type
     ('MOE', 'POE', ...), range_delay ({'A': m, 'B': m}, JPL's common delay per frequency as read_nisar subtracts it),
-    product ('RSLC', ...)). The products carry JPL's medium or precise orbit where an L0B carries a forecast, and the
-    delay calibration of their processing date. Needs h5py."""
+    product ('RSLC', ...), doppler ({'A': (time [nt] (s since doppler_epoch), slant range [nr] (m), centroid [nt, nr]
+    (Hz)), ...}: the Doppler centroid JPL processed each frequency about, from the pointing and the antenna's
+    boresight; empty for a product without it), doppler_epoch). The products carry JPL's medium or precise orbit
+    where an L0B carries a forecast, and the delay calibration of their processing date. Needs h5py."""
     from . import _deps
     h5py = _deps.require('h5py')
     with h5py.File(path, 'r') as f:
@@ -1626,6 +1721,17 @@ def nisar_product(path):
             for k in cal:
                 if k.startswith('frequency') and 'commonDelay' in cal[k]:
                     out['range_delay'][k[-1]] = -float(cal[k]['commonDelay'][()])
+        out['doppler'] = {}
+        par = m.get('processingInformation/parameters')
+        if par is not None:
+            for k in par:
+                g = par[k]
+                if k.startswith('frequency') and isinstance(g, h5py.Group) and 'dopplerCentroid' in g:
+                    t = g['zeroDopplerTime'] if 'zeroDopplerTime' in g else par['zeroDopplerTime']
+                    r = g['slantRange'] if 'slantRange' in g else par['slantRange']
+                    out['doppler'][k[-1]] = (t[()].astype(np.float64), r[()].astype(np.float64),
+                                             g['dopplerCentroid'][()].astype(np.float64))
+                    out['doppler_epoch'] = _units_epoch(t)
     return out
 
 
@@ -1665,12 +1771,13 @@ def _orbit_given(orbit, epoch):
 @_warnings.positional_options('frequency', 'polarization', 'meta', 'height', 'band_margin', 'block', 'range_delay',
                               'troposphere', 'orbit', 'reference_range')
 def read_nisar(path, *, frequency=None, polarization=None, meta=False, height=None, band_margin=1.0, block=1024, range_delay=None,
-               troposphere='model', orbit=None, reference_range=None):
+               troposphere='model', orbit=None, reference_range=None, doppler='auto'):
     """A NISAR L0B RRSD granule (HDF5) as read_cphd returns a CPHD: dict(S, ant, fmin, df) with the raw echoes of one
     frequency ('A' or 'B', default the file's first) and polarization ('HH', 'HV', 'VH', 'VV', default the first)
     range compressed with the file's chirp replica and taken to the frequency domain (fastsar.raw), compensated to
-    each pulse's zero-Doppler ground point at mid swath at the given height above the ellipsoid (default 0; a moving scene
-    reference point, so the collection forms with form_cphd's moving mode), the antenna positions interpolated
+    each pulse's ground point at mid swath at the given height above the ellipsoid (default 0) in the center of the
+    beam (a moving scene reference point, so the collection forms with form_cphd's moving mode, which centers each
+    pixel's processed band on it), the antenna positions interpolated
     from the file's orbit state vectors at the transmit times (Hermite). band_margin: the fraction of the range
     bandwidth kept around the carrier (1.0: the chirp's band). With meta=True also the dict read_cphd gives, plus
     image_area (the swath's corners, local frame) and refpt. Transmit gaps (the file's valid-sample intervals) are
@@ -1678,13 +1785,27 @@ def read_nisar(path, *, frequency=None, polarization=None, meta=False, height=No
     instrument's range delay in meters, subtracted from the file's slant ranges as JPL's processors subtract their
     calibrated common delay: a number, the path of an RSLC or GCOV product to take the value from (nisar_product),
     or by default NISAR_RANGE_DELAY for the frequency (57.125 m for A); 0 removes none. troposphere: 'model' (the
-    default, as JPL's processor) removes the standard atmosphere's delay (troposphere_delay), and False keeps it.
+    default, as JPL's processor) removes the standard atmosphere's delay (troposphere_delay) at the reference points,
+    and the formers each pixel's own (meta['troposphere']); False keeps it.
     orbit: state vectors in place of the L0B's, which are a forecast (10 m off radially on a September 2026 pass):
     the path of an RSLC or GCOV product of the pass (JPL's medium or precise orbit), or (time, position, velocity[,
     epoch]) in ECF with the times in seconds since the epoch ('YYYY-MM-DDThh:mm:ss', default the L0B's).
-    reference_range: the slant range (m) of the zero-Doppler reference points, default mid swath; the receiver
+    reference_range: the slant range (m) of the reference points, default mid swath; the receiver
     positions are taken at the reference points' echo times, which displaces targets along track by v (r -
-    reference) / c, 2.5 m per 100 km of range from the reference. Needs h5py (pip install "fastsar[raw]")."""
+    reference) / c, 2.5 m per 100 km of range from the reference (backproject(receive=) and form_cphd take each
+    pixel's own). doppler: the beam center's Doppler frequency (Hz), toward which the reference points are placed.
+    NISAR's beam is not steered to zero Doppler: in 2026 it led it by about 1 kHz (JPL's RSLCs give 940 to 980 Hz at
+    Rosamond, half the PRF), and a band centered on zero Doppler took the side of the beam, 5 dB down. 'auto' (the
+    default) estimates it from the echoes (raw.doppler_centroid on up to 24 blocks of 256 pulses; linear in time
+    when the read spans 20 s or more), whose dithered pulse timing resolves the PRF's ambiguity; echoes evenly timed
+    give it only within the PRF, and the reference points then stay at zero Doppler, with a warning. A number gives
+    it in Hz; the path of an RSLC or GCOV product of
+    the pass takes JPL's centroid (nisar_product's doppler, at the reference range and each pulse's time); None
+    places the reference points at zero Doppler (as before 1.0). Dithered pulse timing (NISAR varies its intervals
+    from 423 to 621 us) is resampled onto uniform pulse times for the factorized formers with that centroid taken
+    out of the history first (raw.resample_pulses): the history turns from pulse to pulse at the beam's Doppler,
+    half the PRF, where the cubic splines of 0.5.0 (kept with doppler=None) lost 6 dB of the reflectors' peak and
+    widened them along the track from 5.2 to 8.4 m. Needs h5py (pip install "fastsar[raw]")."""
     from . import _deps, raw
     h5py = _deps.require('h5py')
     f = h5py.File(path, 'r')
@@ -1757,20 +1878,24 @@ def read_nisar(path, *, frequency=None, polarization=None, meta=False, height=No
             notes.append(f'instrument range delay of {range_delay:.3f} m removed{dsrc}')
         else:
             notes.append('no instrument range delay removed')
-        # geometry: transmitter at the pulse time, the zero-Doppler point at mid swath, the receiver at the echo time
+        # geometry: transmitter at the pulse time, the beam center's point at mid swath, the receiver at the echo time
         tx_pos, tx_vel = ephem(ut)
         # the last chirp length of the window holds partial correlations: the far edge of the imaged swath is before it
         n_far = max(1, n - len(chirp))
         r_far = sr[n_far - 1]
         r_mid = 0.5 * (sr[0] + r_far) if reference_range is None else float(reference_range)
         if reference_range is not None:
-            notes.append(f'zero-Doppler reference points at {r_mid / 1e3:.1f} km slant range')
+            notes.append(f'reference points at {r_mid / 1e3:.1f} km slant range')
         height = 0.0 if height is None else float(height)
-        srp = raw.zero_doppler_points(tx_pos, tx_vel, r_mid, side, height=height)
+        fdc = _nisar_doppler(doppler, ds, lut, bpc, valid, ut, r_mid, epoch, frequency, notes)
+        squint = (C / fc) * fdc / (2.0 * np.linalg.norm(tx_vel, axis=1))
+        srp = raw.zero_doppler_points(tx_pos, tx_vel, r_mid, side, height=height, squint=squint)
         rcv_delay = 2.0 * np.linalg.norm(srp - tx_pos, axis=1) / C
         rcv_pos, rcv_vel = ephem(ut + rcv_delay)
         tau_ref = (np.linalg.norm(tx_pos - srp, axis=1) + np.linalg.norm(rcv_pos - srp, axis=1)) / C
-        tau0 = np.broadcast_to(2.0 * sr[0] / C - _tropo(troposphere, tx_pos, rcv_pos, srp, notes), (P,))
+        td = _tropo(troposphere, tx_pos, rcv_pos, srp, notes)
+        tau0 = np.broadcast_to(2.0 * sr[0] / C - td, (P,))
+        prf = float((P - 1) / (ut[-1] - ut[0])) if P > 1 else 0.0
         S = None
         for p0 in range(0, P, block):
             p1 = min(P, p0 + block)
@@ -1794,20 +1919,31 @@ def read_nisar(path, *, frequency=None, polarization=None, meta=False, height=No
         # pulses, the positions and reference delays with it); exact backprojection needs none of this
         dt = np.diff(ut)
         if dt.size > 1 and np.ptp(dt) > 1e-3 * dt.mean():
+            # the history, referenced to a range per pulse, turns at each scatterer's Doppler, about the beam's
+            # centroid near half the PRF: the centroid comes out before the resample and goes back after it
+            # (raw.resample_pulses); doppler=None keeps 0.5.0's cubic splines
             uu = np.linspace(ut[0], ut[-1], P)
-            S, (tx_pos, rcv_pos, srp, tau_ref, rcv_vel, rcv_delay) = raw.resample_pulses(S, ut, uu, (tx_pos, rcv_pos, srp, tau_ref,
-                                                                                                   rcv_vel, rcv_delay))
-            notes.append(f'pulse timing dithered ({dt.min() * 1e6:.0f} to {dt.max() * 1e6:.0f} us): history resampled to uniform pulse times')
+            arrays = (tx_pos, rcv_pos, srp, tau_ref, rcv_vel, rcv_delay, squint) + ((td,) if np.ndim(td) else ())
+            S, res = raw.resample_pulses(S, ut, uu, arrays, doppler=None if doppler is None else fdc,
+                                         freqs=fmin + df * np.arange(S.shape[1]))
+            tx_pos, rcv_pos, srp, tau_ref, rcv_vel, rcv_delay, squint = res[:7]
+            if np.ndim(td):
+                td = res[7]
+            notes.append(f'pulse timing dithered ({dt.min() * 1e6:.0f} to {dt.max() * 1e6:.0f} us): history resampled to uniform pulse times'
+                         + (' (cubic splines)' if doppler is None else
+                            f' about the Doppler centroid (band-limited weights, {0.8 * prf:.0f} Hz)'))
             ut = uu
             tx_vel = ephem(ut)[1]
-        # the swath's corners: near and far range at zero Doppler on the first and last pulses
-        near_far = [raw.zero_doppler_points(tx_pos[[0, -1]], tx_vel[[0, -1]], r, side, height=height) for r in (sr[0], r_far)]
+        # the swath's corners: near and far range at the beam center on the first and last pulses
+        near_far = [raw.zero_doppler_points(tx_pos[[0, -1]], tx_vel[[0, -1]], r, side, height=height, squint=squint[[0, -1]])
+                    for r in (sr[0], r_far)]
         corners = np.stack([near_far[0][0], near_far[1][0], near_far[1][1], near_far[0][1]])
         start = f'{epoch.strip()}T00:00:00' if 'T' not in epoch else epoch.strip()
         info = dict(tx_time=ut, rcv_time=ut + tau_ref, pulses=(0, P), polarization=pol, channel=f'{frequency}{pol}',
                     channel_index=[p[0] for p in pols].index(pol), mode='STRIPMAP', start=f'{start} + {ut[0]:.6f} s',
-                    collector='NISAR', core_name=core)
-        out = _assemble(S, tx_pos, rcv_pos, srp, fmin, df, notes, None, meta, info, receive=(rcv_vel, rcv_delay))
+                    collector='NISAR', core_name=core, doppler=float(np.mean(fdc)), prf=prf)
+        out = _assemble(S, tx_pos, rcv_pos, srp, fmin, df, notes, None, meta, info, receive=(rcv_vel, rcv_delay),
+                        troposphere=td)
         if meta:
             col, info = out
             info['image_area'] = (corners - info['origin']) @ info['R'].T
@@ -1816,6 +1952,83 @@ def read_nisar(path, *, frequency=None, polarization=None, meta=False, height=No
         return out
     finally:
         f.close()
+
+
+def _nisar_doppler(doppler, ds, lut, bpc, valid, ut, r_mid, epoch, frequency, notes):
+    """read_nisar's beam center: the Doppler centroid [P] (Hz) of each pulse, by its doppler= ('auto', a number, an
+    RSLC or GCOV path, or None)."""
+    from . import raw
+    P = len(ut)
+    if doppler is None:
+        notes.append('reference points at zero Doppler (doppler=None)')
+        return np.zeros(P)
+    if isinstance(doppler, str) and doppler == 'auto':
+        # blocks of 256 pulses spread over the read, every fourth range sample (the transmit gaps zeroed): the
+        # correlation of neighbouring pulses, whose dithered intervals resolve the PRF's ambiguity
+        n = ds.shape[1]
+        L = min(256, P)
+        if L < 3:
+            notes.append('too few pulses to estimate the Doppler centroid: reference points at zero Doppler')
+            return np.zeros(P)
+        starts = np.unique(np.linspace(0, P - L, int(np.clip(P // 1024, 1, 24))).astype(np.int64))
+        cols = np.arange(0, n, 4)
+        cs, dts, tm = [], [], []
+        for p0 in starts:
+            p1 = int(p0) + L
+            z = raw.decode_bfpq(ds[p0:p1][:, ::4], lut)
+            if bpc is not None:
+                z *= bpc[p0:p1, None]
+            if valid:
+                keep = np.zeros(z.shape, bool)
+                for v in valid:
+                    a, b = v[p0:p1, 0][:, None], v[p0:p1, 1][:, None]
+                    keep |= (a < n) & (b <= n) & (a < b) & (cols[None, :] >= a) & (cols[None, :] < b)
+                z[~keep] = 0
+            cs.append(np.einsum('ij,ij->i', z[1:], np.conj(z[:-1])))
+            dts.append(np.diff(ut[p0:p1]))
+            tm.append(0.5 * (ut[p0] + ut[p1 - 1]))
+        f, resolved, err = raw.doppler_centroid(np.concatenate(cs), np.concatenate(dts))
+        prf = 1.0 / float(np.mean(np.concatenate(dts)))
+        if not resolved:
+            # without dither (or with echoes too weak to tell) the centroid is known only within the PRF, and NISAR's
+            # lies near half of it, where either choice may take the wrong side of the beam: zero Doppler, as before
+            msg = (f'the Doppler centroid of these NISAR echoes is known only within the PRF ({prf:.0f} Hz): '
+                   f'{f:.0f} Hz from them, {"evenly timed" if not np.isfinite(err) else f"standard error {err:.0f} Hz"}. NISAR\'s beam led zero '
+                   'Doppler by about 1 kHz in 2026, near half the PRF, so the reference points stay at zero Doppler: '
+                   "give doppler= in Hz, or the path of the pass's RSLC for JPL's centroid")
+            _warnings.warn(msg, _warnings.DataWarning)
+            notes.append(msg)
+            return np.zeros(P)
+        fb = np.array([raw.doppler_centroid(c, d, near=f)[0] for c, d in zip(cs, dts)])
+        tm = np.array(tm)
+        if len(starts) >= 4 and ut[-1] - ut[0] >= 20.0:
+            k = np.polyfit(tm - tm.mean(), fb, 1)
+            fdc = np.polyval(k, ut - tm.mean())
+            notes.append(f'Doppler centroid from the echoes, {fdc[0]:.0f} to {fdc[-1]:.0f} Hz over the read (linear in time '
+                         f'through {len(starts)} blocks of {L} pulses; the PRF ambiguity resolved by the dithered pulse '
+                         f'timing, standard error {err:.0f} Hz): reference points at the beam center')
+            return fdc
+        notes.append(f'Doppler centroid {f:.0f} Hz from the echoes ({len(starts)} blocks of {L} pulses, {fb.min():.0f} to '
+                     f'{fb.max():.0f} Hz; the PRF ambiguity resolved by the dithered pulse timing, standard error {err:.0f} '
+                     'Hz): reference points at the beam center')
+        return np.full(P, f)
+    if isinstance(doppler, (str, bytes)) or hasattr(doppler, '__fspath__'):
+        prod = nisar_product(doppler)
+        lutd = prod.get('doppler', {}).get(frequency)
+        if lutd is None:
+            raise ValueError(f'{doppler}: no Doppler centroid for frequency {frequency} in the product')
+        t, r, D = lutd
+        t = t + _epoch_offset(prod['doppler_epoch'], epoch)
+        row = np.array([np.interp(r_mid, r, d) for d in D])
+        fdc = np.interp(ut, t, row)
+        notes.append(f'Doppler centroid {fdc.mean():.0f} Hz from the {prod["product"]} file (JPL\'s, at {r_mid / 1e3:.0f} km): '
+                     'reference points at the beam center')
+        return fdc
+    f = float(doppler)
+    if not np.isfinite(f):
+        raise ValueError(f"doppler must be 'auto', a frequency in Hz, the path of an RSLC or GCOV product, or None, not {doppler!r}")
+    notes.append(f'reference points at the beam center of {f:.0f} Hz')
+    return np.full(P, f)
 
 
 def _palsar_open(path, polarization=None):
@@ -1983,7 +2196,8 @@ def _read_palsar(scene, meta=False, height=None, band_margin=1.0, block=512, tro
     rcv_delay = 2.0 * np.linalg.norm(srp - tx_pos, axis=1) / C
     rcv_pos, rcv_vel = orbit(ut + rcv_delay)
     tau_ref = (np.linalg.norm(tx_pos - srp, axis=1) + np.linalg.norm(rcv_pos - srp, axis=1)) / C
-    tau0 = 2.0 * sr0 / C - _tropo(troposphere, tx_pos, rcv_pos, srp, notes)
+    td = _tropo(troposphere, tx_pos, rcv_pos, srp, notes)
+    tau0 = 2.0 * sr0 / C - td
     bias = complex(lead['dc_bias_i'] or 0.0, lead['dc_bias_q'] or 0.0)
     S = None
     for p0 in range(0, P, block):
@@ -2006,7 +2220,8 @@ def _read_palsar(scene, meta=False, height=None, band_margin=1.0, block=512, tro
                 collector=lead['mission'] or 'ALOS', core_name=lead['scene_id'])
     if entry is not None:
         info.update(burst=entry, slant_range=(float(sr0[0]), float(sr0[0] + n_far * dr)), tx_velocity=None)
-    out = _assemble(S, tx_pos, rcv_pos, srp, fmin, df, notes, None, meta, info, receive=(rcv_vel, rcv_delay))
+    out = _assemble(S, tx_pos, rcv_pos, srp, fmin, df, notes, None, meta, info, receive=(rcv_vel, rcv_delay),
+                    troposphere=td)
     if meta:
         col, info = out
         info['image_area'] = (corners - info['origin']) @ info['R'].T
@@ -2223,7 +2438,9 @@ def read_ers(path, *, meta=False, height=None, band_margin=1.0, block=1024, trop
         a_ = max(0, mid - 256)
         _, z = raw.ers_lines(data, int(rows[a_]), int(rows[a_]) + min(512, nrec - int(rows[a_])), layout=lay)
         z = z - z.mean()
-        fdc = float(np.angle(np.vdot(z[:-1], z[1:])) / (2.0 * np.pi * pri))
+        # the correlation of neighbouring pulses (raw.doppler_centroid, as read_nisar's): evenly timed, its phase
+        # gives the centroid within half the PRF
+        fdc = raw.doppler_centroid(np.einsum('ij,ij->i', z[1:], np.conj(z[:-1])), np.full(len(z) - 1, pri))[0]
         notes.append(f'Doppler centroid {fdc:.0f} Hz from the echoes (within half a PRF of zero): reference points at the beam center')
         if _ers_gyroless(lead):
             msg = (f"ERS-2 was piloted on one gyroscope from February 2000 and without gyroscopes from 2001 (data of "
@@ -2245,7 +2462,8 @@ def read_ers(path, *, meta=False, height=None, band_margin=1.0, block=1024, trop
     rcv_delay = 2.0 * np.linalg.norm(srp - tx_pos, axis=1) / C
     rcv_pos, rcv_vel = ephem(tx_time + rcv_delay)
     tau_ref = (np.linalg.norm(tx_pos - srp, axis=1) + np.linalg.norm(rcv_pos - srp, axis=1)) / C
-    t0 = np.broadcast_to(tau0 - _tropo(troposphere, tx_pos, rcv_pos, srp, notes), (P,))
+    td = _tropo(troposphere, tx_pos, rcv_pos, srp, notes)
+    t0 = np.broadcast_to(tau0 - td, (P,))
     # the bias of the 5-bit samples from a spread of lines
     pick = rows[np.linspace(0, len(rows) - 1, min(64, len(rows))).astype(int)]
     bias = np.mean([raw.ers_lines(data, int(i), int(i) + 1, layout=lay)[1].mean() for i in pick])
@@ -2271,7 +2489,8 @@ def read_ers(path, *, meta=False, height=None, band_margin=1.0, block=1024, trop
     info = dict(tx_time=tx_time, rcv_time=tx_time + tau_ref, pulses=(lo, hi), polarization='VV', channel='VV', channel_index=0,
                 mode='STRIPMAP', start=f'{y:04d}-{mo:02d}-{d:02d}T00:00:00 + {tx_time[0]:.6f} s', collector=lead['mission'],
                 core_name=name.rsplit('.', 1)[0], doppler=fdc, prf=1.0 / pri, slant_range=(r0, r0 + n_far * dr))
-    out = _assemble(S, tx_pos, rcv_pos, srp, fmin, df, notes, None, meta, info, receive=(rcv_vel, rcv_delay))
+    out = _assemble(S, tx_pos, rcv_pos, srp, fmin, df, notes, None, meta, info, receive=(rcv_vel, rcv_delay),
+                    troposphere=td)
     if meta:
         col, info = out
         info['image_area'] = (corners - info['origin']) @ info['R'].T
@@ -2420,7 +2639,7 @@ def read_sentinel1(path, *, polarization=None, meta=False, height=None, band_mar
     sampling window is divided out of the raw samples as ESA's processor does (sentinel1.receiver_gain; half a dB
     across an IW subswath of Sentinel-1A). troposphere: 'model' (default) removes the standard atmosphere's delay
     (troposphere_delay), and False keeps it (as ESA's products do). reference_range: as read_nisar. orbit: state vectors in place of the packets' own records (which
-    agree with ESA's precise orbit to 1.4 m on a 2014 datatake): the path of an ESA orbit file (AUX_POEORB or
+    agree with ESA's precise orbit to 1.45 m rms, 2.46 m at most, on a 2014 datatake): the path of an ESA orbit file (AUX_POEORB or
     AUX_RESORB .EOF, fastsar.sentinel1.orbit_from_file) or (time, position, velocity) in GPS seconds and ECEF.
     Stripmap (S1 to S6) and wave products, and one burst of an IW product at a time:
     burst: the burst of an IW (TOPS) file to read, its index among the bursts of the subswath given by swath (a
@@ -2550,7 +2769,8 @@ def read_sentinel1(path, *, polarization=None, meta=False, height=None, band_mar
     rcv_delay = 2.0 * np.linalg.norm(srp - tx_pos, axis=1) / C
     rcv_pos, rcv_vel = ephem(tx_time + rcv_delay)
     tau_ref = (np.linalg.norm(tx_pos - srp, axis=1) + np.linalg.norm(rcv_pos - srp, axis=1)) / C
-    tau0 = tau0 - _tropo(troposphere, tx_pos, rcv_pos, srp, notes)
+    td = _tropo(troposphere, tx_pos, rcv_pos, srp, notes)
+    tau0 = tau0 - td
     # the blocks of pulses side by side on the threads the process may use (decoding, the transforms and the phase
     # ramp release the interpreter), each block's transforms on its share of them
     from concurrent.futures import ThreadPoolExecutor
@@ -2664,7 +2884,7 @@ def read_sentinel1(path, *, polarization=None, meta=False, height=None, band_mar
                              steering=binfo['steering'], prf=1.0 / binfo['pri'], rank=binfo['rank'],
                              noise_power=noise_power, noise_spectrum=noise_spectrum,
                              residual_doppler=beam.pop('residual_doppler'), coherence=beam.pop('coherence'))
-    out = _assemble(S, tx_pos, rcv_pos, srp, fmin, df, notes, None, meta, info)
+    out = _assemble(S, tx_pos, rcv_pos, srp, fmin, df, notes, None, meta, info, troposphere=td)
     if meta:
         col, info = out
         info['image_area'] = (corners - info['origin']) @ info['R'].T
@@ -2828,8 +3048,8 @@ def read_radarsat1(path, *, meta=False, height=None, band_margin=1.0, block=1024
         plain = rows[~a['replica'][rows]]
         pair = plain[:-1][(np.diff(plain) == 1) & (np.diff(kk[~a['replica'][rows]]) == 1)]
         pair = pair[len(pair) // 2 - 128:len(pair) // 2 + 128] if len(pair) > 256 else pair
-        acc = sum(np.vdot(raw.rsat_samples(data, starts[i], 0, n), raw.rsat_samples(data, starts[i + 1], 0, n)) for i in pair) if len(pair) else 0.0
-        f_bb = float(np.angle(acc) / (2.0 * np.pi * pri)) if len(pair) else 0.0
+        acc = [np.vdot(raw.rsat_samples(data, starts[i], 0, n), raw.rsat_samples(data, starts[i + 1], 0, n)) for i in pair]
+        f_bb = raw.doppler_centroid(acc, np.full(len(acc), pri))[0] if len(pair) else 0.0
         f_geo = float(raw.broadside_doppler(mid_pos, mid_vel, r_mid, side, lam, height)[0])
         fdc = f_bb + round((f_geo - f_bb) * pri) / pri
         notes.append(f'Doppler centroid {fdc:.0f} Hz: {f_bb:.0f} Hz from the echoes, the PRF ambiguity from the broadside geometry ({f_geo:.0f} Hz)')
@@ -2842,7 +3062,8 @@ def read_radarsat1(path, *, meta=False, height=None, band_margin=1.0, block=1024
     rcv_delay = 2.0 * np.linalg.norm(srp - tx_pos, axis=1) / C
     rcv_pos, rcv_vel = ephem(tx_time + rcv_delay)
     tau_ref = (np.linalg.norm(tx_pos - srp, axis=1) + np.linalg.norm(rcv_pos - srp, axis=1)) / C
-    t0 = np.broadcast_to(tau0 - _tropo(troposphere, tx_pos, rcv_pos, srp, notes), (P,))
+    td = _tropo(troposphere, tx_pos, rcv_pos, srp, notes)
+    t0 = np.broadcast_to(tau0 - td, (P,))
     S = None
     for p0 in range(0, P, block):
         p1 = min(P, p0 + block)
@@ -2863,7 +3084,8 @@ def read_radarsat1(path, *, meta=False, height=None, band_margin=1.0, block=1024
                 mode='STRIPMAP', start=f'{y:04d}-{mo:02d}-{d:02d}T00:00:00 + {tx_time[0]:.6f} s', collector='RADARSAT-1',
                 core_name=name.rsplit('.', 1)[0], doppler=fdc, prf=1.0 / pri, beam=bname, rank=rank, chirp_rate=rate, pulse_length=T,
                 slant_range=(r0, r0 + n_far * dr))
-    out = _assemble(S, tx_pos, rcv_pos, srp, fmin, df, notes, None, meta, info, receive=(rcv_vel, rcv_delay))
+    out = _assemble(S, tx_pos, rcv_pos, srp, fmin, df, notes, None, meta, info, receive=(rcv_vel, rcv_delay),
+                    troposphere=td)
     if meta:
         col, info = out
         info['image_area'] = (corners - info['origin']) @ info['R'].T

@@ -384,7 +384,7 @@ def raw_echoes(col, pos, amp, fs, chirp, r_near, n, lat, lon, height=0.0, headin
                               'range_delay', 'dither', 'troposphere')
 def write_nisar(path, col, pos, amp, lat, lon, height=0.0, heading=0.0, *, speed=7500.0, bandwidth=None, fs=None,
                 chirp_duration=10e-6, r_margin=200.0, pol='HH', frequency='A', epoch='2026-01-01T00:00:00', range_delay=None,
-                dither=0.0, troposphere=True):
+                dither=0.0, troposphere=True, beam=None):
     """Write a NISAR L0B RRSD look-alike (HDF5) of scatterers pos [N, 3] (simulator frame) with amplitudes amp:
     the raw echoes of a linear-FM chirp (bandwidth default the collection's, sampled at fs, default 1.2 times the
     bandwidth) in a receive window from r_margin m before the nearest scatterer to r_margin m past the farthest,
@@ -394,7 +394,10 @@ def write_nisar(path, col, pos, amp, lat, lon, height=0.0, heading=0.0, *, speed
     arrive late by it, so each sample's slant range labels a target that far nearer. dither: the pulse timing varied
     at random by up to this fraction of the interval (NISAR dithers its PRI), the antenna positions following the
     times along the track. troposphere: the echoes carry the standard atmosphere's delay, which the reader removes
-    by default. Needs h5py."""
+    by default. beam: (Doppler centroid Hz, antenna length m): each echo weighted by the two-way azimuth pattern of
+    a uniform aperture of that length, sinc^2(L (sin theta - sin theta_c) / lambda), its center at that Doppler (a
+    beam that leads zero Doppler, as NISAR's); None: every scatterer in every pulse, with no beam (the reader's
+    doppler='auto' has then no centroid to find, and the collection is read with doppler=None). Needs h5py."""
     _deps.require('h5py')
     import h5py
     ant_l = np.asarray(col.ant, np.float64)
@@ -425,7 +428,17 @@ def write_nisar(path, col, pos, amp, lat, lon, height=0.0, heading=0.0, *, speed
         t = tj
         col = Collect(col.fmin, col.df, col.K, ant_l, col.res)
     vel = np.gradient(ant, t, axis=0)
-    z = raw_echoes(col, pos, amp, fs, chirp, r_near - delay, n, lat, lon, height, heading, vel=vel, troposphere=troposphere)
+    gain = None
+    if beam is not None:
+        fdc, length = (float(v) for v in beam)
+        lam = C / fc
+        d = np.gradient(ant_l, axis=0)
+        d /= np.linalg.norm(d, axis=1, keepdims=True)
+        w = np.asarray(pos, np.float64)[None] - ant_l[:, None]
+        sn = (w * d[:, None]).sum(-1) / np.linalg.norm(w, axis=-1)
+        gain = np.sinc(length / lam * (sn - lam * fdc / (2.0 * speed))) ** 2
+    z = raw_echoes(col, pos, amp, fs, chirp, r_near - delay, n, lat, lon, height, heading, vel=vel, troposphere=troposphere,
+                   gain=gain)
     # nine state vectors on the straight track, one second apart around the aperture
     ts = np.linspace(t[0] - 4.0, t[-1] + 4.0, 9)
     v0 = vel[P // 2]
@@ -441,7 +454,7 @@ def write_nisar(path, col, pos, amp, lat, lon, height=0.0, heading=0.0, *, speed
         ident['listOfFrequencies'] = np.array([frequency.encode()], dtype='S1')
         ident['lookDirection'] = np.bytes_(b'Right')
         ident['granuleId'] = np.bytes_(b'SIMULATED')
-        ident['isDithered'] = np.bytes_(b'False')
+        ident['isDithered'] = np.bytes_(b'True' if dither else b'False')
         g = f.create_group(f'science/LSAR/RRSD/swaths/frequency{frequency}/tx{pol[0]}')
         g['listOfRxPolarizations'] = np.array([pol[1].encode()], dtype='S1')
         g['chirpWaveform'] = chirp

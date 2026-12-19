@@ -5,8 +5,11 @@ A raw line holds the baseband echo samples of one pulse at the sampling rate fs,
 tau0 of the receive window. range_compress correlates each line with the transmitted chirp; fx_history takes the
 spectrum of the compressed line over the chirp's band and references it to a delay per pulse, which gives the
 CPHD convention (SGN = -1): a scatterer at delay tau contributes exp(-j 2 pi f (tau - tau_ref)) at the frequency f.
-Referenced to each pulse's zero-Doppler ground point at mid swath (zero_doppler_points), a stripmap collection
-reads like a CPHD with a moving scene reference point and forms with form_cphd's moving mode.
+Referenced to each pulse's ground point at mid swath (zero_doppler_points: at zero Doppler, or at the beam center
+for a squinted beam, as NISAR's), a stripmap collection reads like a CPHD with a moving scene reference point and
+forms with form_cphd's moving mode. Such a history is referenced to a range per pulse and still turns from pulse to
+pulse at each scatterer's Doppler; doppler_centroid estimates the beam's from the echoes, and resample_pulses takes
+it out before it interpolates dithered pulses onto uniform times.
 
 Orbits come as state vectors: hermite_orbit interpolates positions and velocities between them (a cubic Hermite
 spline through the positions with the velocities as slopes, the interpolation NISAR's own products name).
@@ -112,19 +115,122 @@ def zero_doppler_points(pos, vel, r, side, height=0.0, iterations=60, squint=0.0
     return pos + along + (r * cu)[:, None] * (np.cos(mid)[:, None] * down + sign * np.sin(mid)[:, None] * right)
 
 
-def resample_pulses(S, t, tu, arrays=(), block=2048):
-    """The phase history S [P, K] (complex64, referenced so that it varies slowly from pulse to pulse) at the pulse
-    times t [P] resampled onto the times tu [P'] by cubic splines across pulses, in blocks of frequency samples;
-    the arrays [P, ...] (positions, delays) interpolated the same way. -> S' [P', K], tuple of interpolated arrays."""
+def resample_pulses(S, t, tu, arrays=(), block=2048, doppler=None, freqs=None, band=0.8, taps=16):
+    """The phase history S [P, K] (complex64) at the pulse times t [P] resampled onto the times tu [P'], in blocks of
+    frequency samples; the arrays [P, ...] (positions, delays) interpolated by cubic splines. doppler: the Doppler
+    centroid of the echoes [P] (Hz, at the carrier; or one value) and freqs [K] the samples' frequencies (Hz): a
+    history referenced to a range per pulse still turns from pulse to pulse at each scatterer's Doppler, about the
+    beam's centroid (NISAR's: half the PRF), so the centroid is taken out (exp(-j 2 pi fdc (f / fc) t) on each sample,
+    fc the middle frequency) before the interpolation and put back at the new times after it, and the history is
+    interpolated with the weights of the best linear unbiased estimate (kriging) of a process whose spectrum is flat
+    over `band` times the mean pulse rate about zero, from the `taps` nearest pulses: the scatterers' band then
+    lies about zero, well inside the rate of the longest interval (NISAR's dither: 423 to 621 us). doppler None:
+    cubic splines across pulses with no centroid taken out (0.5.0's resample: right for a history that varies slowly,
+    as a spotlight's referenced to its scene, and some 25 dB down for a band about zero that reaches 0.35 of the
+    rate; at half the rate, NISAR's before 1.0, it lost 6 dB of the peak and 40% of the azimuth resolution).
+    -> S' [P', K], tuple of interpolated arrays."""
     from scipy.interpolate import CubicSpline
     t, tu = np.asarray(t, np.float64), np.asarray(tu, np.float64)
     P, K = S.shape
     out = np.empty((len(tu), K), np.complex64)
-    for k0 in range(0, K, block):
+    rest = tuple(CubicSpline(t, np.asarray(a, np.float64), axis=0)(tu) for a in arrays)
+    if doppler is None:
+        for k0 in range(0, K, block):
+            k1 = min(K, k0 + block)
+            blk = S[:, k0:k1]
+            out[:, k0:k1] = CubicSpline(t, blk.real, axis=0)(tu) + 1j * CubicSpline(t, blk.imag, axis=0)(tu)
+        return out, rest
+    fdc = np.broadcast_to(np.asarray(doppler, np.float64), (P,))
+    fdu = np.interp(tu, t, fdc)
+    f = np.asarray(freqs, np.float64)
+    fr = f / f[K // 2]                                  # the Doppler of each frequency sample, relative to the middle's
+    B = band * (len(tu) - 1) / (tu[-1] - tu[0])
+    N = min(int(taps), P)
+    j0 = np.clip(np.searchsorted(t, tu) - N // 2, 0, P - N)
+    idx = j0[:, None] + np.arange(N)[None]
+    ti = t[idx]
+    A = np.sinc(B * (ti[:, :, None] - ti[:, None, :])) + 1e-4 * np.eye(N)[None]
+    w = np.linalg.solve(A, np.sinc(B * (ti - tu[:, None]))[..., None])[..., 0].astype(np.float32)
+    # the centroid's phase in cycles, reduced in float64 before the float32 cosine and sine (fdc t is thousands of
+    # cycles), per block of samples
+    a_in, a_out = fdc * (t - t[0]), fdu * (tu - t[0])
+
+    def rot(a, fk):
+        ph = np.multiply.outer(a, fk)
+        ph -= np.rint(ph)
+        ph = (2.0 * np.pi * ph).astype(np.float32)
+        r = np.empty(ph.shape, np.complex64)
+        np.cos(ph, out=r.real)
+        np.sin(ph, out=r.imag)
+        return r
+
+    def one(k0):
         k1 = min(K, k0 + block)
-        blk = S[:, k0:k1]
-        out[:, k0:k1] = CubicSpline(t, blk.real, axis=0)(tu) + 1j * CubicSpline(t, blk.imag, axis=0)(tu)
-    return out, tuple(CubicSpline(t, np.asarray(a, np.float64), axis=0)(tu) for a in arrays)
+        fk = fr[k0:k1]
+        D = S[:, k0:k1] * np.conj(rot(a_in, fk))
+        acc = np.zeros((len(tu), k1 - k0), np.complex64)
+        for n in range(N):
+            acc += w[:, n, None] * D[idx[:, n]]
+        acc *= rot(a_out, fk)
+        out[:, k0:k1] = acc
+    from concurrent.futures import ThreadPoolExecutor
+    from .exact import _threads
+    starts = list(range(0, K, block))
+    with ThreadPoolExecutor(max(1, min(len(starts), _threads()))) as pool:
+        list(pool.map(one, starts))
+    return out, rest
+
+
+def doppler_centroid(c, dt, near=None, bins=32):
+    """The Doppler centroid (Hz) of a radar's echoes from the correlation of neighbouring pulses (the average
+    cross-correlation coefficient method): c [m] complex, for each of m pairs the sum over range samples of
+    z[p + 1] conj(z[p]), and dt [m] (s) the time from pulse p to pulse p + 1. The phase of a pair's correlation is
+    2 pi f dt for a centroid f, which pulses evenly timed give only within half their PRF (1 / dt) of zero. Dithered
+    pulse timing (NISAR varies its PRI by tens of percent) resolves it: the pairs are summed in bins of dt, the phase
+    unwrapped over the bins in order of dt, and its slope over dt gives f whole; each bin's phase then gives f within
+    its own ambiguity, taken nearest the slope's, and their mean weighted by the bins' correlation is returned. near:
+    a centroid (Hz) toward which each bin's ambiguity is taken instead of the slope's (one block of pulses of a read
+    whose centroid is known within a fraction of the PRF). -> (f (Hz), resolved (whether the PRF ambiguity was
+    resolved, by the dither or by near), error (Hz: the slope's standard error; inf without dither or with near))."""
+    c = np.asarray(c, np.complex128).ravel()
+    dt = np.asarray(dt, np.float64).ravel()
+    ok = np.isfinite(c) & np.isfinite(dt) & (dt > 0) & (c != 0)
+    c, dt = c[ok], dt[ok]
+    if not len(c):
+        return 0.0, False, np.inf
+    if np.ptp(dt) <= 1e-3 * float(np.median(dt)):               # evenly timed: within half the PRF of zero
+        f = float(np.angle(c.sum()) / (2.0 * np.pi * dt.mean()))
+        if near is None:
+            return f, False, np.inf
+        return f + round((float(near) - f) * dt.mean()) / dt.mean(), True, np.inf
+    edges = np.linspace(dt.min(), dt.max(), bins + 1)
+    k = np.clip(np.searchsorted(edges, dt, side='right') - 1, 0, bins - 1)
+    n = np.bincount(k, minlength=bins)
+    Ck = np.bincount(k, c.real, bins) + 1j * np.bincount(k, c.imag, bins)
+    Dk = np.bincount(k, dt, bins) / np.maximum(n, 1)
+    use = n > 0
+    Ck, Dk = Ck[use], Dk[use]
+    w = np.abs(Ck) / np.abs(Ck).mean()
+    err = np.inf
+    if near is None:
+        if len(Ck) < 3:
+            f = float(np.angle(Ck.sum()) / (2.0 * np.pi * Dk.mean()))
+            return f, False, np.inf
+        ph = np.unwrap(np.angle(Ck))
+        A = np.stack([np.ones_like(Dk), 2.0 * np.pi * Dk], 1)
+        AtW = A.T * w
+        cov = np.linalg.inv(AtW @ A)
+        sol = cov @ (AtW @ ph)
+        r = ph - A @ sol
+        s2 = float((w * r ** 2).sum() / max(len(Ck) - 2, 1))
+        err = float(np.sqrt(s2 * cov[1, 1]))
+        near = float(sol[1])
+    m = np.rint(float(near) * Dk - np.angle(Ck) / (2.0 * np.pi))
+    fk = (np.angle(Ck) / (2.0 * np.pi) + m) / Dk
+    f = float((w * fk).sum() / w.sum())
+    # the slope tells the ambiguity when its error is well under half the PRF (a tenth of it here)
+    resolved = bool(err < 0.1 / float(Dk.mean())) if np.isfinite(err) else True
+    return f, resolved, err
 
 
 def decode_bfpq(block, lut):
