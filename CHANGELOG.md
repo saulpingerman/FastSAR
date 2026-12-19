@@ -26,10 +26,11 @@ was published on PyPI.
   cycle) and small two-axis remainders computed where the transforms run (C++ kernels with OpenMP on `cpu`, CuPy
   kernels on `cuda`, one jitted program on `jax` and `tpu`, float32 there with exact phase ramps). On 16384 by 4096
   samples on 8 CPU cores omega-k takes 3.5 s instead of 145 s and RDA 2.5 s instead of 69 s, and host memory peaks
-  at 2.5 GB instead of 18.6 GB ([performance.md](docs/performance.md#omega-k-and-rda)). The images agree with 0.5's
-  to float32 rounding: the energy of the difference is -122.7 to -126.0 dB of the image's on `cpu`, -129.5 to
-  -133.0 dB on `jax`, and -129.1 to -132.5 dB with the TPU's float32 arithmetic (run on a CPU); `cuda` agrees with
-  `cpu` to -128 dB
+  at 2.5 GB instead of 18.6 GB; on a workstation GPU (`cuda`) omega-k takes 0.38 s instead of 61 s and RDA 0.38 s
+  instead of 32 s ([performance.md](docs/performance.md#omega-k-and-rda)). The images agree with 0.5's to float32
+  rounding: the energy of the difference is -122.2 to -126.0 dB of the image's on `cpu`, -122.5 to -126.1 dB on
+  `cuda`, -127.7 to -133.0 dB on `jax`, and -127.5 to -132.5 dB with the TPU's float32 arithmetic (run on a CPU and
+  a GPU)
   ([precision.md](docs/precision.md#omega-k-and-the-range-doppler-algorithm)).
 
 ## [0.5.0] - Unreleased
