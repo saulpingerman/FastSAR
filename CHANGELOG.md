@@ -37,6 +37,13 @@ was published on PyPI.
 - `form_image(..., algorithm='pfa')` warns (`DataWarning`) where the grid, or a tile's window, spans more azimuth
   than the pulse train's unambiguous azimuth extent, naming that extent: one polar-format picture wraps its azimuth
   edges onto each other there (the North Dakota spotlight: 5.0 km tasked against 4.4 km).
+- `io.read_nisar(doppler=)`, and `meta['doppler']` (the beam center, Hz) and `meta['prf']`; `io.nisar_product`
+  returns JPL's Doppler centroid of each frequency (`doppler`, time by slant range, and `doppler_epoch`).
+- `meta['troposphere']` of the raw readers (the delay removed from each pulse, and the frame),
+  `backproject(troposphere=)` and `patches.form_mosaic(troposphere=)`.
+- `sim.write_nisar(beam=)`: the echoes weighted by a squinted azimuth beam, for the reader's centroid; the look-alike
+  now writes `isDithered` as its pulses are.
+- `raw.resample_pulses(doppler=, freqs=)` and `raw.doppler_centroid` (internal module: the readers' shared steps).
 
 ### Changed
 
@@ -75,6 +82,13 @@ was published on PyPI.
   image lies within 0.2 m in slant range with the replica's internal-delay estimate (0.46 and 0.64 m with 0.3.1's),
   and the Sentinel-1 and NISAR timings, Umbra's registration on its own grid and the per-pulse frequency resampling
   on Panama are given as measured at 0.5.0.
+- `io.read_nisar`'s reference points, and so the swath footprint it gives (`image_area`), lie at the beam center
+  instead of zero Doppler; `doppler=None` gives 0.5.0's. A dithered NISAR history resampled onto uniform pulses
+  holds the band of one PRF about the beam's center, so a window of pulses about a target's zero Doppler, which the
+  beam has passed, keeps less of its echoes than before: take windows about the beam (on 2026-12-12 at Rosamond,
+  round 27's window about zero Doppler gave the reflectors 1.0 m of spread along the track, one about the beam
+  0.06 m). `read_ers` and `read_radarsat1` take their centroid's fraction of the PRF from the same estimator
+  (unchanged in value).
 
 ### Fixed
 
@@ -95,6 +109,40 @@ was published on PyPI.
   come to the host. The float32 fallback works as before, and the images are bit for bit those of 0.5.0. On the
   107-megapixel Panama image a cuda float16 call took 0.62 s instead of 0.74 s on a workstation's GPU. In the
   0.5.0 records the host check was about 20% of the call on an H100, 11% on an A100 and 5% on an L4.
+- NISAR: `io.read_nisar` placed each pulse's reference point at zero Doppler, and `form_cphd`'s moving mode centers
+  each pixel's processed azimuth band on it. NISAR's beam leads zero Doppler by about 1 kHz (JPL's RSLCs state 940
+  to 980 Hz at Rosamond in 2026, half the PRF), so NISAR images were formed from the side of the beam, its center
+  5 dB down and its peak near the band's edge. The reader now puts the reference points at the beam center:
+  `doppler='auto'` (the default) estimates the Doppler centroid from the echoes, by the correlation of neighbouring
+  pulses that `read_ers` uses, NISAR's dithered pulse intervals resolving the PRF's ambiguity; `doppler=` also
+  takes a frequency in Hz, or an RSLC or GCOV product for JPL's centroid, and `doppler=None` keeps zero Doppler.
+  Echoes evenly timed give the centroid only within the PRF, and then the points stay at zero Doppler with a
+  `DataWarning`.
+- NISAR: the reader resampled dithered pulses onto uniform times by cubic splines, while the history, referenced to
+  a range per pulse, turns from pulse to pulse at each scatterer's Doppler, about half the PRF: exact backprojection
+  over JPL's band found the Rosamond reflectors 8.4 m wide along the track with the resample and 5.2 m without it,
+  6 dB brighter. `raw.resample_pulses` now takes the Doppler centroid out before it interpolates, with band-limited
+  (kriging) weights from the 16 nearest pulses, and puts it back after (`doppler=None` keeps the splines). With both
+  fixes, `form_cphd`'s images of the thirteen Rosamond reflectors of 2026-09-19 and 2026-12-12 gain 10.3 dB of peak
+  and 17 to 18 dB of reflector-to-clutter ratio, their along-track width falls from 8.2 to 8.4 m to the band's
+  6.9 m, and formed over JPL's band and window they are 5.17 m wide with -17.0 and -17.1 dB sidelobes, as in JPL's
+  RSLCs (5.17 and 5.19 m, -17.05 and -17.2 dB). The read and form of an 11,000-pulse window take 77 s instead of
+  160 s.
+- The raw readers (`read_nisar`, `read_palsar`, `read_ers`, `read_radarsat1`, `read_sentinel1`) remove the standard
+  atmosphere's delay of each pulse's reference point (mid swath, at the scene's height) from every range bin of the
+  pulse, so a pixel at another range or height kept the difference from its own delay. The readers now record what
+  they removed (`meta['troposphere']`), and the formers take each pixel's own delay instead: `backproject(troposphere=)`
+  for each point (on cuda and jax for each block of 256 points, with its first-order change across the block),
+  `form_cphd` for each mosaic patch at its center (`patches.form_mosaic(troposphere=)`), and `form_sentinel1` for
+  each block of 256 pixels. On NISAR's Rosamond reflectors (2026-09-19) the per-pulse removal put them at -5.79,
+  -5.97 and -5.37 m across the track with the reference at mid swath, at their 938 km and at 1,040 km (0.39 m of
+  slant range apart); each pixel's delay puts them at -6.00 m for all three, 0.12 m of slant range from JPL's RSLC
+  where the mid-swath reference left 0.24 m; on 2026-12-12 +0.89 to +1.25 m of slant range become +1.267 m (JPL:
+  +1.367 m). On a PALSAR FBS scene of Rosamond (2008-02-25) -4.11, -4.25 and -4.41 m of slant range for references
+  60 km apart become -4.235 m for all three. `form_scansar`'s 50 m power product still takes the delay of each
+  burst's reference point.
+- Docstrings: the Sentinel-1 packets' own orbit records agree with ESA's precise orbit to 1.45 m rms (2.46 m at most)
+  on the 2014 datatake, where `io.read_sentinel1` and `sentinel1.orbit_from_file` said "to 1.4 m".
 
 ## [0.5.0] - 2026-12-19
 

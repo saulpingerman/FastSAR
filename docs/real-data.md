@@ -370,19 +370,21 @@ azimuth: the vendor's image compensates the antenna pattern (`ImageBeamComp` SV)
 
 `io.read_nisar` reads a NISAR L0B RRSD granule (HDF5) as `read_cphd` reads a CPHD: one frequency (`A` or `B`) and
 polarization at a time, the block-floating-point echoes decoded, range compressed with the chirp replica the file
-carries, taken to the frequency domain over the chirp's band and compensated to each pulse's zero-Doppler ground
-point at mid swath, with the antenna positions interpolated from the orbit state vectors. `form_cphd(path.h5)` then
+carries, taken to the frequency domain over the chirp's band and compensated to each pulse's point at mid swath in
+the beam's center (below), the antenna positions interpolated from the orbit state vectors. `form_cphd(path.h5)` then
 forms the collection in moving mode over the swath (or an `extent`); `height` sets the ground plane. Samples in the
 transmit gaps are zeroed; the per-receiver calibration tables (caltone, attenuation, TRM phases) are not applied.
-A 3 s window of a 40 MHz granule with dithered pulses (6,000 pulses of 54,030 samples) reads in 84 s on 8 cores
-(0.4.1 the same), and `form_cphd` forms a 6 km square of it (1,264 by 1,109 pixels) in 92 s, the read included.
+At 0.5.0 a 3 s window of a 40 MHz granule with dithered pulses (6,000 pulses of 54,030 samples) read in 84 s on 8
+cores (0.4.1 the same), and `form_cphd` formed a 6 km square of it (1,264 by 1,109 pixels) in 92 s, the read
+included (1.0's resample is faster, below).
 
 NISAR dithers its pulse timing (`isDithered`; intervals varying by a few percent). The factorized former's pulse
 filters assume evenly spaced pulses, and on a dithered granule its image differed from exact backprojection by
 -38 dB where an undithered one gave -58 dB; the reader therefore resamples the referenced history onto uniform
-pulse times (cubic splines across pulses, the positions and reference delays with it) when the timing is dithered,
-which restored -60 dB (-58.7 dB at 0.5.0 on a 6 km square of the Rosamond pass of 2026-09-19, a 40 MHz granule).
-Exact backprojection needs none of this.
+pulse times when the timing is dithered (the positions and reference delays with it), up to 0.5.0 by cubic splines
+across pulses, which restored -60 dB (-58.7 dB at 0.5.0 on a 6 km square of the Rosamond pass of 2026-09-19, a
+40 MHz granule), and since 1.0 with band-limited weights about the beam's center (below). Exact backprojection
+needs none of this.
 
 The file's slant ranges count from the transmit event, and the echoes arrive late by the instrument's delay, which
 JPL's processor subtracts as a calibration constant: `commonDelay` in the calibration metadata of RSLC and GCOV
@@ -419,6 +421,53 @@ range r sat v (r_mid - r) / c along track from its true position, 2.5 m per 100 
 the Rosamond reflectors then lie +0.33, +0.37 and +0.31 m along the track for the three references, and on
 look-alikes of every raw reader with scatterers 20 km of ground either side of mid swath, the edge scatterers lie
 within 0.01 m of their place where the mid-swath receiver put them 0.25 to 0.29 m off.
+
+The beam center. NISAR's beam does not point at zero Doppler: JPL's RSLCs of the Rosamond passes process about a
+Doppler centroid of 981 Hz (2026-09-19) and 953 Hz (2026-12-12), from the pointing and a boresight 0.9 degrees
+ahead, and the reflectors' spectra in those RSLCs put the beam's center at 950 and 945 Hz: half the PRF of 1,910 Hz.
+Up to 0.5.0 the reader placed each pulse's reference point at zero Doppler, and `form_cphd`'s moving mode centers
+each pixel's processed band on it, so NISAR images were formed from the side of the beam. Worse, the dithered
+pulses were resampled onto uniform times by cubic splines while the history, referenced to a range per pulse, still
+turns from pulse to pulse at each scatterer's Doppler, about that half PRF: the resample cost the reflectors 6 dB
+of peak and widened them along the track from 5.2 to 8.4 m (exact backprojection over JPL's band with and without
+it). Since 1.0 `read_nisar(doppler='auto')` (the default) estimates the centroid from the echoes, by the
+correlation of neighbouring pulses that `read_ers` uses, on blocks of 256 pulses spread over the read (about a
+second); NISAR's dithered intervals (423 to 621 us) resolve the PRF's ambiguity, which evenly timed echoes leave
+open (the reference points then stay at zero Doppler, with a warning). It places the reference points at the beam
+center, and takes the centroid out of the history before the resample, which now uses band-limited weights from the
+16 nearest pulses (as JPL's processor does), and puts it back after. `doppler=` also takes a frequency in Hz or an
+RSLC or GCOV product for JPL's centroid; `doppler=None` keeps 0.5.0's zero Doppler and cubic splines. On the
+thirteen Rosamond reflectors of both passes, formed by `form_cphd` on a 1 m grid with the defaults, the peaks rise
+by 10.3 dB, the reflector-to-clutter ratio from 18 to 19 dB to 36 to 37 dB, the along-track width falls from 8.2
+to 8.4 m to the band's 6.9 m and the peak sidelobe from -15 to -32 and -33 dB. The echo estimate came out 50 to 100 Hz
+above the beam (the scene weights it), which costs under 0.1 dB against JPL's centroid. Formed over JPL's band with
+JPL's (uniform) window, the reflectors are 5.17 m wide along the track with sidelobes at -17.0 and -17.1 dB, JPL's
+RSLC 5.17 and 5.19 m and -17.05 and -17.2 dB. The resample is also faster: `form_cphd` of an 11,000-pulse window
+takes 77 s against 160 s, the read included. Pulses evenly spaced at the mean PRF hold one PRF-wide band of
+Doppler, now the one about the beam's center: a window of pulses about a target's zero Doppler, where the beam has
+already passed it, keeps only the part of its echoes inside that band, so a window for a target should hold its beam
+center (about 3,800 pulses before its zero Doppler at Rosamond in 2026).
+
+Each pixel's troposphere. The raw readers (`read_nisar`, `read_palsar`, `read_ers`, `read_radarsat1`,
+`read_sentinel1`) remove the standard atmosphere's delay (`troposphere='model'`) of each pulse's reference point,
+at mid swath and at the read's `height`, from every range bin of the pulse. A pixel at another range sees the
+atmosphere at another elevation, and one on higher ground has less of it above; up to 0.5.0 such pixels kept the
+difference. Since 1.0 the readers record the delay they removed (`meta['troposphere']`) and the formers take each
+pixel's own instead: `backproject(troposphere=)` for each point (on `cuda` and `jax` for each block of 256 points,
+at its center and with its first-order change across the block), `form_cphd` for each mosaic patch at its center,
+and `form_sentinel1` for each block of 256 pixels; `form_scansar`'s 50 m power product keeps the burst's. On the
+Rosamond reflectors (above) the per-pulse removal put the slant range at +3.648, +3.768 and +3.383 m with the
+reference at mid swath, at the reflectors' 938 km and at 1,040 km: right only at the reflectors' own range, and
+0.39 m apart. Each pixel's own delay gives +3.769 m for all three (-6.00 m across the track and +0.40 m along it,
+with 1.0's reader, the beam center included), 0.12 m short of JPL's RSLC (+3.888 m), where the mid-swath reference
+left 0.24 m. On the pass of 2026-12-12, in a window of 6,000 pulses about the beam, the three references gave
++1.139, +1.251 and +0.889 m, and give +1.267 m for all three (JPL's RSLC: +1.367 m), -2.02 m across the track and
+-0.49 m along it (JPL's: -0.45 m). On a PALSAR FBS scene of Rosamond (ALPSRP111180690, 2008-02-25; five reflectors
+facing the pass) the per-pulse removal put the reflectors at -4.110, -4.250 and -4.413 m of slant range with the
+reference 60 km before mid swath, at mid swath and 60 km beyond; each pixel's delay gives -4.235 m for all three.
+On look-alikes of every raw reader with scatterers across a 40 km swath, one of them 1,500 m above the others, the
+per-pulse removal left the high one 0.42 to 0.46 m too near, and 0.61 to 0.67 m with the reference 60 km away;
+each pixel's delay puts all of them within 1 cm of a twin look-alike without an atmosphere.
 
 ## ALOS PALSAR level 1.0
 

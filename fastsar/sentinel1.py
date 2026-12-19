@@ -489,7 +489,7 @@ def orbit_from_file(path):
     """The state vectors of an ESA Sentinel-1 orbit file (AUX_POEORB precise or AUX_RESORB restituted, the .EOF XML):
     (times [n] GPS seconds as the packets count them, positions [n, 3] ECEF m, velocities [n, 3] m/s). The file's
     TAI stamps less 19 s are GPS time; the packets' time base is 1980-01-06T00:00:00 GPS. On a 2014 stripmap
-    datatake the packets' own records agree with the precise orbit to 1.4 m."""
+    datatake the packets' own records agree with the precise orbit to 1.45 m rms (2.46 m at most)."""
     import re
     txt = open(path, 'rb').read().decode('utf-8', 'replace')
     recs = re.findall(r'<OSV>(.*?)</OSV>', txt, re.S)

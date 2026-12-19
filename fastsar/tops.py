@@ -106,6 +106,7 @@ class BurstFormer:
         self.tx = np.ascontiguousarray(meta['tx'], np.float64)
         self.rcv = np.ascontiguousarray(meta['rcv'], np.float64)
         self.ref = np.ascontiguousarray(meta['ref'], np.float64)
+        self.trop = meta.get('troposphere')        # the reader's removed delay: each block takes its own (plane())
         self.nfft = 1 << int(np.ceil(np.log2(upsample * K)))
         self.inv_dr = 2.0 * float(col['df']) * self.nfft / C
         self.kcyc = 2.0 * (float(col['fmin']) + (K // 2) * float(col['df'])) / C
@@ -176,6 +177,13 @@ class BurstFormer:
             ci = (np.arange(nb0) * a + (a - 1) / 2.0) * sp0
             cj = (np.arange(nb1) * b + (b - 1) / 2.0) * sp1
             cen = origin + ci[sel // nb1, None] * e1 + cj[sel % nb1, None] * e2
+            if self.trop is not None:
+                # the troposphere delay of each block of 256 pixels (a few tens of meters across, over which it
+                # changes by well under a millimeter) in place of the one the reader removed at mid swath: the
+                # block is formed where its echoes put it (io._troposphere_offset)
+                from .io import _troposphere_offset
+                off, los = _troposphere_offset(self.trop, self.tx, cen, self.rcv)
+                cen = cen + off[:, None] * los
             ia, jb = np.meshgrid((np.arange(a) - (a - 1) / 2.0) * sp0, (np.arange(b) - (b - 1) / 2.0) * sp1, indexing='ij')
             pat = ia.reshape(-1, 1) * e1 + jb.reshape(-1, 1) * e2
             if os.environ.get('FASTSAR_BEAM_GATE', '1') != '0':
@@ -295,7 +303,7 @@ def slc_burst(col, meta, points, *, ranges=None, backend='auto', bandwidth=None,
     S = _range_hamming(col['S'], range_hamming)
     pts = np.asarray(points, np.float64)
     img = backproject(S, meta['tx'], col['fmin'], col['df'], pts, rcv=meta['rcv'], ref=meta['ref'], backend=backend,
-                      window=False, beam=beam)
+                      window=False, beam=beam, troposphere=meta.get('troposphere'))
     lam = C / s1.F_CARRIER if wavelength is None else float(wavelength)
     R0 = _zero_doppler_range(meta, pts) if ranges is None else np.asarray(ranges, np.float64)
     img = img * np.exp(-4j * np.pi * R0 / lam)
@@ -736,6 +744,8 @@ def _reframe(col, meta, frame):
     m.update(tx=pos(meta['tx']), rcv=pos(meta['rcv']), origin=ob, R=Rb, srp_pulses=pos(meta['srp_pulses']))
     m['beam'] = dict(meta['beam'], d=rot(meta['beam']['d']))
     m['receive'] = dict(meta['receive'], vel=rot(meta['receive']['vel']))
+    if meta.get('troposphere') is not None:
+        m['troposphere'] = dict(meta['troposphere'], origin=ob, R=Rb)
     c = dict(col, ant=pos(col['ant']))
     return c, m
 

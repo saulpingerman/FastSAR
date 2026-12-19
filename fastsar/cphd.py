@@ -496,6 +496,8 @@ def _form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spa
         # referenced to |ant - c|, the range the factorized former assumes (not the bistatic half path, which differs
         # from it by a near constant 0.19 mm on ICEYE and limited the image to -52 dB at 7 cm resolution)
         ref_new = np.linalg.norm(ant - c, axis=1)
+        if meta.get('troposphere') is not None:       # a raw reader's: the grid center's own troposphere delay
+            ref_new = ref_new + float(io._troposphere_offset(meta['troposphere'], ant, c[None])[0][0])
         dref = ref_r - ref_new
         f = f0 + df * np.arange(K)
 
@@ -537,7 +539,8 @@ def _form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spa
         img = patches.form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1, e2, patch=pp, beam=beam, precision=precision,
                                   awin='none' if awin == 'uniform' else awin, amask=awin in ('taylor', 'uniform'),
                                   umax=1.0 + float(plan.get('azimuth_pad') or 0.0), backend=backend,
-                                  target_db=target_db, info=info, receive=meta.get('receive'))
+                                  target_db=target_db, info=info, receive=meta.get('receive'),
+                                  troposphere=meta.get('troposphere'))
         ksub = np.unique(np.linspace(0, P - 1, min(P, 513)).astype(np.int64))
 
         center_pulse = lambda pts: _center_pulse(beam, ksub, pts)

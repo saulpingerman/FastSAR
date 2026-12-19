@@ -144,6 +144,32 @@ def test_tops_focus(tops, backend):
         assert abs(np.angle(np.exp(1j * (ph - res[0][2])))) < 0.1 and rel > 0.95, (ph, rel)
 
 
+def test_tops_troposphere_per_block(tops):
+    """BurstFormer.plane takes each block's own troposphere delay in place of the one the reader removed at mid swath
+    (io._troposphere_offset on the block centers): a reader's record that had removed 0.5 m (one way) less than the
+    model gives at the pixels puts the target 0.5 m nearer in slant range, within 2 cm."""
+    from fastsar import tops as tp
+    col, meta = io.read_sentinel1(tops['path'], swath='IW2', burst=0, meta=True, height=h0, troposphere='model')
+    X = (tops['truth'][1] - meta['origin']) @ meta['R'].T
+    k = len(meta['tx']) // 2
+    u = (X - meta['tx'][k]) / np.linalg.norm(X - meta['tx'][k])
+    e1 = np.cross(u, [0.0, 0.0, 1.0])
+    e1 /= np.linalg.norm(e1)
+    e2 = np.cross([0.0, 0.0, 1.0], e1)                       # across, horizontal, away from the radar
+    sin_i = float(u @ e2)
+    got = []
+    for less in (0.0, 0.5):
+        m = dict(meta, troposphere=dict(meta['troposphere'], delay=meta['troposphere']['delay'] - 2 * less / 299792458.0))
+        f = tp.BurstFormer(col, m, backend='cpu', bandwidth=BAND)
+        o = X - 12.0 * e1 - 3.0 * e2
+        img = np.abs(f.plane(o, 97, 49, 0.25, 0.125, e1, e2))
+        i, j = np.unravel_index(np.argmax(img), img.shape)
+        fj = 0.5 * (img[i, j - 1] - img[i, j + 1]) / (img[i, j - 1] - 2 * img[i, j] + img[i, j + 1])
+        got.append(((j + fj) * 0.125 - 3.0) * sin_i)
+    print(f'  slant-range offsets {np.round(got, 3)} m')
+    assert abs(got[0]) < 0.05 and abs(got[1] - got[0] + 0.5) < 0.02
+
+
 def test_beam_weight_formula():
     """One pulse: the image with the beam window is the image without it times the window, divided by the antenna
     pattern, at each pixel's place in the beam; zero outside the band; the backends agree."""
@@ -393,6 +419,7 @@ def test_burst_former(tops, backend, precision, monkeypatch):
     if not _have(backend):
         pytest.skip(f'{backend} not available')
     col, meta = io.read_sentinel1(tops['path'], swath='IW2', burst=0, meta=True, height=h0, troposphere='model')
+    meta.pop('troposphere')                  # the kernels against each other (each block's troposphere: its own test)
     origin, nx, ny, spx, spy, e1, e2 = _ground_grid(meta, 200, 320, 10.0, 4.0)
     host = lambda a: a.get() if hasattr(a, 'get') else a
     f = ftops.BurstFormer(col, meta, backend=backend, bandwidth=BAND, precision=precision)
