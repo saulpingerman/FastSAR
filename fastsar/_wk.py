@@ -12,8 +12,8 @@ CuPy and the same element math compiled for the GPU), 'jax' and 'tpu' (one jitte
 
 Precision (stripmap_cpu.cpp's header): the phases that depend on one axis only come from the host in float64,
 modulo one cycle; the kernels evaluate the two-axis remainders, written without cancellation, in double; the JAX
-program evaluates them in float64 where the device has it and in float32 on a TPU (and with pdt='float32', which
-the tests use to measure the TPU's arithmetic on another device). Interpolation positions are an integer index and an
+program evaluates them in float32 with exact phase ramps on GPUs and TPUs (whose float64 is slow or absent) and in
+float64 on a CPU and for a float64 image (pdt= overrides, which the tests use to compare both on one device). Interpolation positions are an integer index and an
 offset of a few samples. Transforms and the image are complex64 for dtype 'float32' and complex128 for 'float64'.
 """
 import ctypes
@@ -729,8 +729,8 @@ def _jax_x64(on):
 
 
 def _jax(data, p, blocks, algorithm, nout, *, compressed, rwin, awin, umax, src, cdt, taps, pdt=None, device=None):
-    """The jax/tpu path. pdt: the float type of the two-axis remainders ('float64' where the device has it, else
-    'float32'); device: a JAX device (default JAX's default)."""
+    """The jax/tpu path. pdt: the float type of the two-axis remainders (default: 'float64' on a CPU and for a
+    complex128 image, else 'float32'); device: a JAX device (default JAX's default)."""
     import contextlib
     import jax
     import jax.numpy as jnp
@@ -741,7 +741,9 @@ def _jax(data, p, blocks, algorithm, nout, *, compressed, rwin, awin, umax, src,
     else:
         plat = device.platform
     if pdt is None:
-        pdt = 'float32' if plat == 'tpu' else 'float64'
+        # float64 where the device runs it at full rate (a CPU) or the image is float64; float32 with the exact
+        # ramps on GPUs and TPUs, whose float64 is slow or absent (within -127 dB of float64's image)
+        pdt = 'float64' if plat == 'cpu' or cdt == np.complex128 else 'float32'
     if pdt not in ('float32', 'float64'):
         raise ValueError("pdt: 'float32' or 'float64'")
     if cdt == np.complex128 and plat == 'tpu':

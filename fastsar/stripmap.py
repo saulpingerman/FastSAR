@@ -39,8 +39,9 @@ in backprojection and on Doppler bins in the frequency domain: -60 to -65 dB whe
 Backends and precision. omegak and rda run on 'cpu' (C++ kernels with OpenMP), 'cuda' (CuPy), 'jax' or 'tpu'
 (backend=, default 'auto'), in float32 (default) or float64 (dtype=). Phases (4 pi r fc/c reaches 10^8 rad) and
 interpolation positions are split: what depends on one axis comes from the host in float64, modulo one cycle, and
-the device computes small two-axis remainders, written without cancellation, in double on 'cpu' and 'cuda' and in
-float32 with exact phase ramps on a TPU (docs/precision.md).
+the device computes small two-axis remainders, written without cancellation, in double on 'cpu' and 'cuda' (and by
+JAX on a CPU or for dtype='float64') and in float32 with exact phase ramps by JAX on a GPU or TPU
+(docs/precision.md).
 """
 import contextlib
 from dataclasses import dataclass
