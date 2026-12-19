@@ -1116,7 +1116,9 @@ def test_tpu(spot, squinted, steep, monkeypatch):
     assert rel_db(quick._pfa(S, ant, f0, df, *grid, correct=False, backend='tpu'), quick._pfa(S, ant, f0, df, *grid, correct=False)) < -60
     ref = look(spot['path'], size=128, complex_image=True)
     monkeypatch.setattr(quick, 'AUTO_TPU_SAMPLES', 0)
-    out = fastsar.quicklook(spot['path'], size=128, complex_image=True)
+    import jax
+    with jax.default_device(jax.devices('tpu')[0]):        # (the module's other tests may hold JAX on its CPU, where
+        out = fastsar.quicklook(spot['path'], size=128, complex_image=True)     # 'auto' leaves the TPU by design)
     assert out['backend'] == 'tpu' and any("backend 'auto': formed on the TPU" in n for n in out['notes'])
     monkeypatch.setenv('FASTSAR_JAX_BLOCK_MB', '1')
     small = look(spot['path'], size=128, backend='tpu', complex_image=True)
