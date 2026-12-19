@@ -3,7 +3,7 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The date of a version is the day it
 was published on PyPI.
 
-## [0.5.0] - Unreleased
+## [0.5.0] - 2026-12-19
 
 FastSAR 0.5.0 is the candidate for the public API of 1.0. It draws the line around what is public, writes down what
 each kind of release may change ([docs/versioning.md](docs/versioning.md)), and settles the names and signatures
