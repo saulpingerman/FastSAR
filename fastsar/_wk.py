@@ -845,12 +845,13 @@ MIN_BLOCK = 32             # fewest output columns of a range block
 
 class Track:
     """A track given by antenna positions ant [P, 3] at times t [P]: a polynomial in time (least squares) of the
-    lowest degree from 3 to 7 that fits the positions to tol (1 micrometer), else of degree 7; the residual is
-    fit_residual_m and the degree deg. A low degree matters where the track is evaluated beyond the pulses (the
-    zero-Doppler times of a squinted collection, seconds away): a degree-7 fit extrapolated 4.6 times its half span
-    turned rounding into centimeters, while an orbit over a few seconds is a degree-4 polynomial to nanometers."""
+    lowest degree from 3 to 7 that fits the positions to tol (10 nanometers), else of degree 7; the residual is
+    fit_residual_m and the degree deg. The degree matters where the track is evaluated beyond the pulses (the
+    zero-Doppler times of a squinted collection, seconds away): extrapolated 4.6 half spans, a degree-7 fit turned
+    rounding into centimeters and a degree-3 fit of an orbit (3e-8 m within the span) was 36 micrometers off, while
+    degrees 4 and 5 stayed within 50 nanometers."""
 
-    def __init__(self, t, ant, deg=None, tol=1e-6):
+    def __init__(self, t, ant, deg=None, tol=1e-8):
         P = len(t)
         self.tc, self.ts = float(np.mean(t)), float(max(np.ptp(t) / 2, 1e-9))
         x = (np.asarray(t, np.float64) - self.tc) / self.ts
@@ -937,7 +938,7 @@ def _fit(track, T, eta_c, sin_s, half, win, nfit=1201, v=None):
     it))."""
     a = track.crossing(T, sin_s + half, eta_c)              # the look angle falls with time
     b = track.crossing(T, sin_s - half, eta_c)
-    out = dict(v=[], e0=[], r=[], T=[], rmax=[])
+    out = dict(v=[], e0=[], r=[], T=[], rmax=[], mt2=[])
     for k in range(len(T)):
         e = np.linspace(a[k], b[k], nfit)
         u = (track.sin_look(e, T[k][None])[:, 0] - sin_s) / half
@@ -965,6 +966,7 @@ def _fit(track, T, eta_c, sin_s, half, win, nfit=1201, v=None):
         out['r'].append(np.sqrt(c0 - v2 * t0 * t0))
         out['T'].append(b[k] - a[k])
         out['rmax'].append(np.sqrt(R2.max()))
+        out['mt2'].append(float(np.sum(w * t * t) / np.sum(w)))
     return {k: np.array(v) for k, v in out.items()}
 
 
@@ -1076,9 +1078,14 @@ def orbit_plan(p, ant, *, algorithm, velocity, target_db, block, height, awin, u
         eo_lo, eo_hi = flo['e0'][k] - flo['eta_c'][k], fhi['e0'][k] - fhi['eta_c'][k]
         sig = float((eo_hi - eo_lo) / (hi_r[k] - lo_r[k])) if hi_r[k] > lo_r[k] else 0.0
         # and of the fitted range from the true one (a fraction of a millimeter across a block, but tenths of a
-        # radian of the carrier at 2 degrees of squint)
-        ro_lo, ro_hi = flo['r'][k] - lo_r[k], fhi['r'][k] - hi_r[k]
-        rsig = float((ro_hi - ro_lo) / (hi_r[k] - lo_r[k])) if hi_r[k] > lo_r[k] else 0.0
+        # radian of the carrier at 2 degrees of squint). Under the block's velocity the fitted range departs by
+        # (V^2 - V_b^2) (tau^2 + <t^2>) / (2 r), tau the time from the aperture to the apex: the tau^2 part is the
+        # geometry's and is kept; the <t^2> part depends on how the image weights the aperture (window, antenna,
+        # the scene), is left out, and with the window's weights alone made a distributed scene 1 dB worse
+        ro = []
+        for f_, r_e in ((flo, lo_r[k]), (fhi, hi_r[k])):
+            ro.append(f_['r'][k] - r_e - grad * (r_e - centers[k]) * f_['mt2'][k] / (2 * r_e))
+        rsig = float((ro[1] - ro[0]) / (hi_r[k] - lo_r[k])) if hi_r[k] > lo_r[k] else 0.0
         sq = float(np.arcsin(np.clip(Vs * sin_s / v, -1, 1)))
         dt = float(r_ref0 * tq - rref * np.tan(sq) / v + e_off)
         hw = max(abs(centers[k] - lo_r[k]), abs(hi_r[k] - centers[k]))
