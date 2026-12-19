@@ -6,7 +6,8 @@ a container without a compiler, and with one):
 
 Forms an image of simulated point targets with the factorized, the polar format and the exact algorithm, resamples
 one, writes a CPHD file, reads it and processes it to a SICD and a SIDD, decodes a Sentinel-1 packet, forms a
-burst of a Sentinel-1 IW look-alike, and checks which shared objects the kernels came from. --no-compiler: fail if a
+burst of a Sentinel-1 IW look-alike and a map of an ALOS PALSAR ScanSAR look-alike, and checks that every kernel of
+fastsar/_build.py's KERNELS was loaded and which shared objects the kernels came from. --no-compiler: fail if a
 C++ compiler is on the path. --expect: the kernels must all be the native build or all prebuilt."""
 import argparse
 import os
@@ -92,6 +93,16 @@ def main(argv=None):
         peak = np.abs(s1).max() / np.median(np.abs(s1))
         print(f'form_sentinel1: {s1.shape} ground pixels, peak {peak:.0f} times the median')
         assert np.isfinite(s1).all() and peak > 100
+    # a two-beam ALOS PALSAR WB1 level 1.0 look-alike with four scatterers, formed burst by burst on a map grid (the
+    # ScanSAR kernel, scansar_cpu), in longitude and latitude, which needs no rasterio
+    with tempfile.TemporaryDirectory() as tmp:
+        tg = np.array([[0.0, 0.0, 0.0], [-4000.0, -900.0, 0.0], [4500.0, -500.0, 0.0], [1000.0, 1400.0, 0.0]])
+        sim.write_palsar_scansar(tmp, tg, np.ones(len(tg)), 40.79, -77.86, 351.0, heading=30.0, cycles=3)
+        ss = fastsar.form_scansar(tmp, spacing=(0.0024, 0.0018), crs='EPSG:4326', backend='cpu')['data']
+        ok = np.isfinite(ss)
+        peak = np.nanmax(ss) / np.nanmedian(ss)
+        print(f'form_scansar: {ss.shape} map pixels, {ok.mean():.0%} looked at, peak {peak:.0f} times the median')
+        assert ok.any() and peak > 3
 
     used = {name: (u['path'], u['level']) for name, u in _build.USED.items()}
     for name, (path, level) in sorted(used.items()):
