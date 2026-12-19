@@ -13,8 +13,8 @@ was published on PyPI.
   the residual curvature at every tile's worst corner to -48 dB; a count `k` or a pair `(kx, ky)` sets the layout.
   On the Umbra Panama collection the 5 by 3 tiles of `'auto'` come within -54.7 dB of the float64 reference
   (a single picture: -33.7 dB) and within the interferometric grade, the brightest scatterers' phase to
-  0.27 degrees and the amplitude ratio to 0.048 dB (99th percentiles), in about the time factorized
-  backprojection takes on a workstation GPU (0.98 against 0.93 s) and in half of it on the CPU. Every backend
+  0.27 degrees and the amplitude ratio to 0.048 dB (99th percentiles), in 0.8 of the time factorized
+  backprojection takes on a workstation GPU (0.58 against 0.73 s) and in about half of it on the CPU. Every backend
   forms the tiles: `cpu` and `cuda` from range profiles they make once for all of them, `cuda`, `jax` and `tpu`
   with the history kept on the device.
 - `form_image(..., pfa_read=...)`: the read of the corrected polar-format image at the scatterers' apparent

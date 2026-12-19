@@ -630,24 +630,26 @@ at 40 to 52 on its 48 threads; earlier, on a quieter machine, the single picture
 
 | Configuration | Error (dB) | CPU (s) | GPU, `cuda` (s) | GPU, `jax` (s) |
 |---|---|---|---|---|
-| One picture (the default) | -33.7 | 5.7 | 0.26 | 2.5 |
-| One picture, `pfa_read='kaiser'` | -34.0 | 6.6 | 0.30 | |
-| 3 by 3 tiles | -49.6 | 12.6 | 0.78 | 4.5 |
-| 4 by 3 tiles | -52.7 | 14.8 | 0.67 | |
-| 5 by 3 tiles (`'auto'`) | -54.7 | 19.4 | 0.98 | 5.8 |
-| Factorized backprojection, float32 | -60.0 | 31.2 | 0.93 | |
+| One picture (the default) | -33.7 | 5.7 | 0.21 | 1.6 |
+| One picture, `pfa_read='kaiser'` | -34.0 | 6.6 | 0.29 | |
+| 3 by 3 tiles | -49.6 | 12.6 | 0.51 | |
+| 4 by 3 tiles | -52.7 | 14.8 | 0.47 | |
+| 5 by 3 tiles (`'auto'`) | -54.7 | 19.4 | 0.58 | 3.9 |
+| Factorized backprojection, float32 | -60.0 | 31.2 | 0.73 | |
 
-On the GPU the 5 by 3 tiles of `'auto'` take about as long as factorized backprojection (0.98 against 0.93 s), at
--54.7 against -60.0 dB, and every layout from 3 by 3 on makes the grade of [precision.md](precision.md#polar-format-with-subimages).
-The 5 by 3 call spent 0.43 s on the host on the tiles' geometry, 0.21 s in the range stage (0.29 s with each tile
-weighting and transforming the history itself), 0.12 to 0.17 s putting the history and the shared profiles on the
-device, 0.08 s in the azimuth stage, 0.04 s in the range transform and 0.07 s in the read. The tiles' geometry has
-since been cut from 22 to 8 ms a tile, by fitting the displacement polynomial to apparent positions formed with a
-matrix product (the same positions to 1e-10 m), host work that should take about 0.3 s off that call. On the `jax` backend, the
-program a TPU runs, the 5 by 3 tiles take 5.8 s on the same GPU against 2.5 s for the single picture: 2.7 s in the
-range stage, which runs once per tile over the whole history, 1.4 s in the read and 0.56 s bringing the tiles to
-the host and blending them; the first call compiles for 13 s, once for all the tiles, which have one size. The
-`cpu` backend took 15 to 19 s for the 5 by 3 tiles against 31 s for factorized backprojection on the same threads.
+The `cuda` times come from one process that called each configuration in turn, four rounds, the shortest of the
+last three. On the GPU the 5 by 3 tiles of `'auto'` take 0.8 of the time of factorized backprojection (0.58 against
+0.73 s) at -54.7 against -60.0 dB, and every layout from 3 by 3 on makes the grade of
+[precision.md](precision.md#polar-format-with-subimages). Of the 5 by 3 call, 0.14 s go to the range stage (the call
+takes 0.63 s where each tile weights and transforms the history itself), 0.12 to 0.16 s to the tiles'
+geometry on the host, 0.09 to 0.14 s to putting the history and the shared profiles on the device, 0.04 s to the
+azimuth stage, 0.03 s to the range transform and 0.05 s to the read. The geometry is a fifth of the call: each tile
+fits its displacement polynomial to apparent positions formed by a matrix product (8 ms a tile; 22 ms by distances,
+which took 0.43 s of a call of 0.98 s in an earlier run). On the `jax` backend, the program a TPU runs, the 5 by 3
+tiles take 3.9 s on the same GPU against 1.6 s for the single picture; in an earlier run of 5.8 s, 2.7 s went to the
+range stage, which runs once per tile over the whole history, 1.4 s to the read and 0.56 s to bringing the tiles to
+the host and blending them. The first call compiles for 13 s, once for all the tiles, which have one size. The `cpu`
+backend took 15 to 19 s for the 5 by 3 tiles against 31 s for factorized backprojection on the same threads.
 
 On a TPU the tiles run as on the `jax` backend, with the TPU's transform lengths; this round has no TPU
 measurement. The single picture's stages took 1.39 to 1.49 s on a v6e ([On a TPU](#on-a-tpu)), 0.28 s of them in
