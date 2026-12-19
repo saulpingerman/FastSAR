@@ -194,6 +194,30 @@ Each still works through 0.x, with a `FastSARDeprecationWarning`, and stops work
   seconds: the window's 3 dB width was integrated numerically over 82 million points. It now comes from the closed
   form, with the same values; a Sentinel-1 burst's SICD writes in a tenth of a second.
 
+### Known issues
+
+- The first quick look of a process can stay on the host where the GPU would be faster. With `backend='auto'`,
+  `quicklook` forms a process's first cut on the CPU below 1e8 samples (`quick.AUTO_CUDA_FIRST_SAMPLES`), so that a
+  small cut does not wait for CuPy to load. Small cuts of time-of-arrival files fall below that: in the release
+  checks, a 1,024-pixel quick look of a 10,000-pulse cut of a Capella spotlight rewritten as TOA took 0.24 to 0.26 s
+  on the host of an L4 instance, against 0.09 s with `backend='cuda'`. Pass `backend='cuda'` for such cuts. A fix
+  is planned for 1.0.
+- The `tpu` backend holds the whole phase history in device memory: up to about 22 GB of float32 planes on a TPU
+  v6e and 9 GB on a v5e. A larger history raises `MemoryError`; the two Capella spotlights of the release checks
+  that did (50 and 52 GB of planes) form on the `cuda`, `jax` and `cpu` backends, which stream. Streaming on the
+  `tpu` backend is planned for 1.1.
+- In ALOS PALSAR ScanSAR mosaics, beam 5 can lie up to about 15 m along the track from its place. Against the
+  terrain it lies +15.0 m along the track on a WB1 scene held out for this release (ALPSRS157932900, 2009), +9.7 m
+  on the other held-out scene and +10.4 m on the development scene, where beams 1 to 4 lie 2 to 8 m along the
+  track. No corner reflector lies in beam 5 of these scenes. Whether the offset comes from FastSAR's timing or
+  Doppler centroid for that beam, or from the terrain reference, is not yet known. The cause is under diagnosis
+  for 1.0.
+- `precision='float16'` on the `cuda` backend (`ImageFormer`, `form_image`) checks each image for non-finite pixels
+  on the host, the check behind the new float32 fallback above. The cuda former already makes that check on the
+  device, so this second pass over the image only costs time: about 0.1 s for a 100-megapixel image (0.11 to
+  0.15 s for the 107-megapixel Panama image on a workstation). The release records' float16 times include it. The
+  check moves to the device in 1.0.
+
 ### Migrating from 0.4
 
 ```text

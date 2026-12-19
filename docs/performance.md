@@ -571,7 +571,10 @@ faster at every cut measured, 0.036 against 0.044 s at 4.7e5 samples and 0.075 a
 the first GPU quick look of a process, below `quick.AUTO_CUDA_FIRST_SAMPLES` (1e8 samples, where the device repays
 the import of CuPy, the context and the kernels: 0.65 against 0.30 s at 7.5e6 samples, 0.92 against 1.04 s at
 1.2e8). The CPU's side of both assumes a host like the L4's; on fewer or slower cores the device pays from
-smaller cuts.
+smaller cuts. A known issue of 0.5.0: small cuts of time-of-arrival files, which the read transforms whole, fall
+below the first-call threshold although the GPU repays its import there. A 1,024-pixel quick look of a 10,000-pulse
+cut of a Capella spotlight rewritten as TOA took 0.24 to 0.26 s on the L4's host against 0.09 s with
+`backend='cuda'`, which such cuts should pass until the fix planned for 1.0.
 
 `looks` costs its count: n by n looks read n by n times the samples and form as many images.
 

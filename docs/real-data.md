@@ -277,10 +277,18 @@ offset is in the vendor's metadata: Capella's SICD of this collection states an 
 0.01 m along the track), so a pixel projected through the SICD's model, as the comparison projects it, lands
 0.965 m nearer than the CPHD's geometry puts it. On Capella's 2024 files the two agree within millimeters (a
 spotlight and a sliding spotlight). The remaining 0.2 m in slant range and the 0.5 to 0.8 m along the track are
-not explained. Against Capella's own images, FastSAR's images of Capella moving beams lie within 5 m in the
-median over a scene (the four held-out stripmaps and sliding spotlights of the 0.4.1 release checks: 0.04 to
-0.12 m along the track and 0.01 to 4.4 m across it, constant over each scene to 0.15 to 0.3 m). A SICD of this collection now states the part the samples hold as its `ValidData`
-polygon (in pixels and in latitude and longitude), as every SICD whose image has pixels left 0 does.
+not explained. A SICD of this collection now states the part the samples hold as its `ValidData` polygon (in pixels
+and in latitude and longitude), as every SICD whose image has pixels left 0 does.
+
+Against Capella's own images, FastSAR's images of Capella moving beams lie within 5 m in the median over a scene
+when the troposphere delay the file states is kept (`troposphere=False`), as Capella's images evidently keep it:
+the two held-out moving beams of the 0.5.0 release checks lie 0.08 and 0.11 m along the track and 1.9 and 4.3 m
+across it from Capella's images. FastSAR's default (`troposphere='auto'`) removes the delay the file states, which
+moves the image across the track by the delay's projection on the ground, so the 5 m does not hold by default
+where that projection is large. A 2024 stripmap whose file states 16.06 ns (2.41 m of slant range) at 71.9 degrees
+of grazing lies 7.6 m across the track from Capella's image with the default (7.75 m predicted), as it did in
+0.4.1. With the default, the four held-out stripmaps and sliding spotlights of the 0.4.1 release checks lay 0.04
+to 0.12 m along the track and 0.01 to 4.4 m across it, constant over each scene to 0.15 to 0.3 m.
 
 ## ICEYE dwell spotlight
 
@@ -458,11 +466,24 @@ median of 130 tiles: +28, +16, +9, +7 and 0 m in beams 1 to 5 against a referenc
 local incidence, and +17, +6.5, +6.7, +5.9 and -1.8 m against one that models layover and foreshortening (beams 2
 to 4 then match the ionosphere within 1 m; the steep near-range relief of beam 1 still biases the reference). The two
 WB1 scenes held out for 0.4.0 lie +1.0 and 0.0 m along and +9.3 and +11.5 m across the track (+17.3 and +23.2 m in
-the nearest beam) from the shaded terrain. FastSAR's PALSAR ScanSAR mosaics therefore lie within 15 m along and 35 m
-across the track of the terrain in the median of each beam at 50 m pixels, and within 10 m of surveyed reflectors.
+the nearest beam) from the shaded terrain. FastSAR's PALSAR ScanSAR mosaics therefore lie within about 15 m along
+and 35 m across the track of the terrain in the median of each beam at 50 m pixels (with the two exceptions below),
+and within 10 m of surveyed reflectors.
 Against JAXA's level 1.5 images (zero height) they lie 41 m west and 25 to 31 m south in the median, the
 along-track part running from +75 m to -25 m across the 2008 swath; JAXA gives 70 m rms for the geometric accuracy
 of its ScanSAR products. The azimuth pattern model fits the looks to 0.2 to 0.6 dB in every beam.
+
+Two limits of the measurement, and one offset not yet explained, from the two WB1 and two WB2 scenes held out for
+0.5.0. First, over steep relief the shaded reference biases the across-track check: on ALPSRS103522900 (2008) beam
+1 lies +45.6 m across the track against the shaded terrain and +20.9 m against the reference that models layover,
+while the scene's Rosamond reflectors (in beam 4) lie +2.3 m along and +5.0 m across the track, about the
+ionosphere's share. Second, a featureless scene gives the comparison nothing to hold on to: on a WB2 scene of flat
+Amazon forest and rivers (ALPSRS056383650, 2.1 S, 64.0 W) none of 30 tiles correlates with JAXA's WB2 level 1.5
+image, and only 21 tiles with the terrain, where the other WB2 scene gave 197 and 122. The offset not yet explained
+is beam 5's along the track: +15.0 m on ALPSRS157932900 (2009), +9.7 m on ALPSRS103522900 and +10.4 m on the
+development scene, where beams 1 to 4 lie 2 to 8 m along the track. No corner reflector lies in beam 5 of these
+scenes, so whether FastSAR's timing or Doppler centroid for that beam or the terrain reference is the cause is not
+known; it is under diagnosis for 1.0 (a known issue of 0.5.0).
 
 WB2. The 28 MHz ScanSAR mode reads and forms the same way (five beams in bursts of 480 to 698 lines, sampled at
 32 MHz). Two WB2 scenes were checked: ALPSRS218884000 (2010, mostly sea off southern Peru) and ALPSRS055654050
