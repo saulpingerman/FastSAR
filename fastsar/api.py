@@ -20,9 +20,9 @@ Backends for factorized backprojection (the same plan, filters and float64 geome
     'auto' tpu if JAX reports a TPU, else cuda if CuPy reports a GPU, else cpu
 
 Polar format (algorithm='pfa') runs the stages of fastsar.quick on every backend, and its 'auto' is chosen by the
-size of the history, from measured times (_pfa_auto): a GPU from a few hundred thousand samples on (from 1e8 in a
-process whose CUDA stages have not yet run), and on a TPU host the host's cores, which formed every polar-format
-image measured faster than the TPU, below quick.AUTO_TPU_SAMPLES.
+size of the history, from measured times (_pfa_auto): a GPU where the quick look's model of each path's time puts it
+first (in a process whose CUDA stages have not yet run, where it also repays the device's start), and on a TPU host
+the host's cores, which formed every polar-format image measured faster than the TPU, below quick.AUTO_TPU_SAMPLES.
 
 ref [P]: the range (one way) each pulse's samples are referenced to, when it is not |ant| (a bistatic collection's
 half path, a vendor's reference point); both algorithms honor it (polar format re-references the samples to |ant|).
@@ -331,14 +331,13 @@ def _jax_image(re, im, scale, check):
         if not _FINITE_PEAK:
             import jax
             import jax.numpy as jnp
-            _FINITE_PEAK.append(jax.jit(lambda a, b: (jnp.isfinite(a).all() & jnp.isfinite(b).all(),
-                                                      jnp.maximum(jnp.abs(a).max(), jnp.abs(b).max()))))
-        ok, peak = _FINITE_PEAK[0](re, im)
-        finite = bool(ok)
-        if finite:
-            m = np.full(1, peak, np.dtype(re.dtype))
-            with np.errstate(over='ignore', invalid='ignore'):   # (the image's own product warns where it overflows)
-                finite = bool(np.isfinite(((m + 1j * m) * scale).astype(np.complex64)).all())
+            # one number comes to the host: the largest part, or inf where a part is not finite
+            _FINITE_PEAK.append(jax.jit(lambda a, b: jnp.where(
+                jnp.isfinite(a).all() & jnp.isfinite(b).all(), jnp.maximum(jnp.abs(a).max(), jnp.abs(b).max()),
+                jnp.inf)))
+        m = np.asarray(_FINITE_PEAK[0](re, im)).astype(np.dtype(re.dtype)).reshape(1)
+        with np.errstate(over='ignore', invalid='ignore'):       # (the image's own product warns where it overflows)
+            finite = bool(np.isfinite(m).all() and np.isfinite(((m + 1j * m) * scale).astype(np.complex64)).all())
     return ((np.asarray(re) + 1j * np.asarray(im)) * scale).astype(np.complex64), finite
 
 
