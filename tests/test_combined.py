@@ -380,10 +380,9 @@ def test_slant_products_beyond_the_period(short_period, backend, request):
 
 def test_auto_backend_counts_the_cut_of_a_toa_file(swath, monkeypatch, request):
     """The quick look's backend='auto' goes by the work of the cut: an FX file's pulses by the samples it keeps, a
-    TOA file's pulses by the samples of their whole vectors, which its read converts and transforms (0.5.0; until
-    then the FX file's count, which kept a TOA quick look on the host of a GPU machine where the GPU forms it
-    faster). The cut itself and the picture are the FX file's. form_image's polar format goes by the history it is
-    given."""
+    TOA file's also by the samples of their whole vectors, which its read converts and transforms (0.5.0 counted
+    those alone, 0.4 the FX file's count; the TPU's threshold still counts so). The cut itself and the picture are
+    the FX file's. form_image's polar format goes by the history it is given."""
     from fastsar import api
     request.getfixturevalue('jax_cpu')
     s = swath
@@ -396,8 +395,7 @@ def test_auto_backend_counts_the_cut_of_a_toa_file(swath, monkeypatch, request):
     with monkeypatch.context() as mp:                                   # a TPU host without a GPU
         mp.setattr(quick, '_tpu_host', lambda: True)
         mp.setattr(api, 'available_backends', lambda: ['tpu', 'cpu'])
-        mp.setattr(quick, 'AUTO_CUDA_SAMPLES', 10 ** 15)
-        mp.setattr(quick, 'AUTO_CUDA_FIRST_SAMPLES', 10 ** 15)
+        mp.setattr(quick, '_cupy_installed', lambda: False)
         whole = (a['cut']['pulses'][1] - a['cut']['pulses'][0]) * int(
             io._open_cphd(s['toa']).cphd_meta.Data.Channels[0].NumSamples)
         assert whole > count
@@ -419,10 +417,9 @@ def test_auto_backend_counts_the_cut_of_a_toa_file(swath, monkeypatch, request):
 
 @pytest.mark.cuda
 def test_auto_takes_a_toa_file_to_the_gpu(swath, monkeypatch):
-    """From the thresholds on, 'auto' forms a TOA file's quick look on the GPU, which then transforms the file's
-    own vectors itself: the FX file's picture."""
-    monkeypatch.setattr(quick, 'AUTO_CUDA_SAMPLES', 1)
-    monkeypatch.setattr(quick, 'AUTO_CUDA_FIRST_SAMPLES', 1)
+    """Where the model puts the GPU first (here a host made slow), 'auto' forms a TOA file's quick look on the GPU,
+    which then transforms the file's own vectors itself: the FX file's picture."""
+    monkeypatch.setattr(quick, 'AUTO_HOST_BASE', float('inf'))
     a = fastsar.quicklook(swath['fx'], size=128, complex_image=True)
     b = fastsar.quicklook(swath['toa'], size=128, complex_image=True)
     assert a['backend'] == b['backend'] == 'cuda' and not any('converted on the host' in n for n in b['notes'])

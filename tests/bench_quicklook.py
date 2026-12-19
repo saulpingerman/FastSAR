@@ -29,12 +29,12 @@ before the file's sizes. --program: the JAX program of 0.3.0 (FASTSAR_PFA_PROGRA
 --device-mb holds the device paths to that many megabytes (FASTSAR_CUDA_BLOCK_MB, FASTSAR_JAX_BLOCK_MB), to see a
 smaller device's blocks and what it keeps on the host.
 
-The JSON also holds what backend='auto' takes for each cut and the thresholds it used (quick.AUTO_CUDA_SAMPLES,
-quick.AUTO_CUDA_FIRST_SAMPLES, quick.AUTO_TPU_SAMPLES), so the crossover between the host's cores and a device can
-be read off the two backends' times by the cut's samples. --fresh N: then, for each backend and size, N new
+The JSON also holds what backend='auto' takes for each cut, the model's seconds for it (quick._seconds: host, warm
+GPU, the GPU's start) and the model's constants (quick.AUTO_HOST_*, AUTO_CUDA_*, AUTO_TPU_SAMPLES), so the model can
+be checked against the two backends' times by the cut's work. --fresh N: then, for each backend and size, N new
 processes that each import fastsar and make one quick look to the PNG (`fresh`: the seconds of that look, which on
 cuda include importing CuPy, making the context and loading the kernels; and of the import): the first look of a
-process, which quick.AUTO_CUDA_FIRST_SAMPLES is for.
+process, which quick.AUTO_CUDA_START is for.
 """
 import argparse
 import json
@@ -71,10 +71,12 @@ def main():
             backends.append(quick._backend(b))
         except ValueError as e:
             print(f'{b}: skipped ({e})')
+    from fastsar import io
+    head = io._open_cphd(a.cphd).cphd_meta                   # a TOA file's read transforms whole vectors (_cut_work)
+    stored = int(head.Data.Channels[0].NumSamples) if str(head.Global.DomainType) == 'TOA' else 0
     doc = dict(script='bench_quicklook', cphd=os.path.basename(a.cphd), fastsar=fastsar.__version__, python=sys.version.split()[0],
                machine=platform.machine(), cpus=os.cpu_count(), threads=quick._workers(), repeat=a.repeat,
-               auto=dict(AUTO_CUDA_SAMPLES=quick.AUTO_CUDA_SAMPLES, AUTO_CUDA_FIRST_SAMPLES=quick.AUTO_CUDA_FIRST_SAMPLES,
-                         AUTO_TPU_SAMPLES=quick.AUTO_TPU_SAMPLES),
+               auto={k: getattr(quick, k) for k in dir(quick) if k.startswith('AUTO_')},
                results=[])
     on_jax = [b for b in backends if b in ('jax', 'tpu')]
     if on_jax:
@@ -236,11 +238,13 @@ def main():
                             best = out['timing']
                     cut = out['cut']
                     P, K = cut['pulses'][1] - cut['pulses'][0], cut['samples'][1] - cut['samples'][0]
+                    vectors = P * stored
                     row.update(seconds=round(min(ts), 4), seconds_median=round(float(np.median(ts)), 4),
                                stages={k: round(float(v), 4) for k, v in best.items()}, picture=list(out['display'].shape),
                                pixel_m=round(out['pixel'], 4), history=[P, K], samples=P * K,
                                megabytes_read=round(cut['signal_bytes'] / 1e6, 1), formed_on=out['backend'],
-                               auto_takes=quick._auto(P * K), kept_on_host=[n for n in out['notes'] if 'kept on the host' in n])
+                               auto_takes=quick._auto(P * K, None, vectors), auto_model=quick._seconds(P * K, vectors),
+                               kept_on_host=[n for n in out['notes'] if 'kept on the host' in n])
                     if backend == 'cuda':
                         row['plans'] = dict(first_call=plans(m0, m1), later_calls=plans(m1))
                     if backend != 'cpu' and out['backend'] == backend:

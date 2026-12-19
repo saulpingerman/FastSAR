@@ -20,9 +20,9 @@ Backends for factorized backprojection (the same plan, filters and float64 geome
     'auto' tpu if JAX reports a TPU, else cuda if CuPy reports a GPU, else cpu
 
 Polar format (algorithm='pfa') runs the stages of fastsar.quick on every backend, and its 'auto' is chosen by the
-size of the history, from measured times (_pfa_auto): a GPU from a few hundred thousand samples on (from 1e8 in a
-process whose CUDA stages have not yet run), and on a TPU host the host's cores, which formed every polar-format
-image measured faster than the TPU, below quick.AUTO_TPU_SAMPLES.
+size of the history, from measured times (_pfa_auto): a GPU where the quick look's model of each path's time puts it
+first (in a process whose CUDA stages have not yet run, where it also repays the device's start), and on a TPU host
+the host's cores, which formed every polar-format image measured faster than the TPU, below quick.AUTO_TPU_SAMPLES.
 
 ref [P]: the range (one way) each pulse's samples are referenced to, when it is not |ant| (a bistatic collection's
 half path, a vendor's reference point); both algorithms honor it (polar format re-references the samples to |ant|).
@@ -322,6 +322,31 @@ def _to_host(dev):
     host = np.frombuffer(mem, np.complex64, dev.size).reshape(dev.shape)
     dev.get(out=host)
     return host
+
+
+_FINITE_PEAK = []
+
+
+def _jax_image(re, im, scale, check):
+    """The host image of a JAX program's real and imaginary parts [nx, ny] (device arrays) and the history's scale:
+    (image complex64, finite). finite (check True): whether every pixel of that image is finite, tested on the
+    device before the parts come to the host, with the verdict a test of the host image gives (in 0.5.0
+    np.isfinite over the image, 0.1 to 0.15 s per 100 Mpixels on one core): the parts are all finite, and the
+    largest of them times the scale, by the image's own arithmetic, does not overflow (the rounding of a product is
+    monotonic, so no smaller part's does). None where check is False."""
+    finite = None
+    if check:
+        if not _FINITE_PEAK:
+            import jax
+            import jax.numpy as jnp
+            # one number comes to the host: the largest part, or inf where a part is not finite
+            _FINITE_PEAK.append(jax.jit(lambda a, b: jnp.where(
+                jnp.isfinite(a).all() & jnp.isfinite(b).all(), jnp.maximum(jnp.abs(a).max(), jnp.abs(b).max()),
+                jnp.inf)))
+        m = np.asarray(_FINITE_PEAK[0](re, im)).astype(np.dtype(re.dtype)).reshape(1)
+        with np.errstate(over='ignore', invalid='ignore'):       # (the image's own product warns where it overflows)
+            finite = bool(np.isfinite(m).all() and np.isfinite(((m + 1j * m) * scale).astype(np.complex64)).all())
+    return ((np.asarray(re) + 1j * np.asarray(im)) * scale).astype(np.complex64), finite
 
 
 def _gate_plan(ant, ref, fmin, df, K, nx, ny, spx, spy, e1, e2):
@@ -679,16 +704,20 @@ class ImageFormer:
         """S [P, K] complex phase history (numpy, or cupy on the cuda backend), or former.stage(S) -> complex64
         image [nx, ny]. At precision='float16' an image that overflows the half range (non-finite pixels with the
         history scaled to its peak: sums of many pulses and samples on a bright scene) is formed again at float32 on
-        the same backend, and former.fallback says so."""
+        the same backend, and former.fallback says so. The pixels are tested on the device, not on the host: the
+        cuda former tests its image itself (and raises), and the jax and tpu programs' parts are tested before they
+        come to the host (_jax_image)."""
         if self.precision != 'float16':
-            return self._form_image(S)
+            return self._form_image(S)[0]
         try:
-            img = self._form_image(S)
+            img, finite = self._form_image(S)
         except ValueError as e:                     # (the cuda former's own check, after a second scaling)
             if 'overflowed the half range' not in str(e):
                 raise
-            img = None
-        if img is not None and bool(np.isfinite(img).all()):
+            img, finite = None, False
+        if finite is None:                          # (a path not tested on its device: the host's test)
+            finite = bool(np.isfinite(img).all())
+        if finite:
             return img
         if isinstance(S, _Staged):
             raise ValueError(f"{self.backend}: the float16 image overflowed the half range (non-finite pixels with the "
@@ -709,6 +738,11 @@ class ImageFormer:
         return self._f32
 
     def _form_image(self, S):
+        """-> (image, finite): finite True or False where the device tested the image's pixels (at float16: the
+        cuda former raises for a non-finite image, so its images are finite; the jax and tpu parts, _jax_image),
+        None where it did not."""
+        # the cuda former at float16 tests its image on the device and raises where a pixel is not finite
+        cuda_finite = True if self.precision == 'float16' else None
         staged = S if isinstance(S, _Staged) else None
         if staged is None and self.range_gate is not None:
             S = self._gate(S)                                      # windowed and checked there; on the device for cuda
@@ -724,7 +758,7 @@ class ImageFormer:
                         _mem.cuda_release()
                         self.range_gate['note'] += ('; the gated history left the GPU for the former, which streams it '
                                                     'from the host (device memory)')
-                return _to_host(self._form(S))
+                return _to_host(self._form(S)), cuda_finite
             staged = _Staged(S, None, None, None, None)            # the host history as the former takes it
         if self.backend == 'cuda' and staged is None and not type(S).__module__.startswith('cupy'):
             # a host history is windowed and checked on the device as its row blocks are uploaded (two passes over
@@ -734,7 +768,7 @@ class ImageFormer:
             if S.shape != (self.P, self.K):
                 raise ValueError(f'phase history must be {(self.P, self.K)}, got {S.shape}')
             _check_history(S, finite=False)
-            return _to_host(self._form(S, window=(self.wp, self.wk) if self.window else None, check=True))
+            return _to_host(self._form(S, window=(self.wp, self.wk) if self.window else None, check=True)), cuda_finite
         if self.backend == 'jax' and (staged is None or staged.hre is None):
             # a history whose planes do not fit on the device is streamed from host memory, decided before the host
             # copy that windows it (the stream windows it block by block)
@@ -744,9 +778,9 @@ class ImageFormer:
                 return self._stream(staged.S, raw=False) if staged is not None else self._stream(S, raw=True)
         S = staged.S if staged is not None else self._host(S)
         if self.backend == 'cuda':
-            return _to_host(self._form(S))                                        # a host S may stream (ffbp_cuda)
+            return _to_host(self._form(S)), cuda_finite                           # a host S may stream (ffbp_cuda)
         if self.backend == 'cpu':
-            return self._form(S).astype(np.complex64, copy=False)
+            return self._form(S).astype(np.complex64, copy=False), None
         import jax
         from . import ffbp2
         runtime_error = _jax_runtime_error()
@@ -802,7 +836,7 @@ class ImageFormer:
         if why is not None:
             hre = him = None
             return self._stream(S, raw=False, why=why)
-        return ((np.asarray(re) + 1j * np.asarray(im)) * scale).astype(np.complex64)
+        return _jax_image(re, im, scale, self.precision == 'float16')
 
     def memory(self):
         """What full speed needs on this former's device and what is free: dict(backend, needed, available,
@@ -948,7 +982,7 @@ class ImageFormer:
         takes it: windowed and checked): the first level reads it in blocks of pulses, each uploaded once per pass
         for a group of first-level children (ffbp2.stream_layout), the planes as prepare makes them; the groups'
         outputs go through the later levels on the device. Device memory that runs short halves the groups, then
-        the blocks; where one block and one child do not fit, MemoryError."""
+        the blocks; where one block and one child do not fit, MemoryError. -> (image, finite) as _jax_image."""
         if raw:
             S = self._raw(S)
         elif S.shape != (self.P, self._Kf):
@@ -999,7 +1033,8 @@ class ImageFormer:
 
     def _stream_form(self, S, win, scale, lay, n, cb):
         """_stream's passes: the host fills the next block (on all cores, on a worker thread) while the device forms
-        the one before; on a GPU three host buffers take turns, each refilled once the device holds its last block."""
+        the one before; on a GPU three host buffers take turns, each refilled once the device holds its last block.
+        -> (image, finite) as _jax_image."""
         import jax
         import jax.numpy as jnp
         from concurrent.futures import ThreadPoolExecutor
@@ -1046,7 +1081,7 @@ class ImageFormer:
                 del carry, z, c0p, slp
             re, im = jax.block_until_ready(st['assemble'](tuple(q[0] for q in parts), tuple(q[1] for q in parts)))
         del parts
-        return ((np.asarray(re) + 1j * np.asarray(im)) * scale).astype(np.complex64)
+        return _jax_image(re, im, scale, self.precision == 'float16')
 
     def _next_win_cap(self):
         """The next, halved cap on the samples in a level kernel's pulse block (pulses by band window), starting from
@@ -1167,14 +1202,15 @@ def _pfa_stages(backend, support, samples=None):
 
 def _pfa_auto(samples):
     """backend='auto' for polar format: the backend that forms an image from a history of `samples` samples soonest,
-    by the thresholds of quick._auto, which were measured on these stages (form_image's polar format and the quick
-    look run the same ones; quick.py states the measurements by its AUTO_ constants).
+    by the model of quick._auto, which was fitted to these stages (form_image's polar format and the quick look run
+    the same ones; quick.py states the measurements by its AUTO_ constants). The history is in memory here, not in a
+    file: the model, fitted to quick looks of files, stands in for this case unmeasured.
 
-    A GPU (where CuPy has one) from quick.AUTO_CUDA_SAMPLES (5e5) on, in a process whose CUDA stages have run; a
-    process's first call pays for CuPy's import, the context and the kernels' load, which a GPU repays from
-    quick.AUTO_CUDA_FIRST_SAMPLES (1e8). Measured on a g2-standard-32 (an L4 beside 32 vCPUs): the L4 was the faster
-    at every cut from 4.7e5 samples on; the Panama image (2.2e8 samples) takes 0.62 s on it and 2.9 s on the host's
-    cores.
+    A GPU (where CuPy has one) where the model's host time exceeds the started GPU's (every size measured), and in a
+    process whose CUDA stages have not run where it also repays the device's start (CuPy's import, the context and
+    the kernels' load: from about 4.4e7 samples, 3.2e7 with CuPy imported, on the workstation the model was fitted
+    on; a process's earlier host calls count toward it). The Panama image (2.2e8 samples) takes 0.62 s on an L4
+    (g2-standard-32) and 2.9 s on its host's cores.
 
     On a TPU host the host's cores below quick.AUTO_TPU_SAMPLES (4e9), the TPU from there. The release records and
     the TPU measurements of 0.3.1 (docs/performance.md, 'On a TPU'), later calls, history in memory to the complex

@@ -63,6 +63,26 @@ was published on PyPI.
   to -70.9 dB. A scatterer just beyond a gate now leaves its sidelobes in the picture as exact backprojection has
   them (-48.9 dB of its peak against -49.5 dB; 0.5.0 -52.7 dB). The quick look keeps 0.5.0's raster and polynomial.
 
+### Fixed
+
+- `quicklook(backend='auto')` chooses by cost. It takes the path that ends the quick look soonest, by a model of
+  each path's seconds fitted to measured quick looks ([performance](docs/performance.md#quick-look)). The model
+  counts the cut's samples, and for a time-of-arrival file also the samples of the whole vectors its read
+  transforms. A process that has not started the GPU also pays the device's start: 0.37 s on the workstation
+  measured, 0.27 s where CuPy is already imported. When a process keeps forming cuts on the host that the started
+  GPU would form faster, it moves to the GPU once their excess reaches that start. 0.5.0 kept a process's first
+  quick look on the host below 1e8 samples, and every later one too while the GPU had not started. On the
+  measured cuts, the model took the faster path in all 42 cases against 36 for the rule of 0.5.0, whose worst
+  miss cost 0.36 s. A process making repeated 1,024-pixel looks of a TOA cut (0.27 s each on the host, 0.06 s on
+  the GPU) now moves to the GPU at its second look. `form_image(algorithm='pfa', backend='auto')` uses the same
+  model. `quick.AUTO_CUDA_SAMPLES` and `quick.AUTO_CUDA_FIRST_SAMPLES` are gone; `quick.AUTO_HOST_*` and
+  `quick.AUTO_CUDA_*` hold the model.
+- `precision='float16'` no longer checks each image for non-finite pixels on the host. The cuda former's own
+  check on the device stands, and the jax and tpu backends check their image's parts on the device before they
+  come to the host. The float32 fallback works as before, and the images are bit for bit those of 0.5.0. On the
+  107-megapixel Panama image a cuda float16 call took 0.62 s instead of 0.74 s on a workstation's GPU. In the
+  0.5.0 records the host check was about 20% of the call on an H100, 11% on an A100 and 5% on an L4.
+
 ## [0.5.0] - 2026-12-19
 
 FastSAR 0.5.0 is the candidate for the public API of 1.0. It draws the line around what is public, writes down what

@@ -646,15 +646,47 @@ once for good, which the driver keeps in `~/.nv/ComputeCache`
 ([algorithms.md](algorithms.md#polar-format)). Those are about 26 lengths; a machine whose cache holds none of them
 pays 25 to 160 ms for each when it first needs it, about 1.5 s in all, and later processes find them there.
 
-`backend='auto'` takes the CPU for a cut below `quick.AUTO_CUDA_SAMPLES` (5e5 samples: on the L4 the GPU was the
-faster at every cut measured, 0.036 against 0.044 s at 4.7e5 samples and 0.075 against 0.10 s at 7.5e6) and, for
-the first GPU quick look of a process, below `quick.AUTO_CUDA_FIRST_SAMPLES` (1e8 samples, where the device repays
-the import of CuPy, the context and the kernels: 0.65 against 0.30 s at 7.5e6 samples, 0.92 against 1.04 s at
-1.2e8). The CPU's side of both assumes a host like the L4's; on fewer or slower cores the device pays from
-smaller cuts. A known issue of 0.5.0: small cuts of time-of-arrival files, which the read transforms whole, fall
-below the first-call threshold although the GPU repays its import there. A 1,024-pixel quick look of a 10,000-pulse
-cut of a Capella spotlight rewritten as TOA took 0.24 to 0.26 s on the L4's host against 0.09 s with
-`backend='cuda'`, which such cuts should pass until the fix planned for 1.0.
+`backend='auto'` takes the path that ends the quick look soonest, by a model of each path's seconds from the
+work of the cut (the `quick.AUTO_HOST_*` and `quick.AUTO_CUDA_*` constants). The model counts the cut's pulses by its
+samples, and for a time-of-arrival file also the samples of the cut's whole vectors, which its read converts and
+transforms however little of the band the cut keeps. A process that has not started the GPU also pays the
+device's start. That is 0.37 s beyond a first look on the host where CuPy is not yet imported (its import 0.10 s,
+the driver 0.06 s, the context 0.11 s, the kernels and the cuFFT library 0.02 s, the first pinned buffers and
+reads), and 0.27 s where it is. Once the quick look's CUDA stages have run, the start is paid.
+
+The model was fitted on a workstation (an RTX PRO 6000 Blackwell beside 8 threads of a Threadripper PRO 7965WX,
+files in the page cache). The data were fresh processes of three calls each, on cuts of 1.1e5 to 4.5e8 samples of
+a Capella spotlight, as an FX file and with 10,000 of its pulses rewritten as TOA. Seconds from the file to the
+picture, host / GPU:
+
+| Cut | First look of a process | Later look |
+|---|---|---|
+| FX, 7.0e6 samples (1,024 pixels) | 0.20 / 0.48 | 0.11 / 0.03 |
+| FX, 2.8e7 samples (2,048 pixels) | 0.40 / 0.51 | 0.31 / 0.04 |
+| FX, 7.3e7 samples (3,304 pixels) | 0.81 / 0.54 | 0.67 / 0.07 |
+| TOA, 5.7e7 samples of whole vectors (512 pixels) | 0.26 / 0.54 | 0.14 / 0.04 |
+| TOA, 1.1e8 samples of whole vectors (1,024 pixels) | 0.37 / 0.55 | 0.27 / 0.06 |
+| TOA, 2.3e8 samples of whole vectors (2,048 pixels) | 0.70 / 0.62 | 0.59 / 0.11 |
+
+Over the 14 cuts, each as a first look with CuPy imported or not and as a later one, the model took the faster path
+all 42 times. The rule of 0.5.0 took the slower one 6 times, up to 0.36 s slower. That rule was the GPU from 5e5
+samples, and from 1e8 before the process had started it. Its worst case was the FX cut of 7.3e7 samples as a first
+look with CuPy already imported: 0.81 s on the host against 0.45 s on the GPU. On the workstation a first look
+goes to the GPU from about 4.4e7 samples of an FX cut (3.2e7 with CuPy imported). A TOA cut goes earlier: its whole
+vectors cost 1.5 ns a sample on the host and 0.3 ns on the GPU. A started GPU takes every cut; it was as fast as the
+host or faster from the smallest.
+
+A single quick look goes where it ends sooner, so a first look that the host forms faster stays there. A process
+that keeps making such looks adds up what they cost on the host beyond the started GPU. Once that sum reaches the
+start, the process takes the GPU, and it then pays at most about the start more than the better choice would.
+0.5.0 kept every look of such a process on the host. This was the known issue of 0.5.0: on the host of an L4
+instance, 1,024-pixel quick looks of 10,000-pulse cuts of two Capella spotlights rewritten as TOA took 0.24 to
+0.26 s against 0.09 s on the GPU, at the second call as at the first.
+
+The host's side of the model assumes 8 threads, as measured. Fewer threads are slower (as the workers to the power
+-0.6, measured between 4 and 8). The model is not extrapolated to more threads, so on a larger host it takes the
+GPU a little early. The start depends on the machine's disk and driver: the L4 instance's first looks implied
+0.38 to 0.53 s.
 
 `looks` costs its count: n by n looks read n by n times the samples and form as many images.
 

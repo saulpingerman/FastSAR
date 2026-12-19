@@ -139,10 +139,11 @@ def test_program_choice(scene, monkeypatch, request):
 
 def test_auto_takes_the_host_on_a_tpu_host(scene, monkeypatch, request):
     """form_image(algorithm='pfa', backend='auto') chooses by the history's size (api._pfa_auto, the quick look's
-    measured thresholds): on a TPU host the host's cores below quick.AUTO_TPU_SAMPLES (they formed every measured
-    polar-format image faster than the TPU) and the TPU from there; where CuPy has a GPU, the GPU from
-    AUTO_CUDA_SAMPLES on in a process whose CUDA stages have run and from AUTO_CUDA_FIRST_SAMPLES before. On JAX's
-    CPU, a machine that reports a TPU forms the history on the host's cores, the cpu backend's image bit for bit."""
+    measured model): on a TPU host the host's cores below quick.AUTO_TPU_SAMPLES (they formed every measured
+    polar-format image faster than the TPU) and the TPU from there; where CuPy has a GPU, the GPU from where the
+    model's host time exceeds the warm GPU's in a process whose CUDA stages have run, and from where it repays the
+    device's start before (quick._crossover). On JAX's CPU, a machine that reports a TPU forms the history on the
+    host's cores, the cpu backend's image bit for bit."""
     import sys
     import types
     from fastsar import api, quick
@@ -153,8 +154,7 @@ def test_auto_takes_the_host_on_a_tpu_host(scene, monkeypatch, request):
         mp.setattr(quick, '_tpu_host', lambda: True)
         mp.setattr(api, 'available_backends', lambda: ['tpu', 'cpu'])
         mp.setattr(api, '_default_device_platform', lambda jax: None)   # a TPU host: JAX's device is the TPU
-        mp.setattr(quick, 'AUTO_CUDA_SAMPLES', 10 ** 15)
-        mp.setattr(quick, 'AUTO_CUDA_FIRST_SAMPLES', 10 ** 15)
+        mp.setattr(quick, '_cupy_installed', lambda: False)
         assert api._pfa_stages('auto', 'union', quick.AUTO_TPU_SAMPLES - 1) == 'cpu'
         assert api._pfa_stages('auto', 'union', quick.AUTO_TPU_SAMPLES) == 'tpu'
         assert api._pfa_stages('auto', 'inscribed', S.size) == 'cpu'
@@ -167,13 +167,20 @@ def test_auto_takes_the_host_on_a_tpu_host(scene, monkeypatch, request):
         mp.setattr(quick, '_tpu_host', lambda: False)
         rt = types.SimpleNamespace(getDeviceCount=lambda: 1)
         mp.setitem(sys.modules, 'cupy', types.SimpleNamespace(cuda=types.SimpleNamespace(runtime=rt)))
-        mp.setattr(quick, '_CUDA', {'cols': None})                      # the CUDA stages have run in this process
-        assert api._pfa_stages('auto', 'union', quick.AUTO_CUDA_SAMPLES - 1) == 'cpu'
-        assert api._pfa_stages('auto', 'union', quick.AUTO_CUDA_SAMPLES) == 'cuda'
-        mp.setattr(quick, '_CUDA', {})                                  # a process's first call
-        assert api._pfa_stages('auto', 'union', quick.AUTO_CUDA_FIRST_SAMPLES - 1) == 'cpu'
-        assert api._pfa_stages('auto', 'union', quick.AUTO_CUDA_FIRST_SAMPLES) == 'cuda'
-    assert S.size < quick.AUTO_CUDA_SAMPLES and api._pfa_stages('auto', 'union', S.size) == 'cpu'   # on any machine
+        mp.setattr(quick, '_NO_GPU', [])
+        # the CUDA stages have run in this process; then a process's first call, CuPy imported
+        for started, start in (({'cols': None}, 0.0), ({}, quick.AUTO_CUDA_START_IMPORTED)):
+            mp.setattr(quick, '_CUDA', started)
+            n = quick._crossover(start)
+            if n > 1:
+                mp.setattr(quick, '_HOST_EXCESS', [0.0])
+                assert api._pfa_stages('auto', 'union', n - 1) == 'cpu'
+            mp.setattr(quick, '_HOST_EXCESS', [0.0])
+            assert api._pfa_stages('auto', 'union', n) == 'cuda'
+    with monkeypatch.context() as mp:                                   # any machine, the device not started
+        mp.setattr(quick, '_CUDA', {})
+        mp.setattr(quick, '_HOST_EXCESS', [0.0])
+        assert api._pfa_stages('auto', 'union', S.size) == 'cpu'
     with pytest.raises(ValueError, match='size'):
         api._pfa_stages('auto', 'union')
 
