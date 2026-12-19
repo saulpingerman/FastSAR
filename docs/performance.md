@@ -612,6 +612,47 @@ difference on the Capella grid is a smooth phase: the stages take the apparent p
 least-squares line of the range history, which leaves no mean phase, and the program takes its expansion at
 mid-aperture.
 
+### Polar format with subimages
+
+`pfa_subimages` runs the stages once per tile ([algorithms.md](algorithms.md#subimages-curvature-correction)), so
+its time grows with the tiles. Each tile's range stage reads the whole history, its azimuth stage its own range
+wavenumbers, and its transforms and read its own window, the part and 128 pixels on each side. The `cpu` and `cuda`
+backends make the range profiles of the history once, and each tile gates them at its own offset: that takes the
+weighting and the transform of the history out of the tiles, and on the CPU halves the range stage of 5 by 3 tiles
+on Panama (6.6 to 3.5 s). The `jax` and `tpu` backends keep the history on the device and form each tile's range
+stage from it.
+
+Panama, 15,186 pulses of 14,399 samples to 12,207 by 8,808 pixels, from the history in memory to the complex image
+on the host, the shortest of later calls, on a workstation whose CPU (an AMD Threadripper PRO 7965WX, 8 of its
+threads) and GPU (an NVIDIA RTX PRO 6000 Blackwell Max-Q) other jobs shared while these ran (the CPU's load stood
+at 40 to 52 on its 48 threads; earlier, on a quieter machine, the single picture took 2.7 s and the 5 by 3 tiles
+8.4 s):
+
+| Configuration | Error (dB) | CPU (s) | GPU, `cuda` (s) | GPU, `jax` (s) |
+|---|---|---|---|---|
+| One picture (the default) | -33.7 | 5.7 | 0.26 | 2.5 |
+| One picture, `pfa_read='kaiser'` | -34.0 | 6.6 | 0.30 | |
+| 3 by 3 tiles | -49.6 | 12.6 | 0.78 | 4.5 |
+| 4 by 3 tiles | -52.7 | 14.8 | 0.67 | |
+| 5 by 3 tiles (`'auto'`) | -54.7 | 19.4 | 0.98 | 5.8 |
+| Factorized backprojection, float32 | -60.0 | 31.2 | 0.93 | |
+
+On the GPU the 5 by 3 tiles of `'auto'` take about as long as factorized backprojection (0.98 against 0.93 s), at
+-54.7 against -60.0 dB, and every layout from 3 by 3 on makes the grade of [precision.md](precision.md#polar-format-with-subimages).
+The 5 by 3 call spent 0.43 s on the host on the tiles' geometry, 0.21 s in the range stage (0.29 s with each tile
+weighting and transforming the history itself), 0.12 to 0.17 s putting the history and the shared profiles on the
+device, 0.08 s in the azimuth stage, 0.04 s in the range transform and 0.07 s in the read. The tiles' geometry has
+since been cut from 22 to 8 ms a tile, by fitting the displacement polynomial to apparent positions formed with a
+matrix product (the same positions to 1e-10 m), which takes about 0.3 s off that call. On the `jax` backend, the
+program a TPU runs, the 5 by 3 tiles take 5.8 s on the same GPU against 2.5 s for the single picture: 2.7 s in the
+range stage, which runs once per tile over the whole history, 1.4 s in the read and 0.56 s bringing the tiles to
+the host and blending them; the first call compiles for 13 s, once for all the tiles, which have one size. The
+`cpu` backend took 15 to 19 s for the 5 by 3 tiles against 31 s for factorized backprojection on the same threads.
+
+On a TPU the tiles run as on the `jax` backend, with the TPU's transform lengths; this round has no TPU
+measurement. The single picture's stages took 1.39 to 1.49 s on a v6e ([On a TPU](#on-a-tpu)), 0.28 s of them in
+the range stage, which each tile repeats over the whole history.
+
 ### On a TPU
 
 Polar format's stages for a JAX device are built from blocks measured on a TPU

@@ -190,6 +190,8 @@ def test_options(scene, monkeypatch):
     for bad in (0, 17, (2,), (2, 0), 'all', 2.5, True):
         with pytest.raises(ValueError, match='pfa_subimages'):
             form(scene, backend='cpu', pfa_subimages=bad)
+    with pytest.raises(ValueError, match='fewer tiles'):
+        form(scene, backend='cpu', pfa_subimages=(16, 2))
     for bad in ('cubic', ('lanczos', 7, 2), ('kaiser', 8, 5), ('sinc', 8, 2), 3):
         with pytest.raises(ValueError, match='pfa_read'):
             form(scene, backend='cpu', pfa_read=bad)

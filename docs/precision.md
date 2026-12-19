@@ -74,7 +74,7 @@ The tiles take polar format from grade 3 to grade 1 from 3 by 3 on; `'auto'` (5 
 its worst corner) passes with half the amplitude allowance to spare. With the Lanczos read the 3 by 3 tiles reach
 -43.8 dB and grade 2 (amplitude 0.14 dB): the read sets the floor of the inner ring of a single picture (-44.7 dB),
 and the Kaiser read takes it to -53.2 dB. Beyond about 4 by 4 the tiles gain little: what is left is the
-stages' own error. The `cpu`, `cuda` and `jax` backends give these images to rounding (below).
+stages' own error. The `cpu`, `cuda` and `jax` backends give these images to their agreement (below).
 
 Seams. Over a band of 16 pixels about each seam the error is 0.7 to 1.6 dB lower on average than over bands 40 to
 56 pixels away on either side (5 by 3: 0.6 dB higher at the worst seam), since the blend averages the two tiles'
@@ -91,7 +91,10 @@ raster and polynomial -41.9 dB (0.34 dB, 3.4 degrees), `'auto'` (3 by 3) -57.3 d
 
 The backends against each other on that scene: `cuda` against `cpu` -60.4 dB on its own transform lengths and
 -77.7 dB on the cpu's (the stages' agreement of [the section below](#the-backends-against-each-other)), `jax` on
-JAX's CPU device against `cpu` -76.3 dB.
+JAX's CPU device against `cpu` -76.3 dB, and on the GPU -63.8 dB. On Panama the three backends' 5 by 3 images score
+-54.70 (`cpu`), -54.74 (`cuda`) and -54.75 dB (`jax` on the GPU), with amplitude statistics of 0.048 dB and phase
+statistics of 0.27 degrees on all three. The `cpu` and `cuda` tiles gate range profiles they share (-64 to -65 dB from tiles that each
+weight and transform the history, and as close to exact backprojection).
 
 ## Factorized backprojection and polar format on the release checks' collections
 

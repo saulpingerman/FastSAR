@@ -1094,7 +1094,7 @@ def form_image(S, ant, fmin, df, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
         from . import _subimage, quick
         pfa_subimages = _subimage.tiles_arg(pfa_subimages)
         if pfa_read is not None:
-            quick._read(pfa_read)                     # checked here, before the history is
+            quick._read(pfa_read)                     # checked before any work
     # the formers scan S for NaN and inf themselves; polar format is checked here (its stages on their own threads)
     S = np.asarray(S)
     how = _pfa_stages(backend, pfa_support, S.size) if algorithm == 'pfa' else None
@@ -1199,9 +1199,9 @@ def _pfa_staged(S, col, nx, ny, spx, spy, e1, e2, guard, window, support, backen
     beyond the picture's opposite edge. A scatterer inside a gate's edge leaves its near sidelobes in the far
     half of the picture, 50 dB below its peak with the Taylor window (tests/test_pfa_paths.py).
 
-    subimages: None, 'auto' or (kx, ky): subimage polar format (fastsar._subimage), each tile at this scale (that
-    of the whole picture, from its own |dts|), its read `read` ('kaiser' when None). info: a dict that receives
-    the layout, the predicted residual curvature and the read."""
+    subimages: None, 'auto' or (kx, ky): subimage polar format (fastsar._subimage), every tile at the whole
+    picture's scale (k times the whole picture's |dts|), with the read `read` ('kaiser' when None). info: a dict
+    that receives the layout, the predicted residual curvature and the read."""
     from . import pfa2, quick
     P, K = S.shape
     bad = []

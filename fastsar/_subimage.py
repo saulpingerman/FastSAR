@@ -14,10 +14,14 @@ that add to one (raised cosines), so that no step in the residual shows there. E
 windows of the outer tiles reach beyond the scene and those pixels are dropped), so the backends plan and compile
 for one size, and the image keeps the whole picture's scale.
 
-The history is read once per tile, so the range stage runs kx ky times over it: on the cuda backend it stays on the
-device for all the tiles (one upload through the page-locked link), on the jax and tpu backends as two planes in the
-device's memory, and on the cpu backend each tile reads it where it lies, the reference phase applied with the
-weights (quicklook_cpu.cpp's ql_weight_phase) rather than in a pass of its own.
+Every tile reads the whole history, so the range stage runs kx ky times over it. On the cpu and cuda backends the
+tiles share range profiles made once (quick._shared_profiles, _cuda_shared_profiles: the history weighted along
+frequency and transformed): a tile's reference phase moves each pulse's profile by a number of bins, and the tile
+gates the profiles at that offset (its whole part, then the fraction of a bin as a phase ramp after the gate's
+transform), which spares it the weighting and the transform of the history. Where they do not fit (a quarter of
+the host's free memory, RESIDENT of the device's), each tile weights the history itself, the phase applied with the
+weights (ql_weight_phase on the host). On the cuda backend the history and the profiles stay on the device for all
+the tiles (one upload through the page-locked link), and on the jax and tpu backends the history as two planes.
 
 'auto' takes the fewest tiles whose worst residual, quick._corner_error's estimate at the corners of the part a tile
 gives the image (with the blend) about the tile's center, is CURVATURE_DB or less; quick._corner_error measures the
@@ -35,6 +39,7 @@ MARGIN = 128              # pixels a tile's window reaches beyond its part on ev
 BLEND = 16                # half the width of a seam's cross-fade, pixels
 MAX_TILES = 16            # tiles along an axis, at most
 SHARED = True             # the cpu backend's tiles gate range profiles made once (quick._shared_profiles)
+MIN_PART = 64             # pixels a tile's part takes along an axis, at least
 RESIDENT = 0.35           # the part of a device's memory the history may take to stay there for all the tiles
 
 
@@ -130,11 +135,13 @@ def residual(ant, fmin, df, K, nx, ny, spx, spy, e1, e2, kx, ky, window=True, ma
 
 def choose(ant, fmin, df, K, nx, ny, spx, spy, e1, e2, window=True, bound=CURVATURE_DB):
     """pfa_subimages='auto': the layout (kx, ky) of the fewest tiles whose residual curvature is `bound` or less at
-    every tile (of those, the one with the least), and its residual (phase, dB)."""
+    every tile (of those, the one with the least), and its residual (phase, dB); parts of MIN_PART pixels or more.
+    Where none reaches the bound, the most tiles the grid allows."""
     def probe(kx, ky):           # the corner, edge and center tiles first; all of them for a candidate that passes
         pick = sorted({(i, j) for i in (0, kx // 2, kx - 1) for j in (0, ky // 2, ky - 1)})
         return residual(ant, fmin, df, K, nx, ny, spx, spy, e1, e2, kx, ky, window, which=pick)
-    cands = sorted(((kx, ky) for kx in range(1, MAX_TILES + 1) for ky in range(1, MAX_TILES + 1)),
+    cands = sorted(((kx, ky) for kx in range(1, MAX_TILES + 1) for ky in range(1, MAX_TILES + 1)
+                    if (kx == 1 or nx // kx >= MIN_PART) and (ky == 1 or ny // ky >= MIN_PART)),
                    key=lambda v: (v[0] * v[1], max(v)))
     i = 0
     while i < len(cands):
@@ -151,7 +158,8 @@ def choose(ant, fmin, df, K, nx, ny, spx, spy, e1, e2, window=True, bound=CURVAT
         if ok:
             best = min(ok)
             return best[1], best[2]
-    return (MAX_TILES, MAX_TILES), residual(ant, fmin, df, K, nx, ny, spx, spy, e1, e2, MAX_TILES, MAX_TILES, window)
+    last = max(cands, key=lambda v: (v[0] * v[1], -max(v)))       # the most tiles the grid allows
+    return last, residual(ant, fmin, df, K, nx, ny, spx, spy, e1, e2, *last, window)
 
 
 def _accumulate_host(out, img, ys, xs, wy, wx, oy, ox):
@@ -187,6 +195,10 @@ def form(S, ant, fmin, df, nx, ny, spx, spy, e1, e2, *, tiles, read, backend, wi
     if kx > 1 or ky > 1:
         if margin < blend + 8:
             raise ValueError('subimage polar format: the margin must exceed the blend by 8 pixels')
+        for n, k in ((nx, kx), (ny, ky)):
+            if k > 1 and n // k < max(MIN_PART, 2 * blend + 1):
+                raise ValueError(f'pfa_subimages: {k} tiles along an axis of {n} pixels leave parts under '
+                                 f'{max(MIN_PART, 2 * blend + 1)} pixels; take fewer tiles')
     lx, ly = layout(nx, kx, margin), layout(ny, ky, margin)
     Wx, Wy = lx[0][3] - lx[0][2], ly[0][3] - ly[0][2]
     t0 = time.perf_counter()

@@ -600,6 +600,11 @@ def _distortion(ant, nx, ny, spx, spy, e1, e2, weights=None, n=21, deg=3, kr=Non
                 max_shift_px=(float(np.abs(xa - X).max() / spx), float(np.abs(ya - Y).max() / spy)))
 
 
+# The raster of the new path (pfa_read or pfa_subimages given) reaches EDGE samples past the band's edges on each
+# side where its period has room: the gates band-limit each pulse's range profile and each range wavenumber's run of
+# pulses, which spreads the hard edges of the band and of the aperture over a few samples that a raster cut at the
+# edges loses (a scatterer at the center of 580 pulses of 580 samples on 320 pixels: -45 dB against exact
+# backprojection with the cut, -71 dB without it).
 EDGE = 8
 POSITION_RAD = 2e-4           # the carrier phase (radians) the fitted apparent positions may be off by (deg='auto')
 
@@ -616,7 +621,10 @@ def _distortion_auto(ant, nx, ny, spx, spy, e1, e2, weights, n, kr):
     m = 2 * n - 1
     xs, ys = np.linspace(-nx / 2.0, nx / 2.0, m) * spx, np.linspace(-ny / 2.0, ny / 2.0, m) * spy
     X, Y = (v.ravel() for v in np.meshgrid(xs, ys, indexing='ij'))
-    g = -(np.linalg.norm((X[:, None] * e1 + Y[:, None] * e2)[:, None, :] - ant[None, :, :], axis=2) - r0[None, :]) / ur[None, :]
+    # |p - a| - |a| = (|p|^2 - 2 p.a) / (|p - a| + |a|), by a matrix product: exact to 1e-10 m at orbital ranges
+    pts = X[:, None] * e1 + Y[:, None] * e2
+    num = (pts * pts).sum(1)[:, None] - 2.0 * (pts @ ant.T)
+    g = -(num / (np.sqrt(np.maximum(r0[None, :] ** 2 + num, 0.0)) + r0[None, :])) / ur[None, :]
     xa, ya = g @ pinv[0], g @ pinv[1]
     fit = (np.arange(m)[:, None] % 2 == 0) & (np.arange(m)[None, :] % 2 == 0)
     fit = fit.ravel()
@@ -1137,7 +1145,9 @@ def _pfa(S, ant, fmin, df, nx, ny, spx, spy, e1, e2, *, correct=True, window=Tru
     be given to sample k of each pulse (the quick look's reference to the grid center): the device applies it with
     the weights, the host in a pass of its own. keep: on the jax and tpu backends the amplitude image stays on the
     device and is returned as a JAX array (the complex image always comes to the host). read: the final read,
-    _read's (kernel, taps, padding, beta), the 6-tap Lanczos read on a padding of 2 when None. borrowed: S is the
+    _read's (kernel, taps, padding, beta), the 6-tap Lanczos read on a padding of 2 when None; given, the raster
+    also reaches EDGE samples past the band's edges and the displacement polynomial takes its degree from the fit
+    (_distortion's 'auto'), as form_image's pfa_subimages and pfa_read have it. borrowed: S is the
     caller's and is left as it is (on the cpu backend the phase is then applied with the weights, not in place).
     shared: on the cpu backend, _shared_profiles' range profiles of S, which the range stage then gates in place of S."""
     timing = {} if timing is None else timing
