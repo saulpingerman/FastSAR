@@ -67,6 +67,11 @@ STANDINS = {
               [("'umbra_CPHD.cphd'", "'scene_CPHD.cphd'"), ("'umbra_SICD.nitf'", "'scene_SICD.nitf'")]),
     'former': ('an ImageFormer of the scene\'s collection', "col = fastsar.io.read_cphd('scene_CPHD.cphd', "
                "sicd='scene_SICD.nitf')", []),
+    'orbit': ('range-compressed echoes of the airborne simulation and its track in 3-D, at 3 km above the scene',
+              "from fastsar import stripmap as sm\np = sm.make_params(swath=300.0)\n"
+              "echoes = sm.range_compress(sm.simulate(p, [[0.0, p.r0], [5.0, p.r0 + 60.0]]), p, rwin='taylor')\n"
+              "ant = np.stack([p.v * p.eta, np.full(p.na, -4000.0), np.full(p.na, 3000.0)], 1)\n"
+              "rows, cols = np.arange(500, 532), np.arange(100, 132)", []),
 }
 
 
