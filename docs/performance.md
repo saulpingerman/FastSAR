@@ -537,14 +537,14 @@ CPU:
 
 GPU:
 
-| P x N | 0.5.0, JAX on the GPU | `cuda` |
-|---|---|---|
-| omega-k 16384 x 512 | 7.82 | 0.087 |
-| omega-k 16384 x 2048 | 34.3 | 0.193 |
-| omega-k 16384 x 4096 | 60.6 | 0.382 |
-| RDA 16384 x 512 | 3.92 | 0.047 |
-| RDA 16384 x 2048 | 18.3 | 0.211 |
-| RDA 16384 x 4096 | 32.2 | 0.380 |
+| P x N | 0.5.0, JAX on the GPU | `cuda` | `jax` on the GPU |
+|---|---|---|---|
+| omega-k 16384 x 512 | 7.82 | 0.087 | 0.079 |
+| omega-k 16384 x 2048 | 34.3 | 0.193 | 0.292 |
+| omega-k 16384 x 4096 | 60.6 | 0.382 | 0.720 |
+| RDA 16384 x 512 | 3.92 | 0.047 | 0.078 |
+| RDA 16384 x 2048 | 18.3 | 0.211 | 0.370 |
+| RDA 16384 x 4096 | 32.2 | 0.380 | 0.681 |
 
 Seconds. The `cpu` backend runs scipy.fft on the process's cores and C++ kernels with OpenMP for the filters, the
 Stolt and RCMC interpolations (16-tap Kaiser-windowed sinc) and the azimuth compression; rows outside the processed

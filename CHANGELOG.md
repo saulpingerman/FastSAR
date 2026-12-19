@@ -28,10 +28,9 @@ was published on PyPI.
   float64 on a CPU or for `dtype='float64'`). On 16384 by 4096
   samples on 8 CPU cores omega-k takes 3.5 s instead of 145 s and RDA 2.5 s instead of 69 s, and host memory peaks
   at 2.5 GB instead of 18.6 GB; on a workstation GPU (`cuda`) omega-k takes 0.38 s instead of 61 s and RDA 0.38 s
-  instead of 32 s ([performance.md](docs/performance.md#omega-k-and-rda)). The images agree with 0.5's to float32
+  instead of 32 s, and `jax` 0.72 and 0.68 s ([performance.md](docs/performance.md#omega-k-and-rda)). The images agree with 0.5's to float32
   rounding: the energy of the difference is -122.2 to -126.0 dB of the image's on `cpu`, -122.5 to -126.1 dB on
-  `cuda`, -127.7 to -133.0 dB on `jax`, and -127.5 to -132.5 dB with the TPU's float32 arithmetic (run on a CPU and
-  a GPU)
+  `cuda`, -127.5 to -133.0 dB on `jax` (float32 remainders on a GPU, as on a TPU; float64 on a CPU)
   ([precision.md](docs/precision.md#omega-k-and-the-range-doppler-algorithm)).
 
 ## [0.5.0] - Unreleased

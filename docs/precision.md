@@ -127,8 +127,8 @@ transforms run, split so that no large number reaches float32:
 Measured against 0.5.0's omega-k and RDA (float64 phases from the host, float32 transforms) as the energy of the
 difference over the image's, on the airborne test scenes (raw echoes, broadside and 5 degrees of squint) and on
 range-compressed Capella-like echoes (2048 by 512 on a CPU, 4096 by 1024 on a GPU): `cpu` -122.2 to -126.0 dB,
-`cuda` -122.5 to -126.1 dB, `jax` -127.7 to -133.0 dB, and the JAX program with float32 remainders (a TPU's
-arithmetic, run on a CPU and on a GPU) -127.5 to -132.5 dB. Against 0.5.0's float64 omega-k, `cpu` is at -131.5
+`cuda` -122.5 to -126.1 dB, `jax` with float64 remainders (its default on a CPU) -129.5 to -133.0 dB, and
+`jax` with float32 remainders (its default on GPUs and TPUs; measured on a CPU and on a GPU) -127.5 to -132.5 dB. Against 0.5.0's float64 omega-k, `cpu` is at -131.5
 to -134.3 dB and `cuda` at -125.7 to -130.4 dB, closer than 0.5.0's own float32 image (-125.0 to -128.3 dB): their
 kernels accumulate in double. The backends agree with each other to -123 to -128 dB (`tests/test_stripmap.py`,
 `tests/test_stripmap_orbit.py`; `cuda` against `cpu` on the orbital test scene -128.2 dB).
