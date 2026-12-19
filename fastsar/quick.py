@@ -54,8 +54,8 @@ thread reads the next block from the file and the device converts and forms the 
 a transform is one CUDA kernel, the transforms take lengths cuFFT ships compiled (_fft_cuda: no new size of
 picture compiles one), and every stage works in blocks sized from the device's free memory; the arrays that do
 not fit stay on the host and cross in blocks by the same link. 'jax' and 'tpu' (quick_jax.py): compiled programs over blocks of one shape, in float32 with every
-complex array as two planes. 'auto': the device that forms the cut soonest, by its size (the AUTO_ thresholds
-below).
+complex array as two planes. 'auto': the path that ends the quick look soonest, by a model of each path's time
+from the cut's work and of a device's start (the AUTO_ constants below).
 
 A moving-beam collection (stripmap, sliding spotlight) is refused: polar format assumes one scene reference point,
 and a moving beam's azimuth resolution is set per pixel by the processed Doppler band, not by a run of pulses, so
@@ -79,30 +79,50 @@ TAPS, KAISER = 16, 8.0        # the resampling kernel of the range and azimuth s
 PASS = 0.65                   # the part of a gated transform's period that the kernel reads to its accuracy
 OVERSAMPLE, LANCZOS = 2, 6    # the corrected image: the raster's padding and the taps of the final kernel
 PHASES = 2048                 # fractional positions per sample in the host kernels' weight tables
-# backend='auto' takes the device that forms a cut history soonest, by the history's size in samples (pulses times
-# frequency samples). Measured on a g2-standard-32 (an NVIDIA L4; the host's 32 vCPUs, Cascade Lake at 2.2 GHz, all
-# on the CPU path), the file in the page cache, seconds from the file to the PNG, CPU / CUDA, on a Capella and an
-# Umbra spotlight (tests/bench_quicklook.py):
-# - in a process whose device has started, at a new size of picture: 4.7e5 samples 0.044 / 0.036, 1.9e6 0.060 /
-#   0.043, 4.7e6 0.059 / 0.038, 7.5e6 0.10 / 0.075, 3.0e7 0.25 / 0.080, 3.3e7 0.20 / 0.070, 1.2e8 0.87 / 0.22,
-#   5.3e8 2.5 / 0.69: the GPU was the faster at every cut measured, from the smallest on. (On a machine whose
-#   driver cache does not yet hold them, cuFFT compiles each of the transform lengths _fft_cuda takes when first
-#   planned, 25 to 160 ms; there are 26 below 12,672 points, so a machine pays about 1.5 s once.)
-# - the first look of a process, which also imports CuPy, makes the context and loads the kernels (the transform
-#   lengths in the driver's cache): 7.5e6 samples 0.30 / 0.65, 3.0e7 0.48 / 0.72, 1.2e8 1.04 / 0.92 on the Capella
-#   file: the device repays its start from about 1e8.
-# The CPU's side assumes a host like that one: on fewer or slower cores the CPU path is slower and the device pays
-# from smaller cuts, on more or faster ones from larger. (The rule before, measured on 16 threads of a Threadripper
-# PRO 7965WX against an RTX PRO 6000 that another job kept busy, when cuFFT compiled most transform lengths at run
-# time, put the two at 1e7 and 2.5e8 samples.)
-AUTO_CUDA_SAMPLES = 500_000
-AUTO_CUDA_FIRST_SAMPLES = 100_000_000
+# backend='auto' takes the path that ends a cut's quick look soonest, from the file to the picture, by a model of
+# each path's seconds fitted to quick looks measured on a workstation (an RTX PRO 6000 Blackwell beside 8 threads of
+# a Threadripper PRO 7965WX, the files in the page cache; a Capella spotlight's cuts of 1.1e5 to 4.5e8 samples, as
+# an FX file and with the same pulses rewritten as TOA; fresh processes, three calls each; results/fix100_perf of
+# sar-accel-study):
+#   host:  AUTO_HOST_BASE + (AUTO_HOST_SAMPLE x samples + AUTO_HOST_TOA x vectors) x (8 / workers) ** 0.6
+#   GPU:   AUTO_CUDA_BASE + AUTO_CUDA_SAMPLE x samples + AUTO_CUDA_TOA x vectors, plus the device's start
+# samples: the cut's pulses by its samples, which the read and the stages take; vectors: for a time-of-arrival file,
+# the samples of the cut's whole vectors, which its read converts and transforms (on the host, or on the GPU, which
+# converts the file's samples itself), 0 for a frequency-domain file. workers: the host stages' threads
+# (_workers), taken as 8 above 8: between 4 and 8 the host's time went as the workers to the power -0.6, and the
+# model is not extrapolated beyond the cores measured (a larger host is faster than it says, and the GPU is then
+# taken a little early).
+# The device's start, what a process's first GPU quick look costs beyond a first look on the host (0.11 s more than
+# a later look): AUTO_CUDA_START where CuPy is not yet imported (0.48 s more than a later look: CuPy's import 0.10 s,
+# the driver 0.06 s, the context 0.11 s, the kernels and the cuFFT library 0.02 s, the first pinned buffers and
+# reads), AUTO_CUDA_START_IMPORTED where it is (0.38 s), and nothing once the quick look's CUDA stages have run
+# (_CUDA). A process that forms a cut on the host where the started GPU would have been faster adds the difference
+# to _HOST_EXCESS, and takes the GPU once that sum, this cut's included, reaches the start: a single look goes where
+# it ends sooner, and a process that makes many pays at most about the start more than the better choice would.
+# On the 14 cuts measured, as a process's first look (CuPy imported or not) and as a later one, the model took the
+# faster path every time (42 of 42). The rule of 0.5.0 (the GPU from 5e5 samples, and before the process had started
+# it from 1e8, counting a TOA cut by its whole vectors) took the slower one 6 times, up to 0.36 s slower (an FX cut
+# of 7.3e7 samples as a first look with CuPy imported: 0.81 s on the host, 0.45 s on the GPU); and a process that
+# had not started the GPU kept every later cut below 1e8 on the host (a TOA cut of 5.7e7 samples of whole vectors:
+# 0.135 s a look there, 0.044 s on the started GPU). Another machine's host scales with its cores' speed and its start with
+# its disk and driver.
+AUTO_HOST_BASE = 0.046
+AUTO_HOST_SAMPLE = 8.4e-9
+AUTO_HOST_TOA = 1.46e-9
+AUTO_CUDA_BASE = 0.030
+AUTO_CUDA_SAMPLE = 3.5e-10
+AUTO_CUDA_TOA = 3.1e-10
+AUTO_CUDA_START = 0.37
+AUTO_CUDA_START_IMPORTED = 0.27
+_HOST_EXCESS = [0.0]        # seconds this process's host looks took beyond the started GPU's, by the model (_auto)
+_NO_GPU = []                # CuPy found without a device (_auto): not asked again
 # On a TPU host the C++ polar format on the host's cores is taken below this size and the device from it on.
 # Measured on a v6e VM (44 vCPUs) at 2.2e8 samples, the Panama image from the arrays in memory: 1.28 s on the cores,
 # 1.4 to 1.5 s on the device after a first call of 19 s (2.7 s with the programs in the persistent compilation
 # cache). Full quick looks at 1.1e9 samples: Capella 4.8 s on the cores and 6.0 s on the device, Umbra 2.4 s and
 # 1.8 s, first calls of 26 to 29 s on the device. A process's first look is the host's: the threshold stays above.
-# form_image's polar format, which runs these stages, takes its backend='auto' by the same thresholds (api._pfa_auto).
+# form_image's polar format, which runs these stages, takes its backend='auto' by the same model and threshold
+# (api._pfa_auto).
 AUTO_TPU_SAMPLES = 4_000_000_000
 JAX_DISPLAY = 'host'          # where a quick look on a JAX device is remapped (_jax_display)
 _LIB = []
@@ -466,7 +486,8 @@ def _collection(cphd, size=2048, resolution=None, extent=None, channel=0, reader
         r = io._open_cphd(cphd)
         plan = _plan(r, cphd, channel, size, resolution, extent, opts.get('ref_freq'), tuple(looks), notes)
         if backend == 'auto':
-            backend = _auto(_cut_work(plan), notes)
+            samples, vectors = _cut_work(plan)
+            backend = _auto(samples, notes, vectors)
         timing['plan'] = time.perf_counter() - t0
         t0 = time.perf_counter()
         col, meta = io._read_cphd(cphd, None, plan['channel'], True, opts.get('regrid_tol', 1e-3),
@@ -2331,38 +2352,82 @@ def _tpu_host():
 
 
 def _cut_work(plan):
-    """The samples by which backend='auto' sizes a quick look's cut: its pulses by its samples, and for a
-    time-of-arrival file its pulses by the samples of their whole vectors, which the read converts and transforms
-    whatever part of the band the cut keeps."""
+    """What backend='auto' sizes a quick look's cut by: (samples, vectors), the cut's pulses by its samples, and for
+    a time-of-arrival file the samples of the cut's whole vectors, which its read converts and transforms whatever
+    part of the band the cut keeps (0 for a frequency-domain file)."""
     n = plan['pulses'][1] - plan['pulses'][0]
-    return n * (plan['stored'] if plan.get('domain') == 'TOA' else plan['samples'][1] - plan['samples'][0])
+    vectors = n * int(plan['stored']) if plan.get('domain') == 'TOA' else 0
+    return n * (plan['samples'][1] - plan['samples'][0]), vectors
 
 
-def _auto(samples, notes=None):
-    """backend='auto' for a cut history of `samples` samples: the device that forms its picture soonest, by the
-    AUTO_ thresholds above. No device is asked for below them: importing CuPy or JAX takes longer than a small
-    quick look. JAX is asked for a TPU only where one may be present (_tpu_host). notes: a list that receives, on
-    such a machine, which of the TPU and the host's cores was taken and why."""
+def _seconds(samples, vectors=0):
+    """The model's seconds of a cut's quick look (the AUTO_ constants above): (host, warm GPU, the GPU's start in
+    this process)."""
+    w = min(_workers(), 8)
+    host = AUTO_HOST_BASE + (AUTO_HOST_SAMPLE * samples + AUTO_HOST_TOA * vectors) * (8.0 / w) ** 0.6
+    gpu = AUTO_CUDA_BASE + AUTO_CUDA_SAMPLE * samples + AUTO_CUDA_TOA * vectors
+    import sys
+    start = 0.0 if _CUDA else AUTO_CUDA_START_IMPORTED if 'cupy' in sys.modules else AUTO_CUDA_START
+    return host, gpu, start
+
+
+def _crossover(start=0.0, vectors_per_sample=0.0):
+    """The smallest cut, in samples, from which the model's host time exceeds the warm GPU's by `start` seconds
+    (_seconds; a time-of-arrival cut holding vectors_per_sample samples of whole vectors per sample of the cut):
+    where 'auto' takes the GPU with that start to repay. Bisection up to 1e13 samples."""
+    def gain(n):
+        host, gpu, _ = _seconds(n, n * vectors_per_sample)
+        return host - gpu - start
+    lo, hi = 1, 10 ** 13
+    if gain(lo) >= 0:
+        return lo
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        lo, hi = (lo, mid) if gain(mid) >= 0 else (mid, hi)
+    return hi
+
+
+def _cupy_installed():
+    """Whether CuPy is imported or installed (not importing it), and not found without a device before."""
+    import importlib.util
+    import sys
+    return not _NO_GPU and ('cupy' in sys.modules or importlib.util.find_spec('cupy') is not None)
+
+
+def _auto(samples, notes=None, vectors=0):
+    """backend='auto' for a cut of `samples` samples (pulses by samples; vectors: the samples of a time-of-arrival
+    file's whole vectors, which its read transforms, _cut_work): the path that ends the quick look soonest by the
+    model above, on a GPU where CuPy has one, the start of the device included; a process's excess on the host
+    (_HOST_EXCESS) counts toward the start. No device is asked for where the host is chosen: importing CuPy or JAX
+    takes longer than a small quick look. JAX is asked for a TPU only where one may be present (_tpu_host), and
+    from AUTO_TPU_SAMPLES on, counted as 0.5.0 counts (a time-of-arrival file's whole vectors). notes: a list that
+    receives, on such a machine, which of the TPU and the host's cores was taken and why."""
     tpu = _tpu_host()
-    if samples >= AUTO_TPU_SAMPLES and tpu:
+    count = vectors or samples
+    if count >= AUTO_TPU_SAMPLES and tpu:
         from . import api
         try:
             if 'tpu' in api._auto_backends():
                 if notes is not None:
-                    notes.append(f"backend 'auto': formed on the TPU (a cut of {samples:.3g} samples; the device is "
+                    notes.append(f"backend 'auto': formed on the TPU (a cut of {count:.3g} samples; the device is "
                                  f'taken from {AUTO_TPU_SAMPLES:.3g} on, quick.AUTO_TPU_SAMPLES)')
                 return 'tpu'
         except Exception:
             pass
-    if samples >= (AUTO_CUDA_SAMPLES if _CUDA else AUTO_CUDA_FIRST_SAMPLES):
-        try:
-            import cupy
-            if cupy.cuda.runtime.getDeviceCount() > 0:
-                return 'cuda'
-        except Exception:
-            pass
-    if tpu and notes is not None and samples < AUTO_TPU_SAMPLES:
-        notes.append(f"backend 'auto': formed on the host's cores (a cut of {samples:.3g} samples; a TPU is taken from "
+    if _cupy_installed():
+        host, gpu, start = _seconds(samples, vectors)
+        if host > gpu and host - gpu + _HOST_EXCESS[0] >= start:
+            try:
+                import cupy
+                if cupy.cuda.runtime.getDeviceCount() > 0:
+                    return 'cuda'
+            except Exception:
+                pass
+            _NO_GPU.append(True)                    # (not asked again in this process)
+        elif host > gpu:
+            _HOST_EXCESS[0] += host - gpu
+    if tpu and notes is not None and count < AUTO_TPU_SAMPLES:
+        notes.append(f"backend 'auto': formed on the host's cores (a cut of {count:.3g} samples; a TPU is taken from "
                      f"{AUTO_TPU_SAMPLES:.3g} on, quick.AUTO_TPU_SAMPLES; backend='tpu' forms on the device)")
     return 'cpu'
 
@@ -2389,8 +2454,10 @@ def quicklook(cphd, output=None, *, size=2048, resolution=None, correct=True, re
     backend: 'auto', 'cpu', 'cuda', 'jax' or 'tpu', each with polar format's stages written for it (the jax and
         tpu backends form by the factorized former instead with FASTSAR_QUICKLOOK_JAX=ffbp, where correct does not
         apply). 'auto'
-        takes the device that forms the cut soonest, by its size: the CPU for a small one (no device is started),
-        a GPU or a TPU from the sizes of AUTO_CUDA_SAMPLES, AUTO_CUDA_FIRST_SAMPLES and AUTO_TPU_SAMPLES on.
+        takes the path that ends the quick look soonest by a model of each one's time (the AUTO_ constants): the
+        CPU for a small cut (no device is started), a GPU where its time, and in a process that has not started it
+        the start's, is repaid (a time-of-arrival file's cut counts the transforms of its whole vectors), a TPU from
+        AUTO_TPU_SAMPLES on.
     weighting: 'taylor' (nbar 4, 35 dB, along frequency and along pulses: the default) or 'uniform'.
     looks: n, or (sub-apertures, sub-bands): the picture is the mean power of that many images of the same pixels
         and resolution, formed from runs of pulses and of samples side by side (n by n for one number), for less

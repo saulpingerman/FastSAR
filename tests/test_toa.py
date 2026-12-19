@@ -561,16 +561,16 @@ def test_quicklook_cut_is_the_fx_files(pair):
 
 
 def test_auto_counts_the_vectors_a_toa_read_transforms(pair, monkeypatch):
-    """backend='auto' sizes a quick look by the work of its cut: for a TOA file the pulses of the cut by the samples
-    of their whole vectors, which the read converts and transforms; for an FX file by the samples it keeps."""
+    """backend='auto' sizes a quick look by the work of its cut: the pulses of the cut by the samples it keeps, and
+    for a TOA file also the pulses by the samples of their whole vectors, which the read converts and transforms."""
     from fastsar import quick
     seen = []
-    monkeypatch.setattr(quick, '_auto', lambda n, notes=None: seen.append(n) or 'cpu')
+    monkeypatch.setattr(quick, '_auto', lambda n, notes=None, vectors=0: seen.append((n, vectors)) or 'cpu')
     a = fastsar.quicklook(pair['fx'], backend='auto', size=128)
     b = fastsar.quicklook(pair['toa'], backend='auto', size=128)
     N = int(_cphdxml.open_cphd(pair['toa']).cphd_meta.Data.Channels[0].NumSamples)
     (pa, pb), (k0, k1) = a['cut']['pulses'], a['cut']['samples']
-    assert seen == [(pb - pa) * (k1 - k0), (pb - pa) * N] and N > k1 - k0
+    assert seen == [((pb - pa) * (k1 - k0), 0), ((pb - pa) * (k1 - k0), (pb - pa) * N)] and N > k1 - k0
     assert b['cut']['pulses'] == a['cut']['pulses']
 
 

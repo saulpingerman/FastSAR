@@ -1180,14 +1180,15 @@ def _pfa_stages(backend, support, samples=None):
 
 def _pfa_auto(samples):
     """backend='auto' for polar format: the backend that forms an image from a history of `samples` samples soonest,
-    by the thresholds of quick._auto, which were measured on these stages (form_image's polar format and the quick
-    look run the same ones; quick.py states the measurements by its AUTO_ constants).
+    by the model of quick._auto, which was fitted to these stages (form_image's polar format and the quick look run
+    the same ones; quick.py states the measurements by its AUTO_ constants). The history is in memory here, not in a
+    file: the model, fitted to quick looks of files, stands in for this case unmeasured.
 
-    A GPU (where CuPy has one) from quick.AUTO_CUDA_SAMPLES (5e5) on, in a process whose CUDA stages have run; a
-    process's first call pays for CuPy's import, the context and the kernels' load, which a GPU repays from
-    quick.AUTO_CUDA_FIRST_SAMPLES (1e8). Measured on a g2-standard-32 (an L4 beside 32 vCPUs): the L4 was the faster
-    at every cut from 4.7e5 samples on; the Panama image (2.2e8 samples) takes 0.62 s on it and 2.9 s on the host's
-    cores.
+    A GPU (where CuPy has one) where the model's host time exceeds the started GPU's (every size measured), and in a
+    process whose CUDA stages have not run where it also repays the device's start (CuPy's import, the context and
+    the kernels' load: from about 4.4e7 samples, 3.2e7 with CuPy imported, on the workstation the model was fitted
+    on; a process's earlier host calls count toward it). The Panama image (2.2e8 samples) takes 0.62 s on an L4
+    (g2-standard-32) and 2.9 s on its host's cores.
 
     On a TPU host the host's cores below quick.AUTO_TPU_SAMPLES (4e9), the TPU from there. The release records and
     the TPU measurements of 0.3.1 (docs/performance.md, 'On a TPU'), later calls, history in memory to the complex

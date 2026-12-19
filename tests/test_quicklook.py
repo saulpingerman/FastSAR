@@ -1042,10 +1042,13 @@ def test_factorized_former_on_jax(spot, request, monkeypatch):
         look(spot['path'], size=128, backend='jax')
 
 
-def test_auto_backend_by_the_size_of_the_cut(spot, monkeypatch):
-    """'auto' takes the CPU for a small cut without asking for a device; from the thresholds on it takes a GPU where
-    CuPy has one (a first look of a process from a larger size, which repays the start of the device), and it asks
-    JAX for a TPU only where one may be present."""
+def test_auto_backend_by_the_cost_of_the_cut(spot, monkeypatch):
+    """K11: 'auto' takes the path the model says ends the quick look soonest (quick._seconds): the warm GPU from the
+    cut whose host time exceeds the GPU's on; in a process whose CUDA stages have not run, from where the host's
+    excess pays the device's start (AUTO_CUDA_START_IMPORTED with CuPy imported, AUTO_CUDA_START without), the
+    excess that cuts formed on the host have run up counting toward it. A time-of-arrival cut counts its read's
+    transforms (the whole vectors), so a TOA cut goes to the GPU from fewer samples than an FX one. No device is asked
+    for where the host is taken, and JAX is asked only where a TPU may be present."""
     import importlib.util
     import sys
     import types
@@ -1054,22 +1057,50 @@ def test_auto_backend_by_the_size_of_the_cut(spot, monkeypatch):
     monkeypatch.setattr(importlib.util, 'find_spec', lambda name, *a: None if name == 'libtpu' else real(name, *a))
     monkeypatch.delenv('TPU_LIBRARY_PATH', raising=False)
     monkeypatch.setattr(api, 'available_backends', lambda: pytest.fail('the device probe ran'))
+    monkeypatch.setattr(quick, '_NO_GPU', [])
     asked = []
     rt = types.SimpleNamespace(getDeviceCount=lambda: asked.append(1) or 1)
     monkeypatch.setitem(sys.modules, 'cupy', types.SimpleNamespace(cuda=types.SimpleNamespace(runtime=rt)))
+    assert quick.AUTO_CUDA_START_IMPORTED <= quick.AUTO_CUDA_START
     saved = sys.modules.pop('jax', None)
     try:
         monkeypatch.setattr(quick, '_CUDA', {'cols': None})                     # the device has formed a look here
-        assert quick._auto(quick.AUTO_CUDA_SAMPLES - 1) == 'cpu' and not asked
-        assert quick._auto(quick.AUTO_CUDA_SAMPLES) == 'cuda' and asked
-        monkeypatch.setattr(quick, '_CUDA', {})                                 # a first look: the start is not repaid
-        assert quick._auto(quick.AUTO_CUDA_FIRST_SAMPLES - 1) == 'cpu' and quick._auto(quick.AUTO_CUDA_FIRST_SAMPLES) == 'cuda'
+        monkeypatch.setattr(quick, '_HOST_EXCESS', [0.0])
+        warm = quick._crossover(0.0)
+        if warm > 1:
+            assert quick._auto(warm - 1) == 'cpu' and not asked
+        assert quick._auto(warm) == 'cuda' and asked
         assert quick._auto(10 ** 12) == 'cuda'                                  # no TPU here: JAX is not asked
+        monkeypatch.setattr(quick, '_CUDA', {})                                 # a first look, CuPy imported
+        first = quick._crossover(quick.AUTO_CUDA_START_IMPORTED)
+        assert first > warm
+        asked.clear()
+        assert quick._auto(first - 1) == 'cpu' and not asked
+        monkeypatch.setattr(quick, '_HOST_EXCESS', [0.0])
+        assert quick._auto(first) == 'cuda' and asked
+        # a TOA cut of the same samples whose whole vectors are ten times longer goes from fewer samples
+        toa = quick._crossover(quick.AUTO_CUDA_START_IMPORTED, 10.0)
+        assert toa < first
+        monkeypatch.setattr(quick, '_HOST_EXCESS', [0.0])
+        assert quick._auto(toa - 1, None, 10 * (toa - 1)) == 'cpu' and quick._auto(toa, None, 10 * toa) == 'cuda'
+        # repeated cuts below the first-look crossover: the host until its excess pays the start
+        monkeypatch.setattr(quick, '_HOST_EXCESS', [0.0])
+        n = (warm + first) // 2
+        host, gpu, start = quick._seconds(n)
+        k = int(np.ceil(start / (host - gpu)))
+        took = [quick._auto(n) for _ in range(k + 1)]
+        assert took[:k - 1] == ['cpu'] * (k - 1) and took[k] == 'cuda', (k, took)
+        # without CuPy imported the start is AUTO_CUDA_START: a larger crossover, and nothing is imported below it
+        monkeypatch.delitem(sys.modules, 'cupy')
+        monkeypatch.setattr(quick, '_cupy_installed', lambda: True)
+        monkeypatch.setattr(quick, '_HOST_EXCESS', [0.0])
+        cold = quick._crossover(quick.AUTO_CUDA_START)
+        assert cold >= first and quick._auto(cold - 1) == 'cpu' and 'cupy' not in sys.modules
     finally:
         if saved is not None:
             sys.modules['jax'] = saved
-    assert quick.AUTO_CUDA_SAMPLES <= quick.AUTO_CUDA_FIRST_SAMPLES
-    out = fastsar.quicklook(spot['path'], size=64)                              # a few hundred thousand samples
+    monkeypatch.setattr(quick, '_HOST_EXCESS', [0.0])
+    out = fastsar.quicklook(spot['path'], size=64)              # a few hundred thousand samples, the device not started
     assert out['backend'] == 'cpu'
     with pytest.raises(ValueError):
         fastsar.quicklook(spot['path'], size=64, backend='gpu')
@@ -1082,8 +1113,7 @@ def test_auto_says_which_on_a_tpu_host(spot, monkeypatch):
     monkeypatch.setattr(quick, '_tpu_host', lambda: True)
     monkeypatch.setattr(api, 'available_backends', lambda: ['tpu', 'cpu'])
     monkeypatch.setattr(api, '_default_device_platform', lambda jax: None)   # a TPU host: JAX's device is the TPU
-    monkeypatch.setattr(quick, 'AUTO_CUDA_SAMPLES', 10 ** 15)
-    monkeypatch.setattr(quick, 'AUTO_CUDA_FIRST_SAMPLES', 10 ** 15)
+    monkeypatch.setattr(quick, '_cupy_installed', lambda: False)             # a TPU host without CuPy
     notes = []
     assert quick._auto(quick.AUTO_TPU_SAMPLES, notes) == 'tpu' and 'formed on the TPU' in notes[0] and 'AUTO_TPU_SAMPLES' in notes[0]
     notes = []
