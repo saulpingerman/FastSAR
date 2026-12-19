@@ -1,6 +1,7 @@
 """The CUDA factorized image against the JAX dense image (float32, highest precision) on the simulated scene; the
 streamed first level, batched later levels, group sizes, out-of-memory retries and the moving window of mosaic
 range profiles against the plain paths. Needs a GPU (marked cuda)."""
+import threading
 import warnings
 from types import SimpleNamespace
 
@@ -233,12 +234,17 @@ def test_gather_retry_drops_window(monkeypatch):
     pt._Timer.acc.clear()
     img_res, _, _ = pt.form_stripmap(raw, p, rows=rows, backend='cuda', rwin='taylor', awin='taylor')
     moves = pt._Timer.acc.get('form_mosaic: profile window moves (count)')
-    real, calls, fails = pt.patch_history, [], []
+    real, spans, fails, lock = pt.patch_history, [], [], threading.Lock()
 
-    def failing(*a, **k):            # the third gather fails five times, then runs
-        calls.append(1)
-        if len(calls) >= 3 and len(fails) < 5:
-            fails.append(1)
+    def failing(*a, **k):            # the third patch's gather fails five times, then runs. Counted on that patch
+        span = a[4:6]                # (its pulses lo, hi): patches are prepared on two threads, and five failures
+        with lock:                   # split 3 and 2 over two patches reach neither one's fourth attempt
+            if span not in spans:
+                spans.append(span)
+            fail = len(spans) >= 3 and span == spans[2] and len(fails) < 5
+            if fail:
+                fails.append(span)
+        if fail:
             raise cp.cuda.memory.OutOfMemoryError(1 << 40, 0)
         return real(*a, **k)
     monkeypatch.setattr(pt, 'patch_history', failing)
