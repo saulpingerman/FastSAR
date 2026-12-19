@@ -239,6 +239,7 @@ KERNELS = (('ffbp_cpu', 'ffbp_cpu.cpp', ('-funroll-loops', '-std=c++17'), True, 
            ('pfa_cpu', 'pfa_cpu.cpp', ('-std=c++17',), True, 'polar format'),
            ('quicklook_cpu', 'quicklook_cpu.cpp', ('-std=c++17', '-fopenmp-simd'), True, 'quick look'),
            ('resample_cpu', 'resample_cpu.cpp', ('-std=c++17',), True, 'resampling'),
+           ('stripmap_cpu', 'stripmap_cpu.cpp', ('-std=c++17',), True, 'omega-k and RDA'),
            ('io_cpu', 'io_cpu.cpp', ('-std=c++17', '-fopenmp-simd'), True, 'file readers'),
            ('s1_decode', 'sentinel1.py:_SRC', ('-std=c++17',), True, 'Sentinel-1 raw decoder'))
 

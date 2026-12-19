@@ -187,11 +187,12 @@ def upsampling(bp):
 
 @_warnings.positional_options('compressed', 'rwin', 'awin', 'umax', 'r_ref', 'dtype', 'taps', 'up', 'margin')
 def focus_burst(raw, bp, algorithm='omegak', *, compressed=False, rwin=None, awin=None, umax=1.0, r_ref=None,
-                dtype='float32', taps=16, up=None, margin=32):
+                dtype='float32', taps=16, up=None, margin=32, backend='auto'):
     """Focus one burst [na, nr] (raw, or range compressed with compressed=True) with 'omegak' or 'rda'.
     -> (complex image [rows, nr], slant range of each column (m), along-track position of each row (m)), rows at the
     pulse spacing covering every target the burst illuminates. up: TOPS upsampling factor (default upsampling(bp)).
-    Other keywords as stripmap.focus_stripmap."""
+    Other keywords as stripmap.focus_stripmap; backend is the focuser's (TOPS's deramp and upsampling run in JAX on
+    its default device)."""
     if algorithm not in ('omegak', 'rda'):
         raise ValueError("algorithm must be 'omegak' or 'rda'")
     alg = sm.omegak if algorithm == 'omegak' else sm.rda
@@ -202,7 +203,7 @@ def focus_burst(raw, bp, algorithm='omegak', *, compressed=False, rwin=None, awi
     e0 = bp.eta0 - pre / bp.prf
     data = np.zeros((m, nr), np.complex128)
     data[pre:pre + na] = raw
-    kw = dict(r_ref=r_ref, dtype=dtype, taps=taps)
+    kw = dict(r_ref=r_ref, dtype=dtype, taps=taps, backend=backend)
     if bp.kpsi == 0:
         return alg(data, bp.strip(na=m, eta0=e0), compressed=compressed, rwin=rwin, awin=awin, umax=umax, **kw)
     L = upsampling(bp) if up is None else up

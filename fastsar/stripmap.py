@@ -1,6 +1,7 @@
 """Stripmap SAR on a straight, constant-velocity track: a point-target simulator of raw echoes, range compression,
 the range-Doppler algorithm (RDA), omega-k with exact Stolt interpolation, and time-domain backprojection as the
-float64 reference.
+float64 reference; and omega-k or RDA along an orbit with an effective velocity per block of slant range
+(focus_orbit).
 
     from fastsar import stripmap as sm
     p = sm.make_params(squint_deg=5.0)
@@ -35,8 +36,12 @@ the three can be compared sample by sample. What remains between them comes most
 in backprojection and on Doppler bins in the frequency domain: -60 to -65 dB where the weighting falls to zero there
 (sinc^2 pattern, umax = 1) and -44 dB for a Gaussian pattern cut at -31 dB.
 
-Precision. Phases (4 pi r fc/c is about 10^6 rad) and interpolation positions are computed in float64 with numpy;
-transforms, products and the sinc interpolation run in JAX in float32 (default) or float64.
+Backends and precision. omegak and rda run on 'cpu' (C++ kernels with OpenMP), 'cuda' (CuPy), 'jax' or 'tpu'
+(backend=, default 'auto'), in float32 (default) or float64 (dtype=). Phases (4 pi r fc/c reaches 10^8 rad) and
+interpolation positions are split: what depends on one axis comes from the host in float64, modulo one cycle, and
+the device computes small two-axis remainders, written without cancellation, in double on 'cpu' and 'cuda' (and by
+JAX on a CPU or for dtype='float64') and in float32 with exact phase ramps by JAX on a GPU or TPU
+(docs/precision.md).
 """
 import contextlib
 from dataclasses import dataclass
@@ -45,7 +50,8 @@ import numpy as np
 from . import _warnings
 
 __all__ = ['StripParams', 'make_params', 'pattern', 'simulate', 'window', 'matched_filter', 'range_compress',
-           'doppler', 'axes', 'omegak', 'rda', 'backproject', 'focus_stripmap', 'irf_width', 'resolution']
+           'doppler', 'axes', 'omegak', 'rda', 'backproject', 'focus_stripmap', 'focus_orbit', 'irf_width',
+           'resolution']
 
 C = 299792458.0
 _U3 = 0.4429                    # sinc(u)^2 = 1/2: one-way 3 dB point of a uniform aperture
@@ -151,12 +157,18 @@ def simulate(p, targets, amp=None):
 
 # ------------------------------------------------------------------ windows and filters
 
-def _taylor_fn(sll=35.0, nbar=4):
+def _taylor_coefficients(sll=35.0, nbar=4):
+    """(m, F_m) of the Taylor window 1 + 2 sum F_m cos(pi m t), m = 1 .. nbar - 1 (not normalized)."""
     A = np.arccosh(10 ** (sll / 20)) / np.pi
     s2 = nbar ** 2 / (A ** 2 + (nbar - 0.5) ** 2)
     ma = np.arange(1, nbar)
     F = np.array([(-1) ** (m + 1) * np.prod(1 - m * m / s2 / (A ** 2 + (ma - 0.5) ** 2))
                   / (2 * np.prod([1 - m * m / (n * n) for n in ma if n != m])) for m in ma])
+    return ma, F
+
+
+def _taylor_fn(sll=35.0, nbar=4):
+    ma, F = _taylor_coefficients(sll, nbar)
 
     def w(t):
         return 1 + 2 * np.sum(F[:, None] * np.cos(np.pi * ma[:, None] * np.ravel(t)[None]), 0).reshape(np.shape(t))
@@ -228,13 +240,7 @@ def axes(p, r_ref=None, nr=None, na=None):
     return r, x
 
 
-def _sp_amp(p, f, s):
-    """Stationary-phase factor that gives the frequency-domain image the scale and phase of backprojection (times
-    sqrt(r)); exp(+j pi/4) undoes the phase of the azimuth chirp's spectrum, whose FM rate is negative."""
-    return p.prf * np.sqrt(C / (2 * (p.fc + f) * p.v ** 2 * (1 - s * s) ** 1.5)) * np.exp(1j * np.pi / 4)
-
-
-# ------------------------------------------------------------------ JAX pieces
+# ------------------------------------------------------------------ JAX
 
 def _x64(dtype):
     """Context for the JAX steps at dtype: float64 enables x64 and, on a TPU (which has no complex128 FFT), runs
@@ -255,101 +261,44 @@ def _x64(dtype):
     return contextlib.nullcontext()
 
 
-def _interp(x, pos, taps=16, beta=None):
-    """Kaiser-windowed sinc interpolation of the rows of x [m, n] (circular) at fractional indices pos [m, k]
-    (float64, host); taps samples per output."""
-    import jax.numpy as jnp
-    h = taps // 2
-    beta = 2.2 * h if beta is None else beta
-    i0 = np.floor(pos)
-    fr = jnp.asarray(pos - i0, x.real.dtype)
-    i0 = i0.astype(np.int64)
-    n = x.shape[1]
-    out = 0
-    for k in range(-h + 1, h + 1):
-        d = fr - k
-        w = jnp.sinc(d) * jnp.i0(beta * jnp.sqrt(jnp.clip(1 - (d / h) ** 2, 0, 1))) / np.i0(beta)
-        out = out + jnp.take_along_axis(x, jnp.asarray((i0 + k) % n, jnp.int32), axis=1) * w
-    return out
-
-
-def _spectrum(data, p, n, cdt):
-    import jax.numpy as jnp
-    return jnp.fft.fft2(jnp.asarray(np.asarray(data).astype(cdt)), (data.shape[0], n))
-
-
 # ------------------------------------------------------------------ algorithms
 
 
+def _straight(data, p, algorithm, r_ref, kw):
+    from . import _wk
+    na, nr = np.shape(data)
+    r_ref = p.r0 if r_ref is None else r_ref
+    blk = _wk.Block(v=p.v, r_ref=r_ref, sq=p.squint, La=p.La, jin0=0, nin=nr, c0=0, nc=nr)
+    img = _wk.run(data, p, [blk], algorithm, nr, **kw)
+    r, x = axes(p, r_ref, nr, na)
+    return img, r, x
+
+
 @_warnings.positional_options('compressed', 'rwin', 'awin', 'umax', 'r_ref', 'dtype', 'taps')
-def omegak(data, p, *, compressed=False, rwin=None, awin=None, umax=1.0, r_ref=None, dtype='float32', taps=16):
+def omegak(data, p, *, compressed=False, rwin=None, awin=None, umax=1.0, r_ref=None, dtype='float32', taps=16,
+           backend='auto'):
     """Omega-k: 2-D FFT, matched filter and bulk compression at r_ref with the exact 2-D phase
     4 pi r_ref sqrt((fc + f_tau)^2 - (c f_eta/2v)^2)/c, Stolt interpolation along range frequency onto
     fc + f' = sqrt((fc + f_tau)^2 - (c f_eta/2v)^2) (Kaiser-windowed sinc on a twice-oversampled spectrum, the
     output band of each Doppler row demodulated by fc cos(theta)), then the windows and the Jacobian at the mapped
     frequency, and the 2-D inverse FFT. From raw echoes the range window is applied after the mapping, on a smooth
     spectrum; from range-compressed input the window's band edge is interpolated as it stands.
-    -> (image [na, nr], r, x)."""
-    import jax.numpy as jnp
-    cdt = np.complex128 if dtype == 'float64' else np.complex64
-    na, nr = data.shape
-    r_ref = p.r0 if r_ref is None else r_ref
-    n = _fast(2 * (nr + _ntp(p)))
-    f = np.fft.fftfreq(n, 1 / p.fs)[None]
-    fe = doppler(p, na)[:, None]
-    a = C * fe / (2 * p.v)
-    D = np.sqrt(1 - (a / p.fc) ** 2)
-    r, x = axes(p, r_ref, nr, na)
-    rs = C * p.t0 / 2
-    H = np.exp(1j * (4 * np.pi * r_ref / C * np.sqrt((p.fc + f) ** 2 - a * a) - 2 * np.pi * f * p.t0
-                     + 2 * np.pi * fe * r_ref * np.tan(p.squint) / p.v))
-    if not compressed:
-        H = H * matched_filter(p, n)[None]
-    fin = f * (2 * p.fc * D + f) / (np.sqrt((p.fc * D + f) ** 2 + a * a) + p.fc)      # f_tau at the output grid
-    s = a / (p.fc + fin)
-    W = (window(rwin if not compressed else None)(fin / (p.B / 2)) * window(awin)(p.La * (s - np.sin(p.squint)) / p.lam / umax)
-         * (p.fc * D + f) / (p.fc + fin) * _sp_amp(p, fin, s) * np.exp(1j * 4 * np.pi * f * (rs - r_ref) / C))
-    post = np.exp(1j * 4 * np.pi * p.fc * D * (r[None] - r_ref) / C) * np.sqrt(r)[None]
-    with _x64(dtype):
-        X = _spectrum(data, p, n, cdt) * jnp.asarray(H.astype(cdt))
-        Y = _interp(X, fin * n / p.fs, taps) * jnp.asarray(W.astype(cdt))
-        Y = jnp.fft.ifft(Y, axis=1)[:, :nr] * jnp.asarray(post.astype(cdt))
-        img = np.asarray(jnp.fft.ifft(Y, axis=0))
-    return img, r, x
+    backend: 'auto' (default: tpu, else cuda, else cpu, as form_image), 'cpu', 'cuda', 'jax' (any device JAX has)
+    or 'tpu' (Precision in the module docstring). -> (image [na, nr], r, x)."""
+    kw = dict(compressed=compressed, rwin=rwin, awin=awin, umax=umax, src=False, dtype=dtype, taps=taps, backend=backend)
+    return _straight(data, p, 'omegak', r_ref, kw)
 
 
 @_warnings.positional_options('compressed', 'rwin', 'awin', 'umax', 'r_ref', 'src', 'dtype', 'taps')
-def rda(data, p, *, compressed=False, rwin=None, awin=None, umax=1.0, r_ref=None, src=True, dtype='float32', taps=16):
+def rda(data, p, *, compressed=False, rwin=None, awin=None, umax=1.0, r_ref=None, src=True, dtype='float32', taps=16,
+        backend='auto'):
     """Range-Doppler algorithm: 2-D FFT, matched filter, windows and stationary-phase amplitude (as in omega-k),
     optional secondary range compression exp(-j pi f_tau^2/Ksrc) with Ksrc = 2 v^2 fc^3 D^3/(c r_ref f_eta^2) and
     D = cos(theta) = sqrt(1 - (c f_eta/2 v fc)^2), range IFFT to twice the sampling rate, RCMC by Kaiser-windowed
     sinc interpolation of each Doppler row at the exact migration r/D (r the output column's range), azimuth matched
-    filter exp(+j 4 pi fc D r/c), azimuth IFFT. -> (image [na, nr], r, x)."""
-    import jax.numpy as jnp
-    cdt = np.complex128 if dtype == 'float64' else np.complex64
-    na, nr = data.shape
-    r_ref = p.r0 if r_ref is None else r_ref
-    n = _fast(nr + _ntp(p))
-    f = np.fft.fftfreq(n, 1 / p.fs)[None]
-    fe = doppler(p, na)[:, None]
-    a = C * fe / (2 * p.v)
-    D = np.sqrt(1 - (a / p.fc) ** 2)
-    s = a / (p.fc + f)
-    H = (window(rwin if not compressed else None)(f / (p.B / 2)) * window(awin)(p.La * (s - np.sin(p.squint)) / p.lam / umax)
-         * _sp_amp(p, f, s) * np.exp(2j * np.pi * fe * r_ref * np.tan(p.squint) / p.v))
-    if not compressed:
-        H = H * matched_filter(p, n)[None]
-    if src:
-        H = H * np.exp(-1j * np.pi * f * f * r_ref * C * fe * fe / (2 * p.v ** 2 * p.fc ** 3 * D ** 3))
-    r, x = axes(p, r_ref, nr, na)
-    pos = (2 * r[None] / (C * D) - p.t0) * 2 * p.fs
-    post = np.exp(1j * 4 * np.pi * p.fc * D * r[None] / C) * np.sqrt(r)[None]
-    with _x64(dtype):
-        X = _spectrum(data, p, n, cdt) * jnp.asarray(H.astype(cdt))
-        X = jnp.concatenate([X[:, :n // 2], jnp.zeros_like(X), X[:, n // 2:]], axis=1)
-        Z = _interp(jnp.fft.ifft(X, axis=1) * 2, pos, taps) * jnp.asarray(post.astype(cdt))
-        img = np.asarray(jnp.fft.ifft(Z, axis=0))
-    return img, r, x
+    filter exp(+j 4 pi fc D r/c), azimuth IFFT. backend: as omegak. -> (image [na, nr], r, x)."""
+    kw = dict(compressed=compressed, rwin=rwin, awin=awin, umax=umax, src=src, dtype=dtype, taps=taps, backend=backend)
+    return _straight(data, p, 'rda', r_ref, kw)
 
 
 @_warnings.positional_options('compressed', 'rwin', 'awin', 'umax', 'up', 'taps')
@@ -386,12 +335,70 @@ def backproject(data, p, x, r, *, compressed=False, rwin=None, awin=None, umax=1
     return out.reshape(shape)
 
 
+def focus_orbit(data, p, ant, *, algorithm='omegak', compressed=False, rwin=None, awin=None, umax=1.0,
+                velocity='block', target_db=-70.0, block=None, height=0.0, src=True, dtype='float32', taps=16,
+                backend='auto'):
+    """Omega-k or RDA ('omegak', 'rda') of a stripmap collected along a curved track such as an orbit, with an
+    effective straight track (speed, reference range and squint of a hyperbola fitted to the true range history)
+    per block of slant range.
+
+    data [na, nr]: echoes, raw or range compressed (compressed=True), on the fast-time grid of p. p: a StripParams
+    for the radar and the timing: fc, B, Tp, fs, prf, La (the processed band is |u| <= umax, u = La (sin(theta) -
+    sin(squint)) / lambda), squint (the beam's, from the velocity), na, nr, t0, eta0 (pulse i leaves at eta0 + i / prf)
+    and r0, the slant range of the scene's reference; p.v is not used. ant [na, 3]: the antenna phase center of each
+    pulse in a local Earth-fixed frame (meters, z up, the scene near the origin, as io.read_cphd gives it), so that
+    Earth rotation is part of the track. The image surface is the plane z = height.
+
+    velocity 'block' (default): the swath is cut into blocks of columns, each focused with the effective velocity
+    fitted at its center. Their width keeps the quadratic-phase error of one velocity, predicted from the fitted
+    velocities' gradient and the aperture, at target_db at a block's edges (-70 dB: about the straight-track
+    algorithms' own level; -60 dB halves the blocks' count of extra columns); block= sets the width in columns
+    instead. 'scene': one velocity fitted at p.r0 for the whole swath (FastSAR 0.5's single pass, whose error grows
+    as the square of the aperture and linearly with the distance in range from p.r0; the note gives the prediction).
+    Each block's image is moved onto one grid (linear phases in its spectrum): row i at the true zero-Doppler time
+    eta[i] = eta0 + r0 tan(squint) / |V| + i / prf, column j at the slant range r[j] = c t0 / 2 + j c / (2 fs); the
+    small difference between each block's fitted hyperbola and the orbit there (apex time, range, and the apex time's
+    drift across the block) is removed. Raw echoes are range compressed first (matched filter and rwin).
+
+    Other keywords as omegak and rda. -> dict(image [na, nr], eta [na], r [nr], points (function of row and column
+    indices, broadcast, -> the pixels' points [..., 3] of the local frame on the plane), velocity, blocks (per block:
+    columns, v, r_ref, e_off_s, r_off_m, sig_s_per_m, predicted_error_db), predicted_error_db (the model's worst),
+    velocity_gradient (d(V^2)/dr, m/s^2), aperture_s, track_residual_m (of the polynomial fit of ant: the lowest
+    degree from 3 to 7 within 10 nanometers), notes)."""
+    from . import _wk
+    if algorithm not in ('omegak', 'rda'):
+        raise ValueError("algorithm must be 'omegak' or 'rda'")
+    data = np.asarray(data)
+    if data.shape != (p.na, p.nr):
+        raise ValueError(f'data must be [p.na, p.nr] = [{p.na}, {p.nr}], got {data.shape}')
+    plan = _wk.orbit_plan(p, ant, algorithm=algorithm, velocity=velocity, target_db=target_db, block=block,
+                          height=height, awin=awin, umax=umax)
+    cdt = np.complex128 if dtype == 'float64' else np.complex64
+    if not compressed:
+        data = _wk.compress(data, p, rwin, backend, cdt)
+    # the echoes are band limited now: the range band is not cut again at B / 2 (a cut at the data's own band edge
+    # does not commute with cutting the swath into blocks; measured on simulated targets, against float64
+    # backprojection, blocks of 64 columns lost up to 15 dB with it and none without)
+    from dataclasses import replace
+    img = _wk.run(data, replace(p, B=np.inf), plan['blocks'], algorithm, p.nr, compressed=True, rwin=None, awin=awin,
+                  umax=umax, src=src, dtype=dtype, taps=taps, backend=backend)
+    eta, r, track, side = plan['eta'], plan['r'], plan['track'], plan['side']
+
+    def points(rows, cols):
+        rows, cols = np.broadcast_arrays(np.asarray(rows), np.asarray(cols))
+        return track.zero_doppler_point(eta[rows], r[cols], height, side)
+    return dict(image=img, eta=eta, r=r, points=points, velocity=velocity, blocks=[b.info for b in plan['blocks']],
+                predicted_error_db=plan['predicted_error_db'], velocity_gradient=plan['velocity_gradient'],
+                aperture_s=plan['aperture_s'], track_residual_m=track.fit_residual_m, notes=plan['notes'])
+
+
 @_warnings.positional_options('compressed', 'rows', 'cols')
 def focus_stripmap(data, p, algorithm='omegak', *, compressed=False, rows=None, cols=None, **kw):
     """Focus raw echoes (or range-compressed ones, compressed=True) [na, nr] with 'omegak', 'rda' or 'bp'.
     -> (complex image [rows, columns], slant range of each column (m), along-track position of each row (m)).
-    Keywords: rwin, awin (see window), umax, r_ref, dtype, taps; src for RDA. For 'bp', rows and cols (index arrays
-    into the full grid) restrict the output, which otherwise covers all na x nr points."""
+    Keywords: rwin, awin (see window), umax, r_ref, dtype, taps, backend; src for RDA. For 'bp', rows and cols
+    (index arrays into the full grid) restrict the output, which otherwise covers all na x nr points; it runs in
+    float64 NumPy whatever the backend."""
     if algorithm == 'omegak':
         return omegak(data, p, compressed=compressed, **kw)
     if algorithm == 'rda':
@@ -400,6 +407,7 @@ def focus_stripmap(data, p, algorithm='omegak', *, compressed=False, rows=None, 
         raise ValueError("algorithm must be 'omegak', 'rda' or 'bp'")
     r, x = axes(p, kw.pop('r_ref', None), data.shape[1], data.shape[0])
     kw.pop('dtype', None)
+    kw.pop('backend', None)
     r = r if cols is None else r[cols]
     x = x if rows is None else x[rows]
     return backproject(data, p, x[:, None], r[None, :], compressed=compressed, **kw), r, x

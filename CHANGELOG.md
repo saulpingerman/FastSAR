@@ -3,6 +3,36 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The date of a version is the day it
 was published on PyPI.
 
+## Unreleased (1.0)
+
+### Added
+
+- `stripmap.focus_orbit`: omega-k or the range-Doppler algorithm for a stripmap collected along an orbit, from
+  antenna positions in a local Earth-fixed frame, so that Earth rotation is part of the track. By default the swath
+  is cut into blocks of slant range, each focused with the effective velocity fitted at its center, and the blocks
+  are moved onto one grid of true zero-Doppler time and slant range; the block width comes from the quadratic-phase
+  model of one velocity's error and `target_db` (-70 dB at the block edges). `velocity='scene'` keeps one velocity
+  for the scene, as a single call of `omegak` or `rda` has it. The result's notes say which was used and the
+  predicted error. Against float64 backprojection at the pixels' points: -74.0 to -75.2 dB at every offset from
+  -2.5 to +5 km on a simulated orbit (one velocity: -70.7 dB at the scene center, -37.9 dB at 2.5 km), and -65.0 to
+  -65.7 dB at 0 and +-1.5 km on a 2021 Capella stripmap (one velocity: -31.1 and -31.8 dB at +-1.5 km).
+- `backend=` for `stripmap.omegak`, `stripmap.rda`, `stripmap.focus_stripmap` and `burst.focus_burst`: `'auto'`
+  (default, as `form_image`'s), `'cpu'`, `'cuda'`, `'jax'` or `'tpu'`.
+
+### Changed
+
+- `stripmap.omegak` and `stripmap.rda` run wholly on the device: the float64 phases and interpolation positions that
+  0.5 computed with NumPy on the host are split into one-axis factors (float64 on the host, reduced modulo one
+  cycle) and small two-axis remainders computed where the transforms run (C++ kernels with OpenMP on `cpu`, CuPy
+  kernels on `cuda`, one jitted program on `jax` and `tpu`, in float32 with exact phase ramps on GPUs and TPUs and in
+  float64 on a CPU or for `dtype='float64'`). On 16384 by 4096
+  samples on 8 CPU cores omega-k takes 3.5 s instead of 145 s and RDA 2.5 s instead of 69 s, and host memory peaks
+  at 2.5 GB instead of 18.6 GB; on a workstation GPU (`cuda`) omega-k takes 0.38 s instead of 61 s and RDA 0.38 s
+  instead of 32 s, and `jax` 0.72 and 0.68 s ([performance.md](docs/performance.md#omega-k-and-rda)). The images agree with 0.5's to float32
+  rounding: the energy of the difference is -122.2 to -126.0 dB of the image's on `cpu`, -122.5 to -126.1 dB on
+  `cuda`, -127.5 to -133.0 dB on `jax` (float32 remainders on a GPU, as on a TPU; float64 on a CPU)
+  ([precision.md](docs/precision.md#omega-k-and-the-range-doppler-algorithm)).
+
 ## [0.5.0] - 2026-12-19
 
 FastSAR 0.5.0 is the candidate for the public API of 1.0. It draws the line around what is public, writes down what
