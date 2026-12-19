@@ -1217,6 +1217,7 @@ def _pfa_staged(S, col, nx, ny, spx, spy, e1, e2, guard, window, support, backen
     k = 4.0 * (col.fmin + (K // 2) * col.df) * col.df * ur * ur * spx * spy * nfx / 299792458.0 ** 2      # times |dt|
     info = {} if info is None else info
     if subimages is None and read is None:
+        _pfa_ambiguity(col, K, nx, ny, spx, spy, e1, e2, (1, 1))
         img = quick._pfa(S, col.ant, col.fmin, col.df, nx, ny, spx, spy, e1, e2, correct=True, window=window,
                          backend=backend, complex_image=True, info=info, warn=True, support=support,
                          scale=lambda g: k * abs(g['dts']), layout='azimuth', poly='auto', edge=quick.EDGE)
@@ -1230,6 +1231,7 @@ def _pfa_staged(S, col, nx, ny, spx, spy, e1, e2, guard, window, support, backen
         else:
             subimages, res = (1, 1), None
         info.update(read=rd[:3], residual_db=None if res is None else res[1])
+        _pfa_ambiguity(col, K, nx, ny, spx, spy, e1, e2, subimages)
         # the whole picture's |dts| (quick._geometry's, about the scene reference point), for every tile's scale
         u = col.ant / np.linalg.norm(col.ant, axis=1)[:, None]
         t = (u @ e1) / -(u @ e2)
@@ -1237,6 +1239,48 @@ def _pfa_staged(S, col, nx, ny, spx, spy, e1, e2, guard, window, support, backen
         img = _subimage.form(S, col.ant, col.fmin, col.df, nx, ny, spx, spy, e1, e2, tiles=subimages, read=rd,
                              backend=backend, window=window, support=support, scale=k * abs(dts), info=info)
     return _to_host(img) if type(img).__module__.startswith('cupy') else img
+
+
+def _pfa_unambiguous(ant, f_top, e1, e2):
+    """The pulse train's unambiguous azimuth extent along e1 (m) at the frequency f_top: one period of polar
+    format's azimuth transform along the pulses, 2 pi / (kr |dts|), with kr the range wavenumber of f_top and dts the
+    step of the look angle's tangent from one pulse's place to the next (quick._geometry's Xa): about the wavelength
+    times the range over twice the pulse spacing across the line of sight. inf for a geometry polar format refuses
+    (quick._geometry raises then)."""
+    from . import quick
+    u = ant / np.linalg.norm(ant, axis=1)[:, None]
+    ur = -(u @ e2)
+    if ur.min() <= 0:
+        return np.inf                                # a grid polar format refuses (quick._geometry says why)
+    t = (u @ e1) / ur
+    if not (np.all(np.diff(t) > 0) or np.all(np.diff(t) < 0)):
+        return np.inf
+    dts = abs(t[-1] - t[0]) / max(int(quick._places(t)[-1]), 1)
+    kr = 4 * np.pi * f_top / 299792458.0 * float(ur.max())
+    return 2 * np.pi / (kr * dts)
+
+
+def _pfa_ambiguity(col, K, nx, ny, spx, spy, e1, e2, subimages):
+    """A DataWarning where the azimuth extent polar format forms at once (the whole grid, or a tile's window of the
+    layout subimages = (kx, ky)) exceeds the pulse train's unambiguous azimuth extent at the band's top: the pulses sample the
+    scene too sparsely for that extent, and one polar-format picture wraps its azimuth edges onto each other (the
+    squinted Umbra North Dakota spotlight: 5.0 km tasked against 4.4 km, its outer ring -6 dB against exact
+    backprojection), while backprojection, and tiles whose windows lie within the extent, form what the samples
+    give there."""
+    from . import _subimage
+    ext = _pfa_unambiguous(col.ant, col.fmin + (K - 1) * col.df, e1, e2)
+    if subimages[0] == 1:
+        width, what = nx * spx, f'the grid ({nx} pixels of {spx:.3g} m along e1)'
+    else:
+        w = _subimage.layout(nx, subimages[0])[0]
+        width, what = (w[3] - w[2]) * spx, f"a tile's window ({w[3] - w[2]} pixels of {spx:.3g} m along e1)"
+    if width <= ext:
+        return
+    _warnings.warn(f'polar format: {what} spans {width / 1e3:.2f} km in azimuth, more than the pulse train\'s '
+                   f'unambiguous azimuth extent of {ext / 1e3:.2f} km (the wavelength times the range over twice the '
+                   'pulse spacing, at the top of the band); one polar-format picture wraps its azimuth edges onto each '
+                   "other there. Use pfa_subimages ('auto', or tiles whose windows are narrower than that extent), a "
+                   "smaller grid, or algorithm='ffbp'", _warnings.DataWarning)
 
 
 def _pfa(S, col, nx, ny, spx, spy, e1, e2, guard=300.0, window=True, support='union'):

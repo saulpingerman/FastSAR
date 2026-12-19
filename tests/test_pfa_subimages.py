@@ -251,3 +251,22 @@ def test_cuda_matches_cpu(scene, monkeypatch):
     print(f'subimages on cuda against cpu: {rel_db(a, b):.1f} dB ({e0:.1f} dB on its lengths); against backprojection '
           f'{rel_db(a, ref):.1f} dB, cpu {rel_db(b, ref):.1f} dB')
     assert isinstance(a, np.ndarray) and a.dtype == np.complex64 and e0 < -60 and rel_db(a, ref) < rel_db(b, ref) + 1
+
+
+def test_warns_beyond_the_unambiguous_azimuth_extent():
+    """A grid wider in azimuth than the pulse train's unambiguous extent (the wavelength times the range over twice
+    the pulse spacing: 177 m for this collection) gets a DataWarning that names the extent; a narrower grid, or
+    tiles whose windows fit within it, get none."""
+    import warnings
+    col, e1, e2 = squinted(20e3, 100.0, squint=0.0)
+    ext = fastsar.api._pfa_unambiguous(col.ant, col.fmin + (col.K - 1) * col.df, e1, e2)
+    S = sim.simulate_brute(col, np.zeros((1, 3)), np.ones(1)).astype(np.complex64)
+    g = lambda nx: dict(nx=nx, ny=96, spx=0.25, spy=0.25, e1=tuple(e1), e2=tuple(e2))
+    pfa = lambda nx, **kw: fastsar.form_image(S, col.ant, col.fmin, col.df, **g(nx), algorithm='pfa', backend='cpu', **kw)
+    assert 170.0 < ext < 185.0
+    with pytest.warns(fastsar.DataWarning, match=rf'unambiguous azimuth extent of {ext / 1e3:.2f} km'):
+        pfa(1200)
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', fastsar.DataWarning)
+        pfa(640)
+        pfa(1200, pfa_subimages=(4, 1))

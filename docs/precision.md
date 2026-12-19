@@ -87,8 +87,8 @@ the scene center with
 by 0.27 m: 10,362 by 5,822 pixels over the tasked 5 km. The reference is exact backprojection with cubic
 interpolation at 8 times on the GPU (the -67 dB class of the table above). The scores are those of Panama except the
 phase statistic, taken over the brightest 1% of the whole image with a real gain fitted there. The grid's 5.0 km in
-azimuth exceed the pulse train's unambiguous azimuth extent, 4.54 km (the wavelength times the range over twice the
-pulse spacing across the line of sight): one polar-format picture cannot hold the outer 0.23 km on either side, where
+azimuth exceed the pulse train's unambiguous azimuth extent, 4.54 km at the band's center and 4.42 km at its top
+(the wavelength times the range over twice the pulse spacing across the line of sight; `form_image` warns): one polar-format picture cannot hold the outer 0.23 km on either side, where
 its azimuth gate wraps (the whole image -10.9 dB, its outer ring -6.1 dB), while each tile's window lies within
 that extent and the tiles form those parts as backprojection does. The single pictures are therefore scored on the
 central 0.9 of the extent (rows 944 to 9,418), the tiles and factorized backprojection on the whole grid:

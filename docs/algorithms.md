@@ -84,7 +84,12 @@ fold would add 0 dB. A scatterer inside a gate's edge leaves its near sidelobes 
 image's scale, as it set the program's, and nothing else. The polar raster is taken about the grid's range axis `e2`, which must point along the mid-aperture line of
 sight in the image plane (the vendors' image grids do, whatever the squint of the collection); a grid rotated from it
 degrades quickly (15 degrees on a squinted Umbra spotlight gave -5 dB against backprojection where the aligned grid
-gave -27 dB) and FastSAR warns beyond 2 degrees. Backprojection takes any grid. The planar-wavefront assumption displaces scatterers away from the center: on Panama by up to 18 pixels in
+gave -27 dB) and FastSAR warns beyond 2 degrees. Backprojection takes any grid. FastSAR also warns
+(`DataWarning`) where the azimuth extent formed at once, the grid or a tile's window, exceeds the pulse train's
+unambiguous azimuth extent (the wavelength times the range over twice the pulse spacing, at the band's top): one
+polar-format picture then wraps its azimuth edges onto each other (the North Dakota spotlight of
+[precision.md](precision.md#polar-format-with-subimages): 5.0 km tasked against 4.4 km, its outer ring at -6 dB),
+which tiles narrower than the extent, a smaller grid or backprojection avoid. The planar-wavefront assumption displaces scatterers away from the center: on Panama by up to 18 pixels in
 azimuth and 12 in range at the corners. FastSAR removes the displacement predicted from the geometry by a final
 resampling. The error is then -33.7 dB on Panama (Melbourne -35.3 dB, Iowa -37.6 dB). It grows by 13 to 17 dB from
 the inner to the outer ring around the scene center; the factorized image's error stays level:

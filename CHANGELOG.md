@@ -23,6 +23,9 @@ was published on PyPI.
   positions, `'lanczos'` (6-tap Lanczos on a padding of 2, the default of a single picture), `'kaiser'` (an 8-tap
   Kaiser-windowed sinc on the same padding, the default with `pfa_subimages`) or `(kernel, taps, padding)`. On
   Panama the Kaiser read takes the error at the center of a single picture from -44.7 to -53.2 dB.
+- `form_image(..., algorithm='pfa')` warns (`DataWarning`) where the grid, or a tile's window, spans more azimuth
+  than the pulse train's unambiguous azimuth extent, naming that extent: one polar-format picture wraps its azimuth
+  edges onto each other there (the North Dakota spotlight: 5.0 km tasked against 4.4 km).
 
 ### Changed
 
