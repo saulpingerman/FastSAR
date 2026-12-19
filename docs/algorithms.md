@@ -94,6 +94,48 @@ the inner to the outer ring around the scene center; the factorized image's erro
 *Error relative to the float64 reference in four rings around the scene center, for polar format and the float32
 factorized image on the L4.*
 
+### Subimages: curvature correction
+
+What the displacement correction leaves of polar format's planar-wavefront error grows as the square of a
+scatterer's distance from the point the picture is formed about. `pfa_subimages` forms the picture in `kx` by `ky`
+tiles instead, each about its own center (the subimage processing of Doerry, SAND2007-0046, section 3.8). For each
+tile the history is referenced to the tile's center by a phase per sample, which the range stage applies with its
+weights, and the antenna positions are taken relative to that center, so that the raster, the displacement and the
+residual are all about it and the residual falls as the square of the tile's size. Each tile's window reaches 128
+pixels beyond its part of the picture on every side, and two neighboring parts are blended over the 32 pixels
+centered on their seam with raised-cosine weights that add to one. Every tile has the same size (the windows of the
+outer tiles reach beyond the scene, and those pixels are dropped), so a backend plans its transforms and compiles
+its programs once for all of them, and every tile keeps the whole picture's scale. On the `cuda`, `jax` and `tpu`
+backends the history goes to the device once and stays there for all the tiles, where it takes at most 35% of the
+device's memory; the `cpu` backend reads it in place.
+
+`pfa_subimages='auto'` takes the fewest tiles whose worst residual is -48 dB or less: the estimate of
+`quicklook`'s `corner_error` (the relative energy of the change the residual phase makes to a scatterer's weighted
+response), taken at the corners of each tile's part and blend, about the tile's center. Panama gets 5 by 3 tiles.
+
+Either option, `pfa_subimages` or `pfa_read`, also changes three things of the corrected image, which the default
+call leaves as they were:
+
+- The read at the apparent positions is an 8-tap Kaiser-windowed sinc (beta 6) on the padding of 2. Over the band
+  that padding leaves the image (at most half the padded period), its error averages -67 dB, and -57 dB at the
+  worst position and frequency; the 6-tap Lanczos read's averages -46 dB, and -31 dB at the worst. The 8-tap
+  Lanczos read on a padding of 4 that the first analysis used averages -56 dB, at four times the work in the padded
+  transforms.
+- The raster reaches 8 samples beyond the band on each side, where its period has room. The two gates band-limit
+  each pulse's range profile and each range wavenumber's run of pulses, which spreads the hard edges of the band
+  and of the aperture over a few samples; a raster that stops at the edges cuts that spread off. On a collection
+  of 580 pulses of 580 samples formed on 320 by 320 pixels, a single scatterer at the center comes within -71 dB of
+  exact backprojection, against -45 dB with the raster cut at the edges; on Panama the difference is small.
+- The displacement polynomial takes the lowest degree from 3 to 7 whose fit, checked also halfway between its
+  points, puts every point within 2e-4 rad of carrier phase (divided by the highest range wavenumber) of its
+  apparent position. The read is multiplied by the carrier at the fitted position, so a position error of `d` turns
+  the pixel's phase by the wavenumber times `d`: one degree for 43 micrometers at X band. The cubic of a single
+  picture leaves up to 0.7 degrees over the whole Panama picture and 28 degrees over a 230 m scene seen from 4 km;
+  degree 4 leaves 0.002 degrees on Panama.
+
+[precision.md](precision.md#polar-format-with-subimages) gives the errors and grades on Panama and on a simulated
+squinted scene, and [performance.md](performance.md#polar-format-with-subimages) the times per device.
+
 ### Quick look
 
 `fastsar.quicklook` runs polar format on a cut of the collection, in a form whose cost follows the picture and not

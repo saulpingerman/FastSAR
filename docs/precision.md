@@ -47,6 +47,52 @@ of the difference over the whole image.
 
 On Melbourne and Iowa the factorized configurations are within 1.2 dB of the Panama values.
 
+## Polar format with subimages
+
+`form_image(..., algorithm='pfa', pfa_subimages=...)` corrects polar format's wavefront curvature by forming the
+picture in tiles ([algorithms.md](algorithms.md#subimages-curvature-correction)). Scored against the float64 exact
+backprojection of Panama as the rest of this page is: the error over the whole image with polar format's real
+energy-matching gain; its rings, from the inner quarter of the half-extents to the outer; and the statistics of
+the interferometric grade, the 99th percentile of the amplitude ratio over the pixels brighter than the
+reference's median and of the phase over the brightest 1% of the pixels of the lock, port, ship and corner regions
+(after a real gain per region). Grade 1 asks for less than 2.3 degrees and at most 0.1 dB.
+
+| Configuration | Error (dB) | Rings, inner to outer (dB) | Amplitude p99 (dB) | Phase p99 (deg) |
+|---|---|---|---|---|
+| One picture, 6-tap Lanczos read (the default) | -33.7 | -44.7, -40.3, -36.4, -31.5 | 0.65 | 4.3 |
+| One picture, `pfa_read='kaiser'` | -34.0 | -53.2, -42.4, -37.2, -31.7 | 0.64 | 4.2 |
+| 2 by 2 tiles | -45.7 | -42.0, -43.5, -48.8, -45.1 | 0.17 | 0.86 |
+| 3 by 3 tiles | -49.6 | -53.0, -49.0, -51.2, -48.7 | 0.082 | 0.34 |
+| 3 by 3 tiles, 8-tap Lanczos read on a padding of 4 | -48.0 | -49.6, -47.5, -49.2, -47.4 | 0.093 | 0.36 |
+| 4 by 3 tiles | -52.7 | -53.3, -51.2, -51.8, -54.4 | 0.056 | 0.29 |
+| 5 by 3 tiles (`'auto'`) | -54.7 | -54.2, -52.6, -54.4, -56.0 | 0.048 | 0.27 |
+| 4 by 4 tiles | -54.2 | -54.6, -53.8, -52.7, -56.2 | 0.053 | 0.22 |
+| 6 by 6 tiles | -56.3 | -57.3, -57.3, -56.3, -56.1 | 0.045 | 0.15 |
+| Factorized backprojection, float32 | -60.0 | -59.6, -59.7, -59.7, -60.3 | 0.024 | 0.04 |
+
+The tiles take polar format from grade 3 to grade 1 from 3 by 3 on; `'auto'` (5 by 3, a residual of -49.4 dB at
+its worst corner) passes with half the amplitude allowance to spare. With the Lanczos read the 3 by 3 tiles reach
+-43.8 dB and grade 2 (amplitude 0.14 dB): the read sets the floor of the inner ring of a single picture (-44.7 dB),
+and the Kaiser read takes it to -53.2 dB. Beyond about 4 by 4 the tiles gain little: what is left is the
+stages' own error. The `cpu`, `cuda` and `jax` backends give these images to rounding (below).
+
+Seams. Over a band of 16 pixels about each seam the error is 0.7 to 1.6 dB lower on average than over bands 40 to
+56 pixels away on either side (5 by 3: 0.6 dB higher at the worst seam), since the blend averages the two tiles'
+estimates there, and the difference image changes across a seam less than it does between neighbors elsewhere
+(1.2 to 2.5 dB less on average). Without the blend (hard seams, 5 by 3) the seam bands are 0.9 dB above their
+neighbors (1.3 dB at the worst seam) and the step across a seam 0.6 dB above the typical one, 3.1 dB at the worst.
+
+A simulated squinted collection, the scene of `tests/test_pfa_subimages.py` (2.5 km away, 20 degrees of squint,
+0.5 m resolution, 384 by 384 pixels of distributed clutter and bright points), shows the same against exact
+backprojection of its history: one picture -25.8 dB (amplitude 0.61 dB, phase 8.7 degrees; at this range the
+cubic displacement polynomial misplaces the carrier by up to 28 degrees), one picture with the new path's read,
+raster and polynomial -41.9 dB (0.34 dB, 3.4 degrees), `'auto'` (3 by 3) -57.3 dB (0.073 dB, 0.37 degrees),
+4 by 4 -58.5 dB. With the 6-tap Lanczos read the 3 by 3 tiles stop at -44.9 dB.
+
+The backends against each other on that scene: `cuda` against `cpu` -60.4 dB on its own transform lengths and
+-77.7 dB on the cpu's (the stages' agreement of [the section below](#the-backends-against-each-other)), `jax` on
+JAX's CPU device against `cpu` -76.3 dB.
+
 ## Factorized backprojection and polar format on the release checks' collections
 
 The release checks form each spotlight they draw on a square grid at 0.6 times its slant-range resolution, and

@@ -3,6 +3,29 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The date of a version is the day it
 was published on PyPI.
 
+## Unreleased (1.0)
+
+### Added
+
+- Polar format with its wavefront curvature corrected: `form_image(..., algorithm='pfa', pfa_subimages=...)` forms
+  the picture in tiles, each about its own center, and blends them at their seams
+  ([algorithms.md](docs/algorithms.md#subimages-curvature-correction)). `'auto'` takes the fewest tiles that hold
+  the residual curvature at every tile's worst corner to -48 dB; a count `k` or a pair `(kx, ky)` sets the layout.
+  On the Umbra Panama collection the 5 by 3 tiles of `'auto'` come within @PAN_ERR@ dB of the float64 reference
+  (a single picture: -33.7 dB) and within the interferometric grade, the brightest scatterers' phase to
+  @PAN_PH@ degrees and the amplitude ratio to @PAN_AMP@ dB (99th percentiles), in @PAN_GPU@ s on a workstation GPU
+  where factorized backprojection takes @FFBP_GPU@ s. Every backend forms the tiles: the `cpu` backend from range
+  profiles it makes once for all of them, `cuda`, `jax` and `tpu` with the history kept on the device.
+- `form_image(..., pfa_read=...)`: the read of the corrected polar-format image at the scatterers' apparent
+  positions, `'lanczos'` (6-tap Lanczos on a padding of 2, the default of a single picture), `'kaiser'` (an 8-tap
+  Kaiser-windowed sinc on the same padding, the default with `pfa_subimages`) or `(kernel, taps, padding)`. On
+  Panama the Kaiser read takes the error at the center of a single picture from -44.7 to -53.2 dB.
+- With either option the polar raster reaches 8 samples past the band's edges, where the gates spread the edges
+  of the band and of the aperture (on a collection of 580 pulses of 580 samples, a scatterer at the center from
+  -45 to -71 dB against exact backprojection), and the displacement polynomial takes the lowest degree from 3 to 7
+  that places the carrier phase to 2e-4 rad (the cubic leaves up to 0.7 degrees over the whole Panama picture). The
+  default call is unchanged.
+
 ## [0.5.0] - Unreleased
 
 FastSAR 0.5.0 is the candidate for the public API of 1.0. It draws the line around what is public, writes down what
