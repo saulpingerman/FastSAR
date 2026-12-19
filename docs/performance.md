@@ -643,7 +643,7 @@ The 5 by 3 call spent 0.43 s on the host on the tiles' geometry, 0.21 s in the r
 weighting and transforming the history itself), 0.12 to 0.17 s putting the history and the shared profiles on the
 device, 0.08 s in the azimuth stage, 0.04 s in the range transform and 0.07 s in the read. The tiles' geometry has
 since been cut from 22 to 8 ms a tile, by fitting the displacement polynomial to apparent positions formed with a
-matrix product (the same positions to 1e-10 m), which takes about 0.3 s off that call. On the `jax` backend, the
+matrix product (the same positions to 1e-10 m), host work that should take about 0.3 s off that call. On the `jax` backend, the
 program a TPU runs, the 5 by 3 tiles take 5.8 s on the same GPU against 2.5 s for the single picture: 2.7 s in the
 range stage, which runs once per tile over the whole history, 1.4 s in the read and 0.56 s bringing the tiles to
 the host and blending them; the first call compiles for 13 s, once for all the tiles, which have one size. The
