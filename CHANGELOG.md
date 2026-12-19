@@ -13,6 +13,13 @@ checked against a vendor's own product on real files now warn with an `Experimen
 gain pages for getting started, platforms and migrating from 0.4, and CI now runs every example and every Python
 block of the docs, and the suite on macOS and on Python 3.14.
 
+The README and the docs carry the 0.5.0 release records: the three Umbra collections and the five Capella
+collections on the six devices, re-recorded at the tag. Every image is bit for bit that of the 0.4.1 records except
+those of the 2025 Capella stripmap, whose file leaves out 858 slots of its pulse train that the reader now fills
+(its region errors are within 0.015 dB of 0.4.1's). Float16 on the `cuda` backend is slower (Known issues below);
+single images on the TPUs are 10 to 25% faster, the host's work before a formation now running on all cores; the
+other times are 0.4.1's within the differences between instances.
+
 ### Added
 
 - `docs/versioning.md`: semantic versioning from 1.0.0, what the promise covers and what it does not, how a
@@ -206,11 +213,12 @@ Each still works through 0.x, with a `FastSARDeprecationWarning`, and stops work
   v6e and 9 GB on a v5e. A larger history raises `MemoryError`; the two Capella spotlights of the release checks
   that did (50 and 52 GB of planes) form on the `cuda`, `jax` and `cpu` backends, which stream. Streaming on the
   `tpu` backend is planned for 1.1.
-- `precision='float16'` on the `cuda` backend (`ImageFormer`, `form_image`) checks each image for non-finite pixels
-  on the host, the check behind the new float32 fallback above. The cuda former already makes that check on the
-  device, so this second pass over the image only costs time: about 0.1 s for a 100-megapixel image (0.11 to
-  0.15 s for the 107-megapixel Panama image on a workstation). The release records' float16 times include it. The
-  check moves to the device in 1.0.
+- `precision='float16'` on the `cuda` backend (`ImageFormer`, `form_image`) is slower than in 0.4.1. Each image
+  is checked for non-finite pixels on the host, for the float32 fallback above, although the cuda former already
+  makes that check on the device. In the release records this pass adds 0.09 to 0.21 s per image: 5% on the L4,
+  18 to 19% on the A100 and 23 to 27% on the H100. On the A100 and the H100, float16 is now slower than float32
+  (Panama: 1.30 against 1.17 s and 0.70 against 0.61 s). The images are bit for bit those of 0.4.1. The check
+  moves to the device in 1.0.
 
 ### Migrating from 0.4
 

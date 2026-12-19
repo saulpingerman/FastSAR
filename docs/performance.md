@@ -15,13 +15,13 @@ The Umbra Panama image ([real-data.md](real-data.md#umbra-spotlight)) at float32
 
 | Device | Dollars per hour | Seconds per image | Dollars per 1000 images |
 |---|---|---|---|
-| TPU v6e (three-pass) | 2.70 | 2.9 | 1.55 |
-| TPU v5e (three-pass) | 1.20 | 5.0 | 1.31 |
+| TPU v6e (three-pass) | 2.70 | 2.4 | 1.54 |
+| TPU v5e (three-pass) | 1.20 | 4.5 | 1.31 |
 | L4 (float32) | 0.707 | 2.9 | 0.58 |
-| L4 (float16 throughout, float32 accumulation) | 0.707 | 2.6 | 0.51 |
+| L4 (float16 throughout, float32 accumulation) | 0.707 | 2.7 | 0.54 |
 | A100 (float32) | 5.02 | 1.2 | 1.63 |
-| H100 (float32) | 10.97 | 0.6 | 1.84 |
-| c4d-highmem-16 | 0.964 | 11.2 | 2.99 |
+| H100 (float32) | 10.97 | 0.6 | 1.85 |
+| c4d-highmem-16 | 0.964 | 10.9 | 2.93 |
 
 Cost is the hourly price divided by the throughput of back-to-back images (on the TPUs the next history is staged
 while one forms). The H100 forms the image fastest; the L4, whose hourly price is about a quarter of the v6e's and
@@ -36,29 +36,64 @@ The second figure plots time against cost for the configurations of the first, w
 H100 as well, and draws the Pareto front of each accuracy regime and of exact backprojection alone. The regimes are set by each image's 0.1-percentile 5 by 5 coherence with the reference: 0.999 or more for
 regime 1 (no visible change), 0.99 to 0.999 for regime 2 (coherence loss beside bright returns) and below 0.99 for
 regime 3 (striped coherence loss). Since 0.3.1 no configuration falls in regime 3, where 0.3.0's polar format was
-(0.9857). The front of regime 1 is factorized backprojection in float16 on the H100, the A100 and the L4; the front of
-regime 2 is the polar format on the same three GPUs. Exact backprojection (cubic interpolation at 8 times, -67.4 dB)
-lies on neither regime front; its own front is the H100 (4.5 s, $13.81 per 1000), the A100 (8.3 s, $11.54) and the L4
-(17.1 s, $3.38). No CPU or TPU configuration lies on any front. Seconds are the warm single-image time and costs the back-to-back throughput, as in the table above.
+(0.9857). The front of regime 1 is factorized backprojection in float32 on the H100 and the A100, three-pass on the
+TPU v6e and float16 on the L4; in 0.5.0 float16 on the H100 and the A100 is slower and costlier than float32 (the
+float16 known issue below). The front of regime 2 is the polar format on the H100, the A100 and the L4. Exact
+backprojection (cubic interpolation at 8 times, -67.4 dB) lies on neither regime front; its own front is the H100
+(4.5 s, $13.77 per 1000), the A100 (8.3 s, $11.54) and the L4 (16.8 s, $3.31). No CPU configuration lies on any
+front, and of the TPUs' only the v6e's three-pass image. Seconds are the warm single-image time and costs the back-to-back throughput, as in the table above.
 
-Single-pass on the TPUs takes 2.5 s (v6e) and 3.5 s (v5e) at -46.3 dB, $1.19 and $0.82 per 1000 images. Float16
-on the L4 and single-pass on the TPUs lower each device's cost by 12 to 37%. Polar format takes 0.72 s on the L4
-($0.14 per 1000, the lowest cost of any configuration), 0.34 s on the A100, 0.18 s on the H100, 1.9 s on the
-c4d-highmem-16, 1.5 s on the v6e and 2.2 s on the v5e, at -33.7 dB (0.3.0: 1.4, 0.93, 0.56, 9.0, 110 and 103 s at
+Single-pass on the TPUs takes 2.0 s (v6e) and 3.1 s (v5e) at -46.3 dB, $1.17 and $0.82 per 1000 images. Float16
+on the L4 and single-pass on the TPUs lower each device's cost by 7 to 37%. On the A100 and the H100 float16 is
+slower than float32 in 0.5.0 (1.30 against 1.17 s and 0.70 against 0.61 s): each float16 image is checked for
+non-finite pixels on the host, a known issue of 0.5.0 that 1.0 fixes by checking on the device. Polar format takes
+0.72 s on the L4 ($0.14 per 1000, the lowest cost of any configuration), 0.34 s on the A100, 0.18 s on the H100,
+1.9 s on the c4d-highmem-16, 1.4 s on the v6e and 2.2 s on the v5e, at -33.7 dB (0.3.0: 1.4, 0.93, 0.56, 9.0, 110 and 103 s at
 -32.1 dB). On a TPU VM the host's own cores can form it faster than the TPU. Since 0.4.0
 `form_image(..., algorithm='pfa')` takes the host's cores on a TPU host (`backend='auto'`, below
-`quick.AUTO_TPU_SAMPLES`), and `backend='tpu'` forms on the device. In the records `backend='auto'` takes 1.3 s on
-the v6e's 44 vCPUs and 1.8 s on the v5e's 24 ($1.01 and $0.62 per 1000 images at the TPU VMs' prices), against 1.5
+`quick.AUTO_TPU_SAMPLES`), and `backend='tpu'` forms on the device. In the records `backend='auto'` takes 1.4 s on
+the v6e's 44 vCPUs and 1.8 s on the v5e's 24 ($1.06 and $0.62 per 1000 images at the TPU VMs' prices), against 1.4
 and 2.2 s on their TPUs. Another v5e VM, in the 0.4.0 release checks (warm, median of three), took 2.66 s on its
 host against 2.22 s on its TPU after a first call of 26 s; on such a VM `backend='tpu'` is the faster for repeated
 images. The L4 draws 0.05 kWh per 1000 float32 images (mean `nvidia-smi` power, host
 excluded).
 
-These are the release records of the study (FastSAR 0.4.1; public API only, the CPU kernels compiled on each
-instance). 0.4.1 re-recorded the three Umbra collections and the five Capella collections on the six devices at its
-tag. Every image is bitwise that of the 0.4.0 records, the 87 Umbra images and the 75 Capella region images, and the
-second L4 instance's images are the first's. 0.4.1 changes no former, kernel or stage of polar format, and none of the
-five Capella collections is one of the older Capella files that 0.4.1 reads on another grid.
+These are the release records of the study (FastSAR 0.5.0; public API only, the CPU kernels compiled on each
+instance). 0.5.0 re-recorded the three Umbra collections and the five Capella collections on the six devices at its
+tag. Every Umbra image is bitwise that of the 0.4.1 records (87 images, every error unchanged), and so are the 60
+region images of four Capella collections; the second L4 instance's images are the first's. The 2025 Capella
+stripmap changed, by the fix for missing pulse slots: its file leaves out 858 slots of its pulse train in 198 steps,
+which the reader now fills with empty pulses (238,578 rows for 237,720 vectors). The reader sets its local frame at
+the middle row, so the grid, the regions and their float64 references move a little, and the region errors are
+within 0.015 dB of 0.4.1's on all five devices.
+
+The median change in time against the 0.4.1 records is -1.6% on the L4, +0.1% on the A100, +0.1% on the H100, 0.0% on
+the c4d-highmem-16, -0.2% on the v5e and -1.6% on the v6e on the Umbra collections, and -2.3, +2.4, -0.1, -0.3 and
+-0.3% on the L4, A100, H100, c4d-highmem-16 and v6e on the Capella collections. Two changes of 0.5.0 show. Float16 on
+the `cuda` backend is slower on every GPU, by 0.09 to 0.21 s per image: 5% on the L4, 18 to 19% on the A100 and 23 to
+27% on the H100, for the host's check of each float16 image for non-finite pixels (a known issue of 0.5.0, with the
+images unchanged; 1.0 checks on the device). The host's work before an in-memory formation now runs on all cores, so
+single calls that stage the history from host memory are faster: the TPUs' factorized images by 10 to 25% (their
+loops, which stage the next history on a worker thread, within 1.4%), the v6e's Capella spotlights by 16 and 21%, and
+the c4d-highmem-16's factorized images by 0.5 to 2.4%. Every other record more than 5% slower was measured again. On
+the v5e a single call of polar format on Melbourne on the VM's host cores (`backend='auto'`, +5.2%) took 2.4% longer
+than the 0.4.1 record on a second VM. On the v6e the same single calls on Panama and Melbourne (+9.4% and +8.3%) took
+8.7% and 11.0% longer on a second VM; on one VM, alternating the two versions twice, 0.4.1 took 1.41 and 1.36 s on
+Panama, 1.32 and 1.28 s on Melbourne and 0.91 and 0.92 s on Iowa, and 0.5.0 1.27 and 1.32 s, 1.35 and 1.30 s and 0.99
+and 0.97 s, with the loops within 1%. These single calls scatter by about 7% between calls and VMs (0.4.1's own second
+VM took 1.35 and 1.31 s). The v6e's 2021 Capella stripmap (+8.0%) took 0.3% less than 0.4.1's on a fresh VM. Its 2025
+stripmap took 163.9 s against 152.1 s (+7.8%) and 163.3 s on a fresh VM, within the 149.2 to 166.1 s of the earlier
+records' VMs; at 0.3.0, alternating two versions on one VM showed that spread to be the VMs', and no such run was made
+at 0.5.0. The H100's 2025 Capella stripmap took 76.9 s against 71.8 s (+7.2%) and 80.3 s on a fresh instance; on one
+H100, alternating the two versions twice, 0.4.1 took 75.3 and 75.2 s and 0.5.0 74.7 and 76.7 s, so the record
+instances were the slower ones (the four earlier records: 68.6 to 74.5 s). The records stay as measured. The L4 record
+is the first of two fresh instances, which agree within 4.8% on every configuration but the second's single call of
+the Panama polar format (0.84 against 0.72 s; its loop within 1%).
+
+The 0.4.1 records against 0.4.0: 0.4.1 re-recorded the three Umbra collections and the five Capella collections on the
+six devices at its tag. Every image is bitwise that of the 0.4.0 records, the 87 Umbra images and the 75 Capella
+region images, and the second L4 instance's images are the first's. 0.4.1 changes no former, kernel or stage of polar
+format, and none of the five Capella collections is one of the older Capella files that 0.4.1 reads on another grid.
 
 The median change in time against the 0.4.0 records is +1.0% on the L4, -0.1% on the A100, -0.1% on the H100, -0.4% on
 the c4d-highmem-16, -0.2% on the v5e and +0.6% on the v6e on the Umbra collections, and +3.3, -0.6, +0.6, +0.3 and
@@ -178,8 +213,8 @@ instances at 0.1.3 (single warm image, host memory to host memory):
 | H100 80GB | 0.575 s | 0.524 s | 1.04 s |
 | L4 | 2.94 s | 2.52 s | 3.8 s |
 
-Errors are unchanged (-59.9 and -58.9 dB). In the 0.4.1 release records the 84-patch 2021 Capella stripmap takes
-5.7 s on the H100 and 9.8 s on an L4 with a 32-vCPU host (g2-standard-32); with 4 vCPUs the mosaic is bound by the
+Errors are unchanged (-59.9 and -58.9 dB). In the 0.5.0 release records the 84-patch 2021 Capella stripmap takes
+5.6 s on the H100 and 9.3 s on an L4 with a 32-vCPU host (g2-standard-32); with 4 vCPUs the mosaic is bound by the
 host (22.2 s in development).
 
 ## Transfers on the cuda backend
@@ -205,7 +240,7 @@ At full speed the phase history stays on the device and the first level runs in 
 On a v6e, groups of 4 and 8 formed the 2025 Capella spotlight equally fast, and groups of 2 took 1% longer. On the
 L4 the same spotlight took 17.9 s in groups of 8 in development. It took 2% longer in groups of 4 and 44% longer
 with the history streamed from host memory. Full speed for it needs 25.4 GB, above the 22.9 GB free on the L4,
-so the release forms it in groups of 4 (16.2 s in the 0.4.1 records); the 74,203-pulse 2024 spotlight needs 35.8 GB
+so the release forms it in groups of 4 (15.8 s in the 0.5.0 records); the 74,203-pulse 2024 spotlight needs 35.8 GB
 and runs in groups of 2. The number of first-level children carried together through the later levels (up to half the free
 memory) does not affect speed. Batches of 1, 2 and 4 formed that spotlight within 1% of each other, and a smaller batch is not reported as a fallback.
 
@@ -439,7 +474,7 @@ with `-march=haswell` and run on the same machine, the factorized former takes 4
 
 ## Kernel times and stage profile
 
-On the c4d-highmem-16 the float32 Panama image takes 218 s as a single JAX program (`backend='jax'`) and 11.2 s
+On the c4d-highmem-16 the float32 Panama image takes 218 s as a single JAX program (`backend='jax'`) and 10.9 s
 with the C++ kernels. On the accelerators, in development and on the device, the JAX program took 4.6, 9.3 and
 13.7 s (v6e, v5e, L4) and the kernels 2.4, 4.6 and 3.5 s. In the profiled builds every kernel stage ran within 1.0
 to 2.5 times a lower bound set by its limiting hardware unit, measured by microbenchmarks on the same device.
@@ -470,32 +505,32 @@ The automatic tile choice takes 16 pixels on ARM. macOS builds the kernels with 
 
 On the Umbra Panama collection (15,186 pulses by 14,399 samples, 12,207 by 8,808 pixels) a c4a-highmem-16
 (Google Axion, Neoverse V2, 16 cores) forms the factorized float32 image in 20.3 s with these kernels, from 43.7 s
-with the 16-lane vectors of 0.1.1 (the c4d-highmem-16 of record: 11.2 s). Record: `results/fastsar/logs/arm2` in
+with the 16-lane vectors of 0.1.1 (the c4d-highmem-16 of record: 10.9 s). Record: `results/fastsar/logs/arm2` in
 sar-accel-study.
 
 ## Exact backprojection
 
 `ExactFormer` on the Umbra Panama collection (12,207 by 8,808 pixels, 15,186 pulses), host memory to host memory,
-warm former, against the float64 reference (release 0.4.1 records; 0.1.4's GPU times in brackets):
+warm former, against the float64 reference (release 0.5.0 records; 0.1.4's GPU times in brackets):
 
 | Device | Cubic, `upsample=8` (default) | Linear, `upsample=8` |
 |---|---|---|
-| L4 (g2-standard-4) | 17.1 s (23.9 s), -67.4 dB | 11.0 s (19.4 s), -56.8 dB |
-| A100 80GB (a2-ultragpu-1g) | 8.27 s (9.3 s), -67.4 dB | 5.17 s (6.9 s), -56.8 dB |
-| H100 80GB (a3-highgpu-1g) | 4.53 s (5.3 s), -67.4 dB | 2.91 s (4.2 s), -56.8 dB |
-| c4d-highmem-16 | 363 s, -67.4 dB | 224 s, -56.9 dB |
+| L4 (g2-standard-4) | 16.8 s (23.9 s), -67.4 dB | 10.8 s (19.4 s), -56.8 dB |
+| A100 80GB (a2-ultragpu-1g) | 8.28 s (9.3 s), -67.4 dB | 5.17 s (6.9 s), -56.8 dB |
+| H100 80GB (a3-highgpu-1g) | 4.51 s (5.3 s), -67.4 dB | 2.89 s (4.2 s), -56.8 dB |
+| c4d-highmem-16 | 374 s, -67.4 dB | 228 s, -56.9 dB |
 
 At 0.1.7 the cuda former keeps its cropped range profiles in float16 for linear interpolation on grids of 2^25
 pixels or more (`profiles='auto'`; float32 below, and for cubic), which took the L4's linear time from 12.1 to 10.9 s
-at -56.8 against -56.9 dB; the cubic path is unchanged. The exact images of the 0.4.1 records are bitwise those of
-0.4.0, 0.3.1 and 0.3.0, at 0.99 to 1.02 times 0.4.0's times. The exact kernels did not change between 0.1.5 and 0.1.6;
+at -56.8 against -56.9 dB; the cubic path is unchanged. The exact images of the 0.5.0 records are bitwise those of
+0.4.1, 0.4.0, 0.3.1 and 0.3.0, at 0.98 to 1.03 times 0.4.1's times. The exact kernels did not change between 0.1.5 and 0.1.6;
 the two L4 instances of the 0.1.6 records ran them 3 to 6% slower than the 0.1.5 record instance (16.3 s cubic,
 11.7 s linear). The 0.1.5 images are bitwise those of 0.1.4
 on all three GPUs and the three Umbra scenes. Two changes made the
 difference: the CUDA kernel's thread blocks take their tiles along the grid axis closer to constant range, so that
 the blocks resident together read the same range bins from the L2 cache instead of the image's whole range window,
 and the image comes back through pinned memory (0.25 s or more for the 860 MB image through pageable memory).
-Records: the bucket prefix `v16` of sar-accel-study (`cloud/r041/queue_gpu_v041.sh`).
+Records: the bucket prefix `v17` of sar-accel-study (`cloud/r050/queue_gpu_v050.sh`).
 
 The cubic error is the reference's own: against a float64 backprojection oversampled 64 times, the reference is
 -67.3 to -68.8 dB on the lock, port and ship regions and the cubic image -77.5 to -81.7 dB (the float32 factorized
