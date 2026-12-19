@@ -1,7 +1,8 @@
 # Stripmap, long apertures and burst modes
 
-`fastsar.stripmap` focuses a straight track by omega-k or the range-Doppler algorithm (RDA). `fastsar.patches`
-forms mosaics of factorized backprojection patches for any track; `form_cphd` uses it for moving beams.
+`fastsar.stripmap` focuses a straight track by omega-k or the range-Doppler algorithm (RDA), and an orbit with an
+effective velocity per block of slant range (`focus_orbit`, [below](#orbits)). `fastsar.patches` forms mosaics of
+factorized backprojection patches for any track; `form_cphd` uses it for moving beams.
 `fastsar.burst` handles ScanSAR and TOPS on a simulated straight track; ScanSAR from real raw data (ALOS PALSAR) is
 `fastsar.form_scansar` ([real-data.md](real-data.md#alos-palsar-scansar)). Numbers are simulated test results unless
 Capella is named.
@@ -19,8 +20,12 @@ m = quality.point_target(img, ij, d_az=x[1] - x[0], d_rg=r[1] - r[0])     # reso
 ```
 
 The simulator is exact in float64. Omega-k uses the exact reference phase and Stolt mapping; RDA corrects the
-exact migration by sinc interpolation, with optional secondary range compression (SRC). Both run in JAX, float32 by
-default. Float64 backprojection (`'bp'`) is the reference; all three share the zero-Doppler grid and complex scale.
+exact migration by sinc interpolation, with optional secondary range compression (SRC). Both run in float32 by
+default (`dtype='float64'` for float64). Float64 backprojection (`'bp'`) is the reference; all three share the zero-Doppler grid and complex scale.
+Omega-k and RDA run on every backend (`backend=`: `'auto'`, `'cpu'`, `'cuda'`, `'jax'`, `'tpu'`): one azimuth
+transform, the range processing of each block of Doppler rows on the device, one inverse azimuth transform. Their
+phases are split so that float32 devices keep float64 accuracy ([precision.md](precision.md#omega-k-and-the-range-doppler-algorithm));
+times are in [performance.md](performance.md#omega-k-and-rda).
 
 Test results (`tests/test_stripmap.py`: 9.6 GHz, 100 MHz, PRF 650 Hz, 200 m/s, 5 km, five targets), error against
 backprojection on 64 by 64 pixel patches:
@@ -32,6 +37,72 @@ backprojection on 64 by 64 pixel patches:
 At broadside all three measure 0.585 m in azimuth and 1.79 m in range (0.585 and 1.775 m expected), PSLR -39.6 dB
 (azimuth) and -32.7 dB (range), peaks within 1.5 mm. Float32 and float64
 omega-k differ by -125 dB. On four CPU threads omega-k takes 0.3 s and RDA 0.1 s.
+
+## Orbits
+
+<!-- snippet: orbit -->
+```python
+from fastsar import stripmap as sm
+res = sm.focus_orbit(echoes, p, ant, compressed=True, awin='hann')   # ant [pulses, 3]: local Earth-fixed frame
+img, eta, r = res['image'], res['eta'], res['r']                       # rows: zero-Doppler time; columns: slant range
+pts = res['points'](rows[:, None], cols[None, :])                      # the pixels' points on the plane z = height
+print(res['notes'])
+```
+
+Omega-k and RDA model a straight track. An orbit's range history R(t) is close to the hyperbola
+R^2 = r^2 + V^2 (t - t0)^2 of an effective straight track, but the effective speed V depends on the range: on a
+circular orbit at 525 km over a non-rotating Earth d(V^2)/dr = -Omega^2 r, and on a real Capella stripmap Earth
+rotation makes it 2.45 times larger. One velocity fitted at the scene center leaves a quadratic phase error that
+grows linearly with the range offset dr and as the square of the aperture time T. Simulations of a Capella-like
+stripmap on that orbit (sar-accel-study, `trs_analyses/omegak`) measured it at 20 log10(phi) + 10 log10(var) dB,
+phi = pi / (2 lambda) |d(V^2)/dr| / r |dr| T^2, with var the variance of t^2 under the squared spectral weight, to
+within 0.3 dB from 300 m to 5 km and from 0.55 to 4.4 s.
+
+`focus_orbit` therefore fits a track (a polynomial of the antenna positions, of the lowest degree from 3 to 7 within
+10 nanometers), fits the hyperbola, weighted
+by the azimuth window, to the true range history of a zero-Doppler point on the plane z = height at each block's
+center, and focuses each block of slant range with its own velocity, reference range and squint. The blocks' width
+keeps the model's error at `target_db` at their edges (-70 dB by default; the plan leaves the antenna pattern out of
+var, which makes it conservative by about 3.5 dB for a sinc^2 antenna under a Hann window). Each block reads its
+columns plus a 16-column guard and its range migration, with raised-cosine tapers over 32 more columns at both ends:
+an abrupt edge rings through the transforms' fractional delays into the block (-49 to -55 dB without the tapers).
+The blocks' images are moved onto one grid of true zero-Doppler time and slant range by linear phases in their
+spectra, which also remove the fitted hyperbola's small departures from the orbit (apex time, range, and the apex
+time's drift across the block). The echoes are range compressed first when they are raw. One velocity per block
+is the default for orbital data; `velocity='scene'` keeps one velocity, fitted at `p.r0`, for the whole swath. The
+result's notes say which was used, with the plan and the predicted error.
+
+Test results against float64 backprojection at the pixels' points (the simulation and reference of those studies,
+`results/feat100_omegak` in sar-accel-study; 256 by 256 pixel blocks of a distributed scene, 512 by 512 on the
+Capella stripmap, one complex gain per block; the 99th percentiles of the amplitude error over the brighter half of
+the pixels and of the phase error over the brightest 1%):
+
+- simulated orbit, 200 MHz, 1.1 s of aperture, 7.7 km swath: one velocity per block (97 blocks of 81 m) -74.5 to
+  -75.2 dB (omega-k) and -74.0 to -74.6 dB (RDA) at every offset from -2.5 to +5 km, the level of the same
+  algorithms on a straight track (-74.7 and -74.3 dB), amplitude p99 at most 0.0032 dB and phase p99 at most 0.019
+  degrees; one velocity for the scene -70.7 dB at its fit point, -56.7, -50.5, -44.5, -37.9 and -31.9 dB at 300 m,
+  600 m, 1.2, 2.5 and 5 km, and an amplitude p99 above 0.1 dB from 2.5 km on (0.20 to 0.41 dB)
+- the 2021-12-29 Capella stripmap (13,000 pulses, 4 km of slant range, 119 blocks of 34 m): -65.1, -65.3 and
+  -65.7 dB (omega-k) and -65.0, -65.2 and -65.6 dB (RDA) at 0, +1.5 and -1.5 km, amplitude p99 at most 0.019 dB
+  and phase p99 at most 0.08 degrees; one velocity for the scene -55.7, -31.1 and -31.8 dB (amplitude p99 0.03,
+  0.88 and 0.51 dB, phase p99 0.2, 4.5 and 2.0 degrees). One velocity per 300 m patch had reached -53.9 and -54.2
+  dB at +-1.5 km, and factorized backprojection reaches -62.0 to -62.6 dB.
+- `tests/test_stripmap_orbit.py` (50 MHz, point targets at -2.5 to +2.5 km): blocks -73.3 to -88.4 dB; the scene's
+  one velocity within 0.2 dB of the model at 1.2 and 2.5 km.
+
+Narrower blocks cost more: on the Capella stripmap each 58-column block reads about 3 times its width, and the
+blocks took 2.2 to 3.3 times as long as one pass on the CPU. `target_db=-60` makes them 3.2 times wider. The
+effective velocity is fitted at the middle pulse's time and held along the strip.
+
+Squint. Orbital stripmap is usually steered to zero Doppler; with a squint each block also reads its range walk,
+r (1 / cos(squint) - 1), 390 m at 2 degrees and 644 km. The zero-Doppler times then lie seconds beyond the pulses,
+and the fitted hyperbola's apex departs from the orbit's zero-Doppler point: `focus_orbit` removes that departure
+per block, its drift across the block under the block's velocity (centimeters in azimuth, a fraction of a millimeter
+in range at 2 degrees) and evaluates the track there by a low-degree polynomial. On the simulated orbit at 2 degrees
+(200 MHz, 0, 1.2 and 2.5 km, the pixels at their true zero-Doppler points): omega-k with blocks -67.0 to -67.5 dB,
+one velocity -64.7, -38.0 and -26.1 dB. RDA's secondary range compression is of second order: at 200 MHz and 2 degrees RDA reaches
+-31.5 dB on the orbit and -37.8 dB on a straight track, as 0.5.0's did (omega-k -81.0 dB on the same echoes); use
+omega-k for squinted wide-band data.
 
 ## Long apertures and arbitrary tracks
 

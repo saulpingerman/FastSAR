@@ -514,6 +514,35 @@ the two meet between 1024 and 2048 pixels on a side. On the c4d-highmem-16 facto
 the full Panama image). On the three Panama regions exact backprojection is 19 to 21 dB more
 accurate against the 64 times truth. Records: `results/fastsar/crossover` in sar-accel-study.
 
+## Omega-k and RDA
+
+`stripmap.omegak` and `stripmap.rda` on the T-RS timing problem (a straight-track Capella-like stripmap: 9.65 GHz,
+200 MHz sampled at 256 MHz, PRF 10,124 Hz, 644 km, Hann over the processed band, random range-compressed echoes, the
+full grid of P by N pixels), host memory to host memory, the minimum of three calls after one that compiles and
+warms up (FastSAR 0.5.0: one call after it), on 8 cores of an AMD EPYC workstation (`taskset`, a machine shared with
+other jobs at a load of 35 to 42). 0.5.0 computed the phases and interpolation positions in NumPy on the host and
+ran the transforms in JAX on its default device; since 1.0 everything but one-axis factors runs where the transforms
+do.
+
+| P x N | 0.5.0, JAX on the CPU | `cpu` | `jax` on the CPU |
+|---|---|---|---|
+| omega-k 16384 x 512 | 23.1 | 0.37 | 1.32 |
+| omega-k 16384 x 2048 | 85.6 | 1.60 | 4.82 |
+| omega-k 16384 x 4096 | 145.3 | 3.53 | 9.00 |
+| RDA 16384 x 512 | 12.0 | 0.35 | 0.75 |
+| RDA 16384 x 2048 | 35.6 | 1.13 | 4.62 |
+| RDA 16384 x 4096 | 69.0 | 2.45 | 6.55 |
+
+Seconds. The `cpu` backend runs scipy.fft on the process's cores and C++ kernels with OpenMP for the filters, the
+Stolt and RCMC interpolations (16-tap Kaiser-windowed sinc) and the azimuth compression; rows outside the processed
+band are skipped. At 16384 by 4096 it peaks at 2.5 GB of host memory (0.5.0: 18.6 GB for omega-k, 10.4 GB for RDA). `tests/test_stripmap.py`
+guards the speed: on 4096 by 1024 samples omega-k takes 3.5 to 4.6 times and RDA 3.0 to 3.2 times a 2-D FFT of the
+array padded to twice its columns, with the same threads (0.5.0: about 250 times).
+
+`focus_orbit` with one velocity per block costs more than one pass, since each block reads its guard, its range
+migration and tapers beyond its own columns: on the 2021-12-29 Capella stripmap (13,000 pulses by 6,860 samples,
+119 blocks of 58 columns) omega-k took 14.7 s and RDA 6.5 s on 8 cores, one pass 4.5 and 3.0 s.
+
 ## Quick look
 
 `fastsar.quicklook` ([processing-chain.md](processing-chain.md#quick-look)) from the file to the PNG, with polar

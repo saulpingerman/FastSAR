@@ -567,17 +567,28 @@ this release), and `'auto'` takes the GPU where CuPy has one and otherwise the C
 
 ## `fastsar.stripmap`, `fastsar.burst`
 
-Simulated stripmap and burst-mode collections on a straight track ([stripmap-burst.md](stripmap-burst.md)).
+Stripmap and burst-mode collections by omega-k and the range-Doppler algorithm, simulated on a straight track
+or given on an orbit ([stripmap-burst.md](stripmap-burst.md)).
 
 - `stripmap.make_params(*, ...)` (X-band airborne defaults) builds a `stripmap.StripParams`;
   `stripmap.simulate(p, targets, amp=None)`, `stripmap.focus_stripmap(data, p, algorithm='omegak', *, ...)` with
   `'omegak'`, `'rda'` or `'bp'`, returning `(image, r, x)`; also `omegak(data, p, *, ...)`, `rda(data, p, *,
   ...)`, `backproject(data, p, x, r, *, ...)`, `window(spec)`, `pattern(p, u)`, `matched_filter(p, n)`,
   `range_compress(raw, p, rwin=None, dtype='float32')`, `doppler(p, n)`, `axes(p, r_ref=None, nr=None, na=None)`,
-  `resolution(p, rwin=None, awin=None, umax=1.0)` and `irf_width(w, n=4096, pad=64)`.
+  `resolution(p, rwin=None, awin=None, umax=1.0)` and `irf_width(w, n=4096, pad=64)`. `omegak`, `rda` and
+  `focus_stripmap` take `backend=` (`'auto'`, the default, as `form_image`'s; `'cpu'`, `'cuda'`, `'jax'`, `'tpu'`;
+  `'bp'` ignores it).
+- `stripmap.focus_orbit(data, p, ant, *, algorithm='omegak', compressed=False, rwin=None, awin=None, umax=1.0,
+  velocity='block', target_db=-70.0, block=None, height=0.0, src=True, dtype='float32', taps=16, backend='auto')`:
+  omega-k or RDA of echoes collected along an orbit, the antenna positions `ant` [na, 3] in a local Earth-fixed
+  frame (z up) at the pulse times of `p`, with one effective velocity per block of slant range (`velocity='block'`,
+  block widths from the quadratic-phase error model at `target_db`) or one for the scene (`'scene'`). Returns
+  `dict(image, eta, r, points, velocity, blocks, predicted_error_db, velocity_gradient, aperture_s,
+  track_residual_m, notes)`: row `i` at the true zero-Doppler time `eta[i]`, column `j` at the slant range `r[j]`,
+  `points(rows, cols)` the pixels' points on the plane `z = height`.
 - `burst.make_bursts(mode='tops', *, nburst=1, ...)` builds `burst.BurstParams`, a `StripParams` with the steering
   rate; `burst.simulate(bp, targets, amp=None)`, `burst.focus_burst(raw, bp, algorithm='omegak', *, ...)` returning
-  `(image, r, x)`, `burst.mosaic(images, bursts, r_ref=None, umax=1.0)`; also `burst.backproject(data, bp, x, r,
+  `(image, r, x)` (`backend=` as `omegak`'s), `burst.mosaic(images, bursts, r_ref=None, umax=1.0)`; also `burst.backproject(data, bp, x, r,
   *, ...)`, `burst.elevation(bp, r)`, `burst.upsampling(bp)`, `burst.coverage(bp, x, r, awin=None, umax=1.0)` and
   `burst.resolution(bp, x, r, awin=None, umax=1.0, n=4001)`.
 

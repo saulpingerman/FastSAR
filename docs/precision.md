@@ -105,3 +105,27 @@ from 0.99 (red) to 1 (white), mean below each panel.*
 
 *Pixel scale: 128 by 128 pixel windows (53 m in azimuth by 46 m in slant range, pixels of 0.41 by 0.36 m) around
 the brightest feature of the lock, port and ship regions, without interpolation.*
+
+## Omega-k and the range-Doppler algorithm
+
+`stripmap.omegak` and `stripmap.rda` (and `focus_orbit`, `focus_burst`) need phases of about 10^8 rad (4 pi r fc / c
+at 644 km) and Stolt or RCMC positions to a small fraction of a sample. Since 1.0 they compute them where the
+transforms run, split so that no large number reaches float32:
+
+- every phase that depends on one axis only (Doppler, range frequency, output range) is evaluated on the host in
+  float64, reduced modulo one cycle and passed as a complex factor;
+- what depends on both axes is written without cancellation and is small: omega-k's bulk phase
+  `4 pi r_ref / c (sqrt((fc + f)^2 - a^2) - fc D - f)` and the Stolt offset `fin - f'` (a few samples), RDA's
+  secondary range compression and migration `r (1 - D) / D` (an integer part from the host and a rest), and the
+  azimuth compression `4 pi fc (1 - D) (r - r_ref) / c`;
+- the `cpu` and `cuda` kernels evaluate that rest in double, the JAX program in float64 where the device has it and
+  in float32 on a TPU, where the products of a row's and a column's quantity (`mu f`, `kap (r - r_ref)`) become exact
+  fixed-point ramps of cycles over integer indices, and the band edges are decided on the host in float64.
+
+Measured against 0.5.0's omega-k and RDA (float64 phases from the host, float32 transforms) as the energy of the
+difference over the image's, on the airborne test scenes (raw echoes, 5 degrees of squint) and on 4096 by 1024
+range-compressed Capella-like echoes: `cpu` -122.7 to -126.0 dB, `jax` -129.5 to -133.0 dB, and the JAX program
+with float32 remainders (a TPU's arithmetic, run on a CPU) -129.1 to -132.5 dB. Against 0.5.0's float64 omega-k,
+`cpu` is at -131.9 to -134.3 dB, closer than 0.5.0's own float32 image (-125.0 to -128.3 dB): its kernels
+accumulate in double. The backends agree with each other to -123 to -128 dB (`tests/test_stripmap.py`,
+`tests/test_stripmap_orbit.py`; `cuda` against `cpu` on the orbital test scene -128.2 dB).
