@@ -102,16 +102,20 @@ def troposphere_delay(tx, rcv, srp):
     mapped by the cosecant of the elevation of each antenna above the point's horizon. The wet delay (0.05 to 0.3 m
     at the zenith, from the water vapor of the day) is not modeled. For a file whose TDTropoSRP is zero
     (ICEYE's), read_cphd(troposphere='model') removes this delay."""
-    tx, rcv, srp = (np.asarray(a, np.float64) for a in (tx, rcv, srp))
-    lat, lon, h = ecf_to_geodetic(srp)
-    lat, lon = np.radians(lat), np.radians(lon)
-    up = np.stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)], -1)
-    hpa = 1013.25 * np.clip(1.0 - 2.25577e-5 * h, 0.0, None) ** 5.25588
-    zenith = 0.0022768 * hpa / (1.0 - 0.00266 * np.cos(2.0 * lat) - 0.00028 * h / 1e3)      # m, one way
-    out = np.zeros(len(srp))
+    return _troposphere_delay(*(np.asarray(a, np.float64) for a in (tx, rcv, srp)))
+
+
+def _troposphere_delay(tx, rcv, srp, xp=np):
+    """troposphere_delay on float64 arrays of the array module xp (NumPy, or CuPy for the GPU's own copy)."""
+    lat, lon, h = _ecf_to_geodetic(srp, xp)
+    lat, lon = xp.radians(lat), xp.radians(lon)
+    up = xp.stack([xp.cos(lat) * xp.cos(lon), xp.cos(lat) * xp.sin(lon), xp.sin(lat)], -1)
+    hpa = 1013.25 * xp.maximum(1.0 - 2.25577e-5 * h, 0.0) ** 5.25588
+    zenith = 0.0022768 * hpa / (1.0 - 0.00266 * xp.cos(2.0 * lat) - 0.00028 * h / 1e3)      # m, one way
+    out = xp.zeros(len(srp))
     for pos in (tx, rcv):
         d = pos - srp
-        sin_el = np.clip(np.einsum('ij,ij->i', d, up) / np.linalg.norm(d, axis=1), np.sin(np.radians(5.0)), 1.0)
+        sin_el = xp.clip((d * up).sum(1) / xp.linalg.norm(d, axis=1), float(np.sin(np.radians(5.0))), 1.0)
         out += zenith / sin_el
     return out / C
 
@@ -1617,12 +1621,10 @@ def _troposphere_offset(trop, tx, points, rcv=None, chunk=1 << 16):
     along the track (a point's delay changes by about a millimeter over its aperture). An echo of the point arrives
     that much later than the reader's removal leaves it, so the point is imaged where its range from every pulse is
     that much longer: _troposphere_points moves it so, by the offset along the line of sight (exact to second order
-    in the aperture's angle, under a micrometer here). -> (offset [...] m, los [..., 3])."""
+    in the aperture's angle, under a micrometer here). points may be a CuPy array: the same in float64 on the GPU,
+    the results CuPy arrays. -> (offset [...] m, los [..., 3])."""
     tx = np.asarray(tx, np.float64)
     P = len(tx)
-    pts = np.asarray(points, np.float64)
-    shape = pts.shape[:-1]
-    pts = pts.reshape(-1, 3)
     rx = tx if rcv is None else np.asarray(rcv, np.float64)
     delay = np.broadcast_to(np.asarray(trop['delay'], np.float64), (P,))
     R, o = np.asarray(trop['R'], np.float64), np.asarray(trop['origin'], np.float64)
@@ -1634,6 +1636,21 @@ def _troposphere_offset(trop, tx, points, rcv=None, chunk=1 << 16):
     d = d / nd if nd > 0 else np.array([1.0, 0.0, 0.0])
     s = (tx[k] - tx[k[0]]) @ d
     mono = len(k) > 1 and np.all(np.diff(s) > 0)
+    if type(points).__module__.split('.')[0] == 'cupy':
+        import cupy as cp
+        pts = cp.asarray(points, cp.float64)
+        shape = pts.shape[:-1]
+        x = pts.reshape(-1, 3)
+        tk, rk, dk = (cp.asarray(a[k]) for a in (tx, rx, delay))
+        j = (cp.rint(cp.interp((x - tk[0]) @ cp.asarray(d), cp.asarray(s), cp.arange(len(k), dtype=cp.float64))).astype(cp.int64)
+             if mono else cp.zeros(len(x), cp.int64))
+        Rd, od = cp.asarray(R), cp.asarray(o)
+        td = _troposphere_delay(tk[j] @ Rd + od, rk[j] @ Rd + od, x @ Rd + od, cp)
+        w = x - tk[j]
+        return (0.5 * C * (td - dk[j])).reshape(shape), (w / cp.linalg.norm(w, axis=1, keepdims=True)).reshape(shape + (3,))
+    pts = np.asarray(points, np.float64)
+    shape = pts.shape[:-1]
+    pts = pts.reshape(-1, 3)
     off = np.empty(len(pts))
     los = np.empty_like(pts)
 
@@ -1644,7 +1661,7 @@ def _troposphere_offset(trop, tx, points, rcv=None, chunk=1 << 16):
         else:
             j = np.zeros(len(x), np.int64)
         kk = k[j]
-        td = troposphere_delay(tx[kk] @ R + o, rx[kk] @ R + o, x @ R + o)
+        td = _troposphere_delay(tx[kk] @ R + o, rx[kk] @ R + o, x @ R + o)
         off[a:a + chunk] = 0.5 * C * (td - delay[kk])
         w = x - tx[kk]
         los[a:a + chunk] = w / np.linalg.norm(w, axis=1, keepdims=True)
@@ -1666,18 +1683,34 @@ def _troposphere_blocks(trop, tx, cen, d, rcv=None, step=10.0):
     offset's gradient there (differences over `step` m along each axis), so that each point moves by the center's
     offset plus the gradient's part along its own offset, along the center's line of sight (within a block of a few
     hundred meters the offset is linear to a fraction of a millimeter, mostly in height, and the line of sight turns by
-    a ten-thousandth of a radian). -> (cen, d) moved."""
-    cen = np.asarray(cen, np.float64)
+    a ten-thousandth of a radian). The arrays may live on a device: cen and d CuPy arrays (backproject's 'cuda':
+    everything on the GPU, the centers' terms in float64), or cen NumPy and d a JAX array ('jax': the centers' terms
+    on the host in float64, JAX's default being float32, and the points' term on the device). -> (cen, d) moved,
+    each in its own array module."""
+    mod = lambda a: type(a).__module__.split('.')[0]
+    if mod(cen) == 'cupy':
+        import cupy as xc
+    else:
+        xc = np
+        cen = np.asarray(cen, np.float64)
     off, los = _troposphere_offset(trop, tx, cen, rcv)
-    g = np.stack([(_troposphere_offset(trop, tx, cen + step * e, rcv)[0] - off) / step for e in np.eye(3)], -1)
-    d = np.array(d, np.float32)
+    g = xc.stack([(_troposphere_offset(trop, tx, cen + step * xc.asarray(e), rcv)[0] - off) / step for e in np.eye(3)], -1)
+    if mod(d) in ('jax', 'jaxlib'):
+        import jax.numpy as xd
+        g32, l32 = xd.asarray(g, xd.float32), xd.asarray(los, xd.float32)
+    else:
+        xd = xc
+        d = xd.array(d, xd.float32)
+        g32, l32 = g.astype(xd.float32), los.astype(xd.float32)
     # the change across a block, where it moves a point by more than a tenth of a millimeter (a flat grid's blocks
     # tens of meters across do not; points on terrain do, 0.3 mm per meter of height)
-    if np.abs(g).sum(1).max() * float(np.abs(d).max()) > 1e-4:
-        dd = np.einsum('nbk,nk->nb', d, g.astype(np.float32))
-        l32 = los.astype(np.float32)
-        for k in range(3):
-            d[..., k] += dd * l32[:, None, k]
+    if float(xc.abs(g).sum(1).max()) * float(xd.abs(d).max()) > 1e-4:
+        dd = xd.einsum('nbk,nk->nb', d, g32)
+        if xd is np or mod(d) == 'cupy':
+            for k in range(3):
+                d[..., k] += dd * l32[:, None, k]
+        else:
+            d = d + dd[..., None] * l32[:, None, :]
     return cen + off[:, None] * los, d
 
 
@@ -3231,15 +3264,20 @@ def ecf_to_local(points, meta):
 
 def ecf_to_geodetic(ecf):
     """ECF [..., 3] -> latitude, longitude (degrees), height above the WGS-84 ellipsoid (m)."""
+    return _ecf_to_geodetic(np.asarray(ecf, np.float64))
+
+
+def _ecf_to_geodetic(ecf, xp=np):
+    """ecf_to_geodetic on a float64 array of the array module xp (NumPy or CuPy)."""
     a, f = 6378137.0, 1 / 298.257223563
     b, e2 = a * (1 - f), f * (2 - f)
     ep2 = (a * a - b * b) / (b * b)
-    x, y, z = np.moveaxis(np.asarray(ecf, np.float64), -1, 0)
-    p = np.hypot(x, y)
-    th = np.arctan2(z * a, p * b)
-    lat = np.arctan2(z + ep2 * b * np.sin(th) ** 3, p - e2 * a * np.cos(th) ** 3)
-    n = a / np.sqrt(1 - e2 * np.sin(lat) ** 2)
-    return np.degrees(lat), np.degrees(np.arctan2(y, x)), p / np.cos(lat) - n
+    x, y, z = xp.moveaxis(ecf, -1, 0)
+    p = xp.hypot(x, y)
+    th = xp.arctan2(z * a, p * b)
+    lat = xp.arctan2(z + ep2 * b * xp.sin(th) ** 3, p - e2 * a * xp.cos(th) ** 3)
+    n = a / xp.sqrt(1 - e2 * xp.sin(lat) ** 2)
+    return xp.degrees(lat), xp.degrees(xp.arctan2(y, x)), p / xp.cos(lat) - n
 
 
 def geodetic_to_ecf(lat, lon, h):

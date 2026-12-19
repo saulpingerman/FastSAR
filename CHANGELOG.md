@@ -30,7 +30,8 @@ was published on PyPI.
   atmosphere's delay of each pulse's reference point (mid swath, at the scene's height) from every range bin of the
   pulse, so a pixel at another range or height kept the difference from its own delay. The readers now record what
   they removed (`meta['troposphere']`), and the formers take each pixel's own delay instead: `backproject(troposphere=)`
-  for each point (on cuda and jax for each block of 256 points, with its first-order change across the block),
+  for each point (on cuda and jax for each block of 256 points, with its first-order change across the block, on
+  the device),
   `form_cphd` for each mosaic patch at its center (`patches.form_mosaic(troposphere=)`), and `form_sentinel1` for
   each block of 256 pixels. On NISAR's Rosamond reflectors (2026-09-19) the per-pulse removal put them at -5.79,
   -5.97 and -5.37 m across the track with the reference at mid swath, at their 938 km and at 1,040 km (0.39 m of

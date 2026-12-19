@@ -416,7 +416,7 @@ at mid swath and at the read's `height`, from every range bin of the pulse. A pi
 atmosphere at another elevation, and one on higher ground has less of it above; up to 0.5.0 such pixels kept the
 difference. Since 1.0 the readers record the delay they removed (`meta['troposphere']`) and the formers take each
 pixel's own instead: `backproject(troposphere=)` for each point (on `cuda` and `jax` for each block of 256 points,
-at its center and with its first-order change across the block), `form_cphd` for each mosaic patch at its center,
+at its center and with its first-order change across the block, on the device), `form_cphd` for each mosaic patch at its center,
 and `form_sentinel1` for each block of 256 pixels; `form_scansar`'s 50 m power product keeps the burst's. On the
 Rosamond reflectors (above) the per-pulse removal put the slant range at +3.648, +3.768 and +3.383 m with the
 reference at mid swath, at the reflectors' 938 km and at 1,040 km: right only at the reflectors' own range, and

@@ -1209,6 +1209,40 @@ def test_factorized_troposphere_per_patch(tropo_swath, name):
     assert np.abs(d).max() < 0.02
 
 
+@pytest.mark.parametrize('backend', ['jax', pytest.param('cuda', marks=pytest.mark.cuda)])
+def test_troposphere_blocks_on_device(backend, request):
+    """backproject's per-block troposphere on 'cuda' (all of it on the GPU, float64 for the block centers) and 'jax'
+    (the points' term on the device) gives the host's values to rounding: the centers within a micrometer, each
+    point's offset within two float32 steps of its value (a fused multiply-add may round once less), on 65,536
+    points of hilly ground (0 to 300 m)."""
+    from fastsar.bp import _order
+    P = 512
+    origin = np.ravel(io.geodetic_to_ecf(34.8, -118.1, 700.0))
+    east, north, up = sim.enu_axes(34.8, -118.1)
+    R = np.stack([north, -east, up])
+    tx = np.stack([np.linspace(-3000, 3000, P), np.full(P, -600e3), np.full(P, 500e3)], 1)
+    trop = dict(delay=io.troposphere_delay(tx @ R + origin, tx @ R + origin, np.repeat(origin[None], P, 0)), origin=origin, R=R)
+    g = (np.arange(256) - 128) * 2.0
+    rng = np.random.default_rng(4)
+    pts = np.stack(list(np.meshgrid(g, g, indexing='ij')) + [rng.uniform(0.0, 300.0, (256, 256))], -1)
+    _, _, cen, d = _order(pts)
+    ch, dh = io._troposphere_blocks(trop, tx, cen, d.copy())
+    if backend == 'jax':
+        request.getfixturevalue('jax_cpu')
+        import jax.numpy as jnp
+        cdv, ddv = io._troposphere_blocks(trop, tx, cen, jnp.asarray(d))
+    else:
+        import cupy as cp
+        cdv, ddv = io._troposphere_blocks(trop, tx, cp.asarray(cen), cp.asarray(d))
+        cdv = cp.asnumpy(cdv)
+    ddv = np.asarray(ddv.get() if hasattr(ddv, 'get') else ddv)
+    moved = np.abs(dh - d).max()
+    print(f'  {backend}: centers {np.abs(np.asarray(cdv) - ch).max():.1e} m, points {np.abs(ddv - dh).max():.1e} m apart '
+          f'(the term per point moves them up to {moved * 1e3:.1f} mm)')
+    assert np.abs(np.asarray(cdv) - ch).max() < 1e-6 and moved > 1e-3
+    assert np.all(np.abs(ddv - dh) <= 2 * np.spacing(np.abs(dh)))
+
+
 def test_troposphere_offset_reference():
     """At a pulse's own reference point the offset is nil; higher ground has less atmosphere above it (negative),
     and a lower line of sight more (positive)."""
