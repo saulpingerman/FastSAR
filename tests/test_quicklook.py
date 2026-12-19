@@ -1081,6 +1081,7 @@ def test_auto_says_which_on_a_tpu_host(spot, monkeypatch):
     from fastsar import api
     monkeypatch.setattr(quick, '_tpu_host', lambda: True)
     monkeypatch.setattr(api, 'available_backends', lambda: ['tpu', 'cpu'])
+    monkeypatch.setattr(api, '_default_device_platform', lambda jax: None)   # a TPU host: JAX's device is the TPU
     monkeypatch.setattr(quick, 'AUTO_CUDA_SAMPLES', 10 ** 15)
     monkeypatch.setattr(quick, 'AUTO_CUDA_FIRST_SAMPLES', 10 ** 15)
     notes = []

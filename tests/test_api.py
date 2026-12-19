@@ -469,16 +469,18 @@ def test_float16_overflow_is_formed_again_at_float32(backend, monkeypatch):
 
 def test_auto_leaves_the_tpu_when_jax_is_put_on_its_cpu(monkeypatch):
     """On a TPU VM a caller who puts JAX on its CPU (jax.default_device) gets 'auto' off the TPU: the TPU programs run
-    on JAX's default device, where Pallas kernels cannot run. Without such a setting the TPU is offered first. (JAX's
-    device list stands in for a TPU VM's here, so this runs on any machine.)"""
+    on JAX's default device, where Pallas kernels cannot run. Without such a setting the TPU is 'auto''s first
+    choice. The machine still offers the TPU, and an explicit backend='tpu' is still taken. (JAX's device list stands
+    in for a TPU VM's here, so this runs on any machine.)"""
     import jax
     from types import SimpleNamespace
     from fastsar import api
     real = jax.devices
     monkeypatch.setattr(jax, 'devices', lambda *a: [SimpleNamespace(platform='tpu')] if not a else real(*a))
-    assert api.available_backends()[0] == 'tpu'
-    with jax.default_device(real('cpu')[0]):
-        assert 'tpu' not in api.available_backends()
-    with jax.default_device('cpu'):
-        assert 'tpu' not in api.available_backends()
-    assert api.available_backends()[0] == 'tpu'
+    assert api.available_backends()[0] == 'tpu' and api._resolved('auto') == 'tpu'
+    for dev in (real('cpu')[0], 'cpu'):
+        with jax.default_device(dev):
+            assert api.available_backends()[0] == 'tpu'                 # the machine has a TPU
+            assert 'tpu' not in api._auto_backends() and api._resolved('auto') != 'tpu'
+            assert api._resolved('tpu') == 'tpu'                        # asked for by name: taken
+    assert api._resolved('auto') == 'tpu'

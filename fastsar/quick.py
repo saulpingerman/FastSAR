@@ -2347,7 +2347,7 @@ def _auto(samples, notes=None):
     if samples >= AUTO_TPU_SAMPLES and tpu:
         from . import api
         try:
-            if 'tpu' in api.available_backends():
+            if 'tpu' in api._auto_backends():
                 if notes is not None:
                     notes.append(f"backend 'auto': formed on the TPU (a cut of {samples:.3g} samples; the device is "
                                  f'taken from {AUTO_TPU_SAMPLES:.3g} on, quick.AUTO_TPU_SAMPLES)')
