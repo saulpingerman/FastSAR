@@ -118,9 +118,11 @@ transforms run, split so that no large number reaches float32:
   `4 pi r_ref / c (sqrt((fc + f)^2 - a^2) - fc D - f)` and the Stolt offset `fin - f'` (a few samples), RDA's
   secondary range compression and migration `r (1 - D) / D` (an integer part from the host and a rest), and the
   azimuth compression `4 pi fc (1 - D) (r - r_ref) / c`;
-- the `cpu` and `cuda` kernels evaluate that rest in double, the JAX program in float64 where the device has it and
-  in float32 on a TPU, where the products of a row's and a column's quantity (`mu f`, `kap (r - r_ref)`) become exact
-  fixed-point ramps of cycles over integer indices, and the band edges are decided on the host in float64.
+- the `cpu` and `cuda` kernels evaluate that rest in double. The JAX program evaluates it in float64 only where the
+  device runs float64 at full rate (a CPU) or the image is float64 (`dtype='float64'`), and in float32 on GPUs and
+  TPUs, whose float64 is slow or absent: there the products of a row's and a column's quantity (`mu f`,
+  `kap (r - r_ref)`) become exact fixed-point ramps of cycles over integer indices, and the band edges are decided
+  on the host in float64.
 
 Measured against 0.5.0's omega-k and RDA (float64 phases from the host, float32 transforms) as the energy of the
 difference over the image's, on the airborne test scenes (raw echoes, broadside and 5 degrees of squint) and on

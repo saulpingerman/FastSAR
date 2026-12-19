@@ -537,19 +537,19 @@ CPU:
 
 GPU:
 
-| P x N | 0.5.0, JAX on the GPU | `cuda` | `jax` on the GPU |
-|---|---|---|---|
-| omega-k 16384 x 512 | 7.82 | 0.087 | 0.089 |
-| omega-k 16384 x 2048 | 34.3 | 0.193 | 1.04 |
-| omega-k 16384 x 4096 | 60.6 | 0.382 | 1.90 |
-| RDA 16384 x 512 | 3.92 | 0.047 | 0.092 |
-| RDA 16384 x 2048 | 18.3 | 0.211 | 0.400 |
-| RDA 16384 x 4096 | 32.2 | 0.380 | 0.654 |
+| P x N | 0.5.0, JAX on the GPU | `cuda` |
+|---|---|---|
+| omega-k 16384 x 512 | 7.82 | 0.087 |
+| omega-k 16384 x 2048 | 34.3 | 0.193 |
+| omega-k 16384 x 4096 | 60.6 | 0.382 |
+| RDA 16384 x 512 | 3.92 | 0.047 |
+| RDA 16384 x 2048 | 18.3 | 0.211 |
+| RDA 16384 x 4096 | 32.2 | 0.380 |
 
 Seconds. The `cpu` backend runs scipy.fft on the process's cores and C++ kernels with OpenMP for the filters, the
 Stolt and RCMC interpolations (16-tap Kaiser-windowed sinc) and the azimuth compression; rows outside the processed
 band are skipped. `cuda` runs the same element math as CUDA kernels through CuPy, with cuFFT. The JAX program on a
-GPU evaluates the two-axis phase remainders in float64, which this GPU runs at a small fraction of its float32 rate.
+GPU evaluates the two-axis phase remainders in float32 with exact phase ramps, as on a TPU (precision.md).
 At 16384 by 4096 the `cpu` and `cuda` backends peak at 2.5 GB of host memory (0.5.0: 18.6 and 15.2 GB for omega-k,
 10.4 and 8.1 GB for RDA, on the CPU and the GPU). `tests/test_stripmap.py`
 guards the speed: on 4096 by 1024 samples omega-k takes 3.5 to 4.6 times and RDA 3.0 to 3.2 times a 2-D FFT of the

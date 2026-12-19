@@ -24,7 +24,8 @@ was published on PyPI.
 - `stripmap.omegak` and `stripmap.rda` run wholly on the device: the float64 phases and interpolation positions that
   0.5 computed with NumPy on the host are split into one-axis factors (float64 on the host, reduced modulo one
   cycle) and small two-axis remainders computed where the transforms run (C++ kernels with OpenMP on `cpu`, CuPy
-  kernels on `cuda`, one jitted program on `jax` and `tpu`, float32 there with exact phase ramps). On 16384 by 4096
+  kernels on `cuda`, one jitted program on `jax` and `tpu`, in float32 with exact phase ramps on GPUs and TPUs and in
+  float64 on a CPU or for `dtype='float64'`). On 16384 by 4096
   samples on 8 CPU cores omega-k takes 3.5 s instead of 145 s and RDA 2.5 s instead of 69 s, and host memory peaks
   at 2.5 GB instead of 18.6 GB; on a workstation GPU (`cuda`) omega-k takes 0.38 s instead of 61 s and RDA 0.38 s
   instead of 32 s ([performance.md](docs/performance.md#omega-k-and-rda)). The images agree with 0.5's to float32
