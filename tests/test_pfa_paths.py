@@ -215,8 +215,9 @@ def test_scatterer_outside_the_grid_stays_out():
     hold the picture, its displacement and a gate's far edge, so what a gate's edge passes wraps to beyond the
     opposite edge of the picture. A scatterer outside the grid, from 3 pixels beyond its edge to where an ungated
     raster would fold it onto the picture's middle, in azimuth and in range: what it adds to the picture, as a
-    part of its own peak, is its sidelobes as exact backprojection has them (to 3 dB), and beyond the gates no
-    more than -50 dB anywhere, where a fold would add 0 dB. Within the gate's edge its near sidelobes wrap into the
+    part of its own peak, is its sidelobes as exact backprojection has them (to 3 dB; just beyond a gate, -49 to
+    -51 dB here, which the raster of 1.0 keeps and 0.5.0's, cut at the band's edges, left 3 dB short of), and half a
+    period out or more no more than -50 dB anywhere, where a fold would add 0 dB. Within the gate's edge its near sidelobes wrap into the
     far half of the picture at -50 dB (Taylor weights). pfa_guard changes the image's scale and nothing else."""
     rng = np.random.default_rng(12)
     col = sim.make_collect(res=0.3, scene=220.0, r0=30e3)
@@ -238,7 +239,7 @@ def test_scatterer_outside_the_grid_stays_out():
     db = lambda v: 20 * np.log10(max(float(v), 1e-30))
     for axis, e, edge, guard in ((0, e1, geo['Ex'], geo['gx']), (1, e2, geo['Er'], geo['gy'])):
         for name, d, limit in (('3 pixels beyond the edge', half[axis] + 3 * g['spx'], None),
-                               ("in the gate's edge", edge + 0.5 * guard, None), ('beyond the gate', edge + 1.5 * guard, -50),
+                               ("in the gate's edge", edge + 0.5 * guard, None), ('beyond the gate', edge + 1.5 * guard, 'exact'),
                                ('half a period out', 0.5 * period[axis] + 5.0, -50), ('a period out', period[axis] - 10.0, -60)):
             for sign in ((1.0, -1.0) if limit is None else (1.0,)):
                 Sx = 1000.0 * sim.simulate_brute(col, (sign * d * e)[None], np.array([1.0 + 0j])).astype(np.complex64)
@@ -246,10 +247,10 @@ def test_scatterer_outside_the_grid_stays_out():
                 far = leak[:128] if axis == 0 else leak[:, :128]
                 far = far if sign > 0 else (leak[128:] if axis == 0 else leak[:, 128:])
                 line = f"{'azimuth' if axis == 0 else 'range'}, {name} ({sign * d:+.1f} m): at most {db(leak.max()):.1f} dB of its peak, {db(far.max()):.1f} dB in the far half"
-                if limit is None:                              # in the gate: its sidelobes, as exact backprojection's
+                if limit is None or limit == 'exact':          # its sidelobes, as exact backprojection's
                     true = db((np.abs(exact(S0 + Sx) - ex0) / (1000.0 * peak_ex)).max())
                     print(line + f'; exact backprojection {true:.1f} dB')
-                    assert db(leak.max()) < true + 3.0 and db(far.max()) < -48
+                    assert db(leak.max()) < true + 3.0 and db(far.max()) < (-48 if limit is None else -55)
                 else:                                          # beyond it: gated out
                     print(line)
                     assert db(leak.max()) < limit and db(far.max()) < -55

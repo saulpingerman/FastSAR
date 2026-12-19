@@ -155,10 +155,10 @@ warning ([below](#deprecated)).
   -48 dB; `k` or `(kx, ky)` that many tiles along `e1` and `e2` (1 to 16). `pfa_read`, the read of the corrected
   image at the scatterers' apparent positions: `'lanczos'` (6-tap Lanczos on a padding of 2, the default of a
   single picture), `'kaiser'` (8-tap Kaiser-windowed sinc on the same padding, the default with `pfa_subimages`),
-  or `(kernel, taps, padding)` with `'lanczos'` or `'kaiser'`, 4, 6 or 8 taps and a padding of 2, 3 or 4. Either
-  option, given, also widens the polar raster past the band's edges and picks the degree of the displacement
-  polynomial ([precision.md](precision.md#polar-format-with-subimages)); neither works with
-  `FASTSAR_PFA_PROGRAM=jax`.
+  or `(kernel, taps, padding)` with `'lanczos'` or `'kaiser'`, 4, 6 or 8 taps and a padding of 2, 3 or 4. Neither
+  works with `FASTSAR_PFA_PROGRAM=jax`. Since 1.0 the polar raster reaches past the band's edges and the
+  displacement polynomial takes the degree its fit needs, with or without these options
+  ([algorithms.md](algorithms.md#subimages-curvature-correction)).
 - `ImageFormer(ant, fmin, df, K, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), *, backend='auto',
   precision='float32', window=True, T='auto', levels=None, pmax=0.4, target_db=-40.0, aperture_weight=None,
   ref=None, range_gate='auto', padded=None)`: plans and compiles once; `former(S)` forms each image.

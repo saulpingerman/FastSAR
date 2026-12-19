@@ -1133,7 +1133,7 @@ def _abs(img, scale):
 
 def _pfa(S, ant, fmin, df, nx, ny, spx, spy, e1, e2, *, correct=True, window=True, backend='cpu', complex_image=True,
          timing=None, info=None, warn=False, support='union', scale=None, layout='range', phase=None, keep=False,
-         read=None, borrowed=False, shared=None):
+         read=None, borrowed=False, shared=None, poly=None, edge=None):
     """The quick look's polar format of a history S [P, K] referenced to |ant| on the grid of form_image (e2 along
     the mid-aperture line of sight, away from the radar) -> the image [nx, ny]: complex64 as backprojection gives
     it, or its amplitude (float32, complex_image False); a NumPy array, or a CuPy array for backend 'cuda'.
@@ -1147,7 +1147,9 @@ def _pfa(S, ant, fmin, df, nx, ny, spx, spy, e1, e2, *, correct=True, window=Tru
     device and is returned as a JAX array (the complex image always comes to the host). read: the final read,
     _read's (kernel, taps, padding, beta), the 6-tap Lanczos read on a padding of 2 when None; given, the raster
     also reaches EDGE samples past the band's edges and the displacement polynomial takes its degree from the fit
-    (_distortion's 'auto'), as form_image's pfa_subimages and pfa_read have it. borrowed: S is the
+    (_distortion's 'auto'), as form_image's polar format has it. poly, edge: the polynomial's degree (or 'auto')
+    and the raster's reach past the band (samples) in place of those defaults (a cubic and none without a read:
+    the quick look's). borrowed: S is the
     caller's and is left as it is (on the cpu backend the phase is then applied with the weights, not in place).
     shared: on the cpu backend, _shared_profiles' range profiles of S, which the range stage then gates in place of S."""
     timing = {} if timing is None else timing
@@ -1163,7 +1165,10 @@ def _pfa(S, ant, fmin, df, nx, ny, spx, spy, e1, e2, *, correct=True, window=Tru
         import jax
         fft = _fft_tpu if jax.devices()[0].platform == 'tpu' else None
     lengths = _cuda_lengths(correct) if backend == 'cuda' else dict(fft=fft)
-    rd = {} if read is None else dict(ov=int(read[2]), read=(read[0], int(read[1]), read[3]), poly='auto', edge=EDGE)
+    rd = dict(poly=('auto' if read is not None else 3) if poly is None else poly,
+              edge=(EDGE if read is not None else 0) if edge is None else int(edge))
+    if read is not None:
+        rd.update(ov=int(read[2]), read=(read[0], int(read[1]), read[3]))
     g = _geometry(ant, float(fmin), float(df), box[0].shape[1], int(nx), int(ny), float(spx), float(spy), e1, e2, correct,
                   window=bool(window), warn=warn, support=support, **lengths, **rd)
     timing['geometry'] = timing.get('geometry', 0.0) + time.perf_counter() - t0

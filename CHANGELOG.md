@@ -13,19 +13,30 @@ was published on PyPI.
   the residual curvature at every tile's worst corner to -48 dB; a count `k` or a pair `(kx, ky)` sets the layout.
   On the Umbra Panama collection the 5 by 3 tiles of `'auto'` come within -54.7 dB of the float64 reference
   (a single picture: -33.7 dB) and within the interferometric grade, the brightest scatterers' phase to
-  0.27 degrees and the amplitude ratio to 0.048 dB (99th percentiles), in 0.8 of the time factorized
-  backprojection takes on a workstation GPU (0.58 against 0.73 s) and in about half of it on the CPU. Every backend
-  forms the tiles: `cpu` and `cuda` from range profiles they make once for all of them, `cuda`, `jax` and `tpu`
-  with the history kept on the device.
+  0.27 degrees and the amplitude ratio to 0.048 dB (99th percentiles), in 0.75 of the time factorized
+  backprojection takes on a workstation GPU (0.51 against 0.68 s) and in 0.4 of it on 8 CPU threads. On the
+  squinted Umbra North Dakota spotlight (9,041 pulses of 117,843 samples, 10,362 by 5,822 pixels on the slant
+  plane, 14 degrees of squint) `'auto'` takes 5 by 2 tiles: -55.0 dB against exact backprojection, 0.040 dB and
+  0.23 degrees, in 1.0 s against 2.25 s. Every backend forms the tiles: `cpu` and `cuda` from range profiles they
+  make once for all of them, `cuda`, `jax` and `tpu` with the history kept on the device.
 - `form_image(..., pfa_read=...)`: the read of the corrected polar-format image at the scatterers' apparent
   positions, `'lanczos'` (6-tap Lanczos on a padding of 2, the default of a single picture), `'kaiser'` (an 8-tap
   Kaiser-windowed sinc on the same padding, the default with `pfa_subimages`) or `(kernel, taps, padding)`. On
   Panama the Kaiser read takes the error at the center of a single picture from -44.7 to -53.2 dB.
-- With either option the polar raster reaches 8 samples past the band's edges, where the gates spread the edges
-  of the band and of the aperture (on a collection of 580 pulses of 580 samples, a scatterer at the center from
-  -45 to -71 dB against exact backprojection), and the displacement polynomial takes the lowest degree from 3 to 7
-  that places the carrier phase to 2e-4 rad (the cubic leaves up to 0.7 degrees over the whole Panama picture). The
-  default call is unchanged.
+
+### Changed
+
+- The default output of `form_image(..., algorithm='pfa')` changes: its corrected image is now formed on a polar
+  raster that reaches 8 samples past the band's edges, where the gates spread the edges of the band and of the
+  aperture (0.5.0 cut them off), and with a displacement polynomial of the lowest degree from 3 to 7 that places the
+  carrier phase to 2e-4 rad (0.5.0 took a cubic, whose fit error turns the carrier: up to 0.7 degrees over the whole
+  Panama picture, 28 degrees over a 230 m scene seen from 4 km). Measured against exact backprojection: Panama
+  -33.67 to -33.68 dB, the phase statistic of its bright scatterers 4.32 to 4.23 degrees (the residual curvature
+  sets both); the squinted Umbra North Dakota spotlight -32.69 to -32.80 dB (within its pulse train's unambiguous
+  azimuth extent), its phase statistic 3.03 to 2.98 degrees; a simulated squinted scene
+  seen from 2.5 km -26.3 to -40.0 dB; a scatterer at the center of a collection of 580 pulses of 580 samples -44.7
+  to -70.9 dB. A scatterer just beyond a gate now leaves its sidelobes in the picture as exact backprojection has
+  them (-48.9 dB of its peak against -49.5 dB; 0.5.0 -52.7 dB). The quick look keeps 0.5.0's raster and polynomial.
 
 ## [0.5.0] - Unreleased
 

@@ -1219,7 +1219,7 @@ def _pfa_staged(S, col, nx, ny, spx, spy, e1, e2, guard, window, support, backen
     if subimages is None and read is None:
         img = quick._pfa(S, col.ant, col.fmin, col.df, nx, ny, spx, spy, e1, e2, correct=True, window=window,
                          backend=backend, complex_image=True, info=info, warn=True, support=support,
-                         scale=lambda g: k * abs(g['dts']), layout='azimuth')
+                         scale=lambda g: k * abs(g['dts']), layout='azimuth', poly='auto', edge=quick.EDGE)
     else:
         from . import _subimage
         rd = quick._read('kaiser' if (read is None and subimages is not None) else read)

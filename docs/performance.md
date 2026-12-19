@@ -622,34 +622,38 @@ weighting and the transform of the history out of the tiles, and on the CPU halv
 on Panama (6.6 to 3.5 s). The `jax` and `tpu` backends keep the history on the device and form each tile's range
 stage from it.
 
-Panama, 15,186 pulses of 14,399 samples to 12,207 by 8,808 pixels, from the history in memory to the complex image
-on the host, the shortest of later calls, on a workstation whose CPU (an AMD Threadripper PRO 7965WX, 8 of its
-threads) and GPU (an NVIDIA RTX PRO 6000 Blackwell Max-Q) other jobs shared while these ran (the CPU's load stood
-at 40 to 52 on its 48 threads; earlier, on a quieter machine, the single picture took 2.7 s and the 5 by 3 tiles
-8.4 s):
+Panama, 15,186 pulses of 14,399 samples to 12,207 by 8,808 pixels, and the squinted Umbra spotlight over North
+Dakota of [precision.md](precision.md#polar-format-with-subimages), 9,041 pulses of 117,843 samples to 10,362 by
+5,822 pixels, from the history in memory to the complex image on the host, on a workstation whose CPU (an AMD
+Threadripper PRO 7965WX, 8 of its threads) and GPU (an NVIDIA RTX PRO 6000 Blackwell Max-Q) other jobs shared. Panama's
+`cpu` and `cuda` times come from one process per device that called each configuration in turn, three or four
+rounds, the shortest of the rounds after the first; the others are the shortest of two or three later calls:
 
-| Configuration | Error (dB) | CPU (s) | GPU, `cuda` (s) | GPU, `jax` (s) |
+| Configuration | Panama, CPU (s) | Panama, `cuda` (s) | Panama, `jax` (s) | North Dakota, CPU / `cuda` / `jax` (s) |
 |---|---|---|---|---|
-| One picture (the default) | -33.7 | 5.7 | 0.21 | 1.6 |
-| One picture, `pfa_read='kaiser'` | -34.0 | 6.6 | 0.29 | |
-| 3 by 3 tiles | -49.6 | 12.6 | 0.51 | |
-| 4 by 3 tiles | -52.7 | 14.8 | 0.47 | |
-| 5 by 3 tiles (`'auto'`) | -54.7 | 19.4 | 0.58 | 3.9 |
-| Factorized backprojection, float32 | -60.0 | 31.2 | 0.73 | |
+| One picture, 0.5.0's default | 3.24 | 0.17 | | 3.67 / 0.39 / |
+| One picture, the default | 3.30 | 0.20 | 1.45 | 4.00 / 0.53 / 1.62 |
+| One picture, `pfa_read='kaiser'` | | 0.29 | | |
+| 3 by 3 tiles | | 0.51 | | |
+| 4 by 3 tiles | | 0.47 | | |
+| `'auto'` (Panama 5 by 3, North Dakota 5 by 2) | 8.69 | 0.51 | 2.89 | 22.8 / 1.00 / 3.25 |
+| Factorized backprojection, float32 | 21.1 | 0.68 | | / 2.25 / |
 
-The `cuda` times come from one process that called each configuration in turn, four rounds, the shortest of the
-last three. On the GPU the 5 by 3 tiles of `'auto'` take 0.8 of the time of factorized backprojection (0.58 against
-0.73 s) at -54.7 against -60.0 dB, and every layout from 3 by 3 on makes the grade of
-[precision.md](precision.md#polar-format-with-subimages). Of the 5 by 3 call, 0.14 s go to the range stage (the call
-takes 0.63 s where each tile weights and transforms the history itself), 0.12 to 0.16 s to the tiles'
-geometry on the host, 0.09 to 0.14 s to putting the history and the shared profiles on the device, 0.04 s to the
-azimuth stage, 0.03 s to the range transform and 0.05 s to the read. The geometry is a fifth of the call: each tile
-fits its displacement polynomial to apparent positions formed by a matrix product (8 ms a tile; 22 ms by distances,
-which took 0.43 s of a call of 0.98 s in an earlier run). On the `jax` backend, the program a TPU runs, the 5 by 3
-tiles take 3.9 s on the same GPU against 1.6 s for the single picture; in an earlier run of 5.8 s, 2.7 s went to the
-range stage, which runs once per tile over the whole history, 1.4 s to the read and 0.56 s to bringing the tiles to
-the host and blending them. The first call compiles for 13 s, once for all the tiles, which have one size. The `cpu`
-backend took 15 to 19 s for the 5 by 3 tiles against 31 s for factorized backprojection on the same threads.
+(The rows of the Kaiser read, 3 by 3 and 4 by 3 come from an earlier run of the same kind, in which the default
+took 0.21 s, `'auto'` 0.58 s and factorized backprojection 0.73 s.) On the GPU the tiles of `'auto'` take 0.75 of
+the time of factorized backprojection on Panama (0.51 against 0.68 s, at -54.7 against -60.0 dB) and 0.44 of it on
+North Dakota (1.0 against 2.25 s), and on 8 CPU threads 0.41 of it on Panama. The default's widened raster and
+fitted polynomial cost 0.03 to 0.14 s on the GPU and 0.06 to 0.33 s on the CPU. Of Panama's 5 by 3 call on the GPU,
+0.14 s go to the range stage (the call takes 0.63 s where each tile weights and transforms the history itself), 0.12
+to 0.16 s to the tiles' geometry on the host, 0.09 to 0.14 s to putting the history and the shared profiles on the
+device, 0.04 s to the azimuth stage, 0.03 s to the range transform and 0.05 s to the read. Each tile fits its
+displacement polynomial to apparent positions formed by a matrix product (8 ms a tile; 22 ms by distances, which took
+0.43 s of a call of 0.98 s in an earlier run). On the `jax` backend, the program a TPU runs, the tiles take twice as
+long as the single picture on both collections; in an earlier run of Panama's 5 by 3 tiles (5.8 s), 2.7 s went to
+the range stage, which runs once per tile over the whole history, 1.4 s to the read and 0.56 s to bringing the tiles
+to the host and blending them. The first call compiles for 13 s, once for all the tiles, which have one size. On
+North Dakota the `cpu` backend's tiles weight and transform the history themselves: its range profiles (8.6 GB)
+would take more than a quarter of the memory the process had.
 
 On a TPU the tiles run as on the `jax` backend, with the TPU's transform lengths; this round has no TPU
 measurement. The single picture's stages took 1.39 to 1.49 s on a v6e ([On a TPU](#on-a-tpu)), 0.28 s of them in

@@ -156,20 +156,40 @@ def test_auto_and_residual():
                 assert _subimage.residual(col.ant, col.fmin, col.df, col.K, N, N, SP, SP, e1, e2, kx, ky)[1] > _subimage.CURVATURE_DB
 
 
+def old_default(S, col, g):
+    """form_image's polar format as 0.5.0 formed it by default: a cubic displacement polynomial and a raster cut at
+    the band's edges (the image's scale aside, which rel_db fits)."""
+    return quick._pfa(S, col.ant, col.fmin, col.df, g['nx'], g['ny'], g['spx'], g['spy'], np.array(g['e1']),
+                      np.array(g['e2']), backend='cpu', layout='azimuth', poly=3, edge=0, borrowed=True)
+
+
 def test_reads_and_raster():
-    """The Kaiser read's error over the band a padding of 2 leaves is 20 dB under the Lanczos read's; the new path's
-    raster keeps the gated data beyond the band edges, which the released raster cuts: a point at the center of a
-    small collection is formed within -55 dB of exact backprojection where the released path leaves -45 dB."""
+    """The Kaiser read's error over the band a padding of 2 leaves is 20 dB under the Lanczos read's. The raster of
+    form_image's polar format (since 1.0, by default) keeps the gated data beyond the band's edges, which 0.5.0's
+    cut: a point at the center of a small collection is formed within -55 dB of exact backprojection with either
+    read, where the cut raster leaves -45 dB."""
     lan, kai = quick._read_error('lanczos', 6, 2, 1.0), quick._read_error('kaiser', 8, 2, 1.0)
     assert lan[0] > -50 and kai[0] < -65 and kai[1] < -55
     col, e1, e2 = squinted(100e3, 164.0, squint=0.0)
     g = dict(nx=320, ny=320, spx=SP, spy=SP, e1=tuple(e1), e2=tuple(e2))
     S = sim.simulate_brute(col, np.zeros((1, 3)), np.ones(1)).astype(np.complex64)
     ref = fastsar.form_image(S, col.ant, col.fmin, col.df, **g, algorithm='bp', backend='cpu', upsample=8)
-    old = fastsar.form_image(S, col.ant, col.fmin, col.df, **g, algorithm='pfa', backend='cpu')
+    old = old_default(S, col, g)
+    default = fastsar.form_image(S, col.ant, col.fmin, col.df, **g, algorithm='pfa', backend='cpu')
     new = fastsar.form_image(S, col.ant, col.fmin, col.df, **g, algorithm='pfa', backend='cpu', pfa_read='kaiser')
-    print(f'reads: lanczos {lan}, kaiser {kai}; one point: released {rel_db(old, ref):.1f} dB, new path {rel_db(new, ref):.1f} dB')
-    assert rel_db(new, ref) < -55 and rel_db(old, ref) > rel_db(new, ref) + 5
+    print(f'reads: lanczos {lan}, kaiser {kai}; one point: 0.5.0 default {rel_db(old, ref):.1f} dB, default '
+          f'{rel_db(default, ref):.1f} dB, Kaiser read {rel_db(new, ref):.1f} dB')
+    assert rel_db(default, ref) < -55 and rel_db(new, ref) < -55 and rel_db(old, ref) > rel_db(default, ref) + 8
+
+
+def test_default_on_a_squinted_scene(scene):
+    """The default polar format (one picture, the Lanczos read) on the 2.5 km scene: the displacement polynomial of
+    the degree the fit needs (4 here) and the widened raster against 0.5.0's cubic and cut raster, whose carrier
+    phase is off by degrees this near."""
+    col, S, grid, ref = scene
+    old, new = old_default(S, col, grid), form(scene, backend='cpu')
+    print(f'default: 0.5.0 {grade(old * (np.vdot(old, ref) / np.vdot(old, old)), ref)}, now {grade(new, ref)}')
+    assert rel_db(new, ref) < rel_db(old, ref) - 10 and grade(new, ref)[2] < grade(old, ref)[2] / 2
 
 
 def test_polynomial_degree():
@@ -184,8 +204,7 @@ def test_polynomial_degree():
 
 def test_options(scene, monkeypatch):
     """The options are checked before any work; they apply to polar format's stages only; the history is left as
-    it was. One tile with the released read is the released image but for the new path's raster and polynomial,
-    which bring it closer to exact backprojection (the cubic misplaces the carrier by several degrees this near)."""
+    it was; pfa_read='lanczos' on one tile is the default image bit for bit."""
     col, S, grid, ref = scene
     for bad in (0, 17, (2,), (2, 0), 'all', 2.5, True):
         with pytest.raises(ValueError, match='pfa_subimages'):
@@ -205,8 +224,8 @@ def test_options(scene, monkeypatch):
     before = S.copy()
     a = form(scene, backend='cpu', pfa_subimages=(2, 3))
     assert np.array_equal(S, before)
-    one, released = form(scene, backend='cpu', pfa_read='lanczos'), form(scene, backend='cpu')
-    assert rel_db(one, ref) < rel_db(released, ref) - 2
+    one, default = form(scene, backend='cpu', pfa_read='lanczos'), form(scene, backend='cpu')
+    assert np.array_equal(one, default)
     assert rel_db(form(scene, backend='cpu', pfa_subimages=(2, 3), pfa_read=('lanczos', 8, 4)), a) < -45
 
 

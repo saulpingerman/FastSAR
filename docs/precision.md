@@ -59,7 +59,8 @@ reference's median and of the phase over the brightest 1% of the pixels of the l
 
 | Configuration | Error (dB) | Rings, inner to outer (dB) | Amplitude p99 (dB) | Phase p99 (deg) |
 |---|---|---|---|---|
-| One picture, 6-tap Lanczos read (the default) | -33.7 | -44.7, -40.3, -36.4, -31.5 | 0.65 | 4.3 |
+| One picture, 0.5.0's default | -33.7 | -44.7, -40.3, -36.4, -31.5 | 0.65 | 4.3 |
+| One picture, the default (6-tap Lanczos read) | -33.7 | -44.8, -40.4, -36.5, -31.5 | 0.65 | 4.2 |
 | One picture, `pfa_read='kaiser'` | -34.0 | -53.2, -42.4, -37.2, -31.7 | 0.64 | 4.2 |
 | 2 by 2 tiles | -45.7 | -42.0, -43.5, -48.8, -45.1 | 0.17 | 0.86 |
 | 3 by 3 tiles | -49.6 | -53.0, -49.0, -51.2, -48.7 | 0.082 | 0.34 |
@@ -70,11 +71,37 @@ reference's median and of the phase over the brightest 1% of the pixels of the l
 | 6 by 6 tiles | -56.3 | -57.3, -57.3, -56.3, -56.1 | 0.045 | 0.15 |
 | Factorized backprojection, float32 | -60.0 | -59.6, -59.7, -59.7, -60.3 | 0.024 | 0.04 |
 
-The tiles take polar format from grade 3 to grade 1 from 3 by 3 on; `'auto'` (5 by 3, a residual of -49.4 dB at
+Since 1.0 the default single picture has its raster widened past the band's edges and its displacement
+polynomial of the degree its fit needs ([algorithms.md](algorithms.md#subimages-curvature-correction)); on Panama
+that moves its error by 0.01 dB and its phase statistic from 4.32 to 4.23 degrees, since the residual curvature
+sets both. The tiles take polar format from grade 3 to grade 1 from 3 by 3 on; `'auto'` (5 by 3, a residual of -49.4 dB at
 its worst corner) passes with half the amplitude allowance to spare. With the Lanczos read the 3 by 3 tiles reach
 -43.8 dB and grade 2 (amplitude 0.14 dB): the read sets the floor of the inner ring of a single picture (-44.7 dB),
 and the Kaiser read takes it to -53.2 dB. Beyond about 4 by 4 the tiles gain little: what is left is the
 stages' own error. The `cpu`, `cuda` and `jax` backends give these images to their agreement (below).
+
+A second collection, squinted: the Umbra spotlight over North Dakota of the held-out rounds (`umb9`), the
+full-resolution cut of the quick look's plan (9,041 pulses of 117,843 samples), formed on the slant plane through
+the scene center with
+`e2` along the mid-aperture line of sight (14 degrees from broadside) and pixels of 0.96 of the resolution, 0.48
+by 0.27 m: 10,362 by 5,822 pixels over the tasked 5 km. The reference is exact backprojection with cubic
+interpolation at 8 times on the GPU (the -67 dB class of the table above). The scores are those of Panama except the
+phase statistic, taken over the brightest 1% of the whole image with a real gain fitted there. The grid's 5.0 km in
+azimuth exceed the pulse train's unambiguous azimuth extent, 4.54 km (the wavelength times the range over twice the
+pulse spacing across the line of sight): one polar-format picture cannot hold the outer 0.23 km on either side, where
+its azimuth gate wraps (the whole image -10.9 dB, its outer ring -6.1 dB), while each tile's window lies within
+that extent and the tiles form those parts as backprojection does. The single pictures are therefore scored on the
+central 0.9 of the extent (rows 944 to 9,418), the tiles and factorized backprojection on the whole grid:
+
+| Configuration | Error (dB) | Rings, inner to outer (dB) | Amplitude p99 (dB) | Phase p99 (deg) |
+|---|---|---|---|---|
+| One picture, 0.5.0's default (central 4.1 km) | -32.7 | -43.8, -40.5, -34.9, -28.8 | 0.60 | 3.0 |
+| One picture, the default (central 4.1 km) | -32.8 | -43.9, -40.5, -35.1, -28.9 | 0.60 | 2.98 |
+| 5 by 2 tiles (`'auto'`, a residual of -51.4 dB) | -55.0 | -54.7, -55.9, -54.2, -55.5 | 0.040 | 0.23 |
+| Factorized backprojection, float32 | -61.1 | -61.3, -61.2, -61.2, -61.0 | 0.019 | 0.04 |
+
+The tiles' scores are the `cuda` backend's; `cpu` and `jax` give -54.8 and -54.9 dB with the same statistics to
+0.001 dB and 0.01 degrees.
 
 Seams. Over a band of 16 pixels about each seam the error is 0.7 to 1.6 dB lower on average than over bands 40 to
 56 pixels away on either side (5 by 3: 0.6 dB higher at the worst seam), since the blend averages the two tiles'
@@ -84,10 +111,10 @@ neighbors (1.3 dB at the worst seam) and the step across a seam 0.6 dB above the
 
 A simulated squinted collection, the scene of `tests/test_pfa_subimages.py` (2.5 km away, 20 degrees of squint,
 0.5 m resolution, 384 by 384 pixels of distributed clutter and bright points), shows the same against exact
-backprojection of its history: one picture -25.8 dB (amplitude 0.61 dB, phase 8.7 degrees; at this range the
-cubic displacement polynomial misplaces the carrier by up to 28 degrees), one picture with the new path's read,
-raster and polynomial -41.9 dB (0.34 dB, 3.4 degrees), `'auto'` (3 by 3) -57.3 dB (0.073 dB, 0.37 degrees),
-4 by 4 -58.5 dB. With the 6-tap Lanczos read the 3 by 3 tiles stop at -44.9 dB.
+backprojection of its history: one picture by 0.5.0's default -26.3 dB (amplitude 0.61 dB, phase 9.5 degrees; at
+this range its cubic displacement polynomial misplaces the carrier by up to 28 degrees), by the default of 1.0
+-40.0 dB (0.48 dB, 3.4 degrees), with the Kaiser read -41.9 dB (0.34 dB, 3.4 degrees), `'auto'` (3 by 3) -57.4 dB
+(0.071 dB, 0.37 degrees), 4 by 4 -58.6 dB. With the 6-tap Lanczos read the 3 by 3 tiles stop at -44.9 dB.
 
 The backends against each other on that scene: `cuda` against `cpu` -60.4 dB on its own transform lengths and
 -77.7 dB on the cpu's (the stages' agreement of [the section below](#the-backends-against-each-other)), `jax` on

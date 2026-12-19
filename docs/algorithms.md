@@ -113,25 +113,27 @@ device's memory; the `cpu` backend reads it in place.
 `quicklook`'s `corner_error` (the relative energy of the change the residual phase makes to a scatterer's weighted
 response), taken at the corners of each tile's part and blend, about the tile's center. Panama gets 5 by 3 tiles.
 
-Either option, `pfa_subimages` or `pfa_read`, also changes three things of the corrected image, which the default
-call leaves as they were:
+`pfa_read` chooses the read at the apparent positions, and with `pfa_subimages` it is an 8-tap Kaiser-windowed
+sinc (beta 6) on the padding of 2. Over the band that padding leaves the image (at most half the padded period),
+its error averages -67 dB, and -57 dB at the worst position and frequency; the 6-tap Lanczos read of a single
+picture averages -46 dB, and -31 dB at the worst. The 8-tap Lanczos read on a padding of 4 that the first analysis
+used averages -56 dB, at four times the work in the padded transforms.
 
-- The read at the apparent positions is an 8-tap Kaiser-windowed sinc (beta 6) on the padding of 2. Over the band
-  that padding leaves the image (at most half the padded period), its error averages -67 dB, and -57 dB at the
-  worst position and frequency; the 6-tap Lanczos read's averages -46 dB, and -31 dB at the worst. The 8-tap
-  Lanczos read on a padding of 4 that the first analysis used averages -56 dB, at four times the work in the padded
-  transforms.
+Since 1.0 the corrected image of `form_image`'s polar format, tiled or not, differs from 0.5.0's in two more ways
+(the quick look keeps 0.5.0's):
+
 - The raster reaches 8 samples beyond the band on each side, where its period has room. The two gates band-limit
   each pulse's range profile and each range wavenumber's run of pulses, which spreads the hard edges of the band
-  and of the aperture over a few samples; a raster that stops at the edges cuts that spread off. On a collection
-  of 580 pulses of 580 samples formed on 320 by 320 pixels, a single scatterer at the center comes within -71 dB of
-  exact backprojection, against -45 dB with the raster cut at the edges; on Panama the difference is small.
+  and of the aperture over a few samples; 0.5.0's raster stopped at the edges and cut that spread off. On a
+  collection of 580 pulses of 580 samples formed on 320 by 320 pixels, a single scatterer at the center comes
+  within -71 dB of exact backprojection, against -45 dB with the raster cut at the edges; on Panama the difference
+  is small.
 - The displacement polynomial takes the lowest degree from 3 to 7 whose fit, checked also halfway between its
   points, puts every point within 2e-4 rad of carrier phase (divided by the highest range wavenumber) of its
   apparent position. The read is multiplied by the carrier at the fitted position, so a position error of `d` turns
-  the pixel's phase by the wavenumber times `d`: one degree for 43 micrometers at X band. The cubic of a single
-  picture leaves up to 0.7 degrees over the whole Panama picture and 28 degrees over a 230 m scene seen from 4 km;
-  degree 4 leaves 0.002 degrees on Panama.
+  the pixel's phase by the wavenumber times `d`: one degree for 43 micrometers at X band. 0.5.0's cubic left up to
+  0.7 degrees over the whole Panama picture and 28 degrees over a 230 m scene seen from 4 km; degree 4 leaves
+  0.002 degrees on Panama.
 
 [precision.md](precision.md#polar-format-with-subimages) gives the errors and grades on Panama and on a simulated
 squinted scene, and [performance.md](performance.md#polar-format-with-subimages) the times per device.
