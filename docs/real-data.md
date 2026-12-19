@@ -466,24 +466,26 @@ median of 130 tiles: +28, +16, +9, +7 and 0 m in beams 1 to 5 against a referenc
 local incidence, and +17, +6.5, +6.7, +5.9 and -1.8 m against one that models layover and foreshortening (beams 2
 to 4 then match the ionosphere within 1 m; the steep near-range relief of beam 1 still biases the reference). The two
 WB1 scenes held out for 0.4.0 lie +1.0 and 0.0 m along and +9.3 and +11.5 m across the track (+17.3 and +23.2 m in
-the nearest beam) from the shaded terrain. FastSAR's PALSAR ScanSAR mosaics therefore lie within about 15 m along
-and 35 m across the track of the terrain in the median of each beam at 50 m pixels (with the two exceptions below),
-and within 10 m of surveyed reflectors.
+the nearest beam) from the shaded terrain. FastSAR's PALSAR ScanSAR mosaics therefore lie within 15 m along and 35 m
+across the track of the terrain in the median of each beam at 50 m pixels (the limits of that check are below), and
+within 10 m of surveyed reflectors.
+The beams agree with each other. Formed apart on one 10 m grid, beam 5 lies within 0.2 m of beam 4, along and
+across the track, where their swaths overlap (2,260 and 2,311 tiles on the 2008 scene and a 2009 one), and beam 4
+within 0.2 m of beam 3. Ground seen by beam 5 of one pass and by beams 2 or 3 of another lies within 1.1 m along the
+track in both mosaics. The terrain check reads the farthest beam 4 to 15 m along the track on three scenes. That
+offset is the simulated references': it comes from that beam's few tiles of low relief, where the radar image
+shows land cover that an image simulated from the DEM does not.
 Against JAXA's level 1.5 images (zero height) they lie 41 m west and 25 to 31 m south in the median, the
 along-track part running from +75 m to -25 m across the 2008 swath; JAXA gives 70 m rms for the geometric accuracy
 of its ScanSAR products. The azimuth pattern model fits the looks to 0.2 to 0.6 dB in every beam.
 
-Two limits of the measurement, and one offset not yet explained, from the two WB1 and two WB2 scenes held out for
-0.5.0. First, over steep relief the shaded reference biases the across-track check: on ALPSRS103522900 (2008) beam
-1 lies +45.6 m across the track against the shaded terrain and +20.9 m against the reference that models layover,
-while the scene's Rosamond reflectors (in beam 4) lie +2.3 m along and +5.0 m across the track, about the
-ionosphere's share. Second, a featureless scene gives the comparison nothing to hold on to: on a WB2 scene of flat
-Amazon forest and rivers (ALPSRS056383650, 2.1 S, 64.0 W) none of 30 tiles correlates with JAXA's WB2 level 1.5
-image, and only 21 tiles with the terrain, where the other WB2 scene gave 197 and 122. The offset not yet explained
-is beam 5's along the track: +15.0 m on ALPSRS157932900 (2009), +9.7 m on ALPSRS103522900 and +10.4 m on the
-development scene, where beams 1 to 4 lie 2 to 8 m along the track. No corner reflector lies in beam 5 of these
-scenes, so whether FastSAR's timing or Doppler centroid for that beam or the terrain reference is the cause is not
-known; it is under diagnosis for 1.0 (a known issue of 0.5.0).
+Two limits of the terrain check, from the WB1 and WB2 scenes held out for 0.5.0. Over steep relief the shaded
+reference biases the across-track check: on ALPSRS103522900 (2008) beam 1 lies +45.6 m across the track against the
+shaded terrain and +20.9 m against the reference that models layover, while the scene's Rosamond reflectors (in
+beam 4) lie +2.3 m along and +5.0 m across the track, about the ionosphere's share. On a featureless scene the
+comparison has nothing to hold on to: on a WB2 scene of flat Amazon forest and rivers (ALPSRS056383650, 2.1 S,
+64.0 W) none of 30 tiles correlates with JAXA's WB2 level 1.5 image, and only 21 tiles with the terrain, where the
+other WB2 scene gave 197 and 122.
 
 WB2. The 28 MHz ScanSAR mode reads and forms the same way (five beams in bursts of 480 to 698 lines, sampled at
 32 MHz). Two WB2 scenes were checked: ALPSRS218884000 (2010, mostly sea off southern Peru) and ALPSRS055654050

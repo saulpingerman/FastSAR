@@ -206,12 +206,6 @@ Each still works through 0.x, with a `FastSARDeprecationWarning`, and stops work
   v6e and 9 GB on a v5e. A larger history raises `MemoryError`; the two Capella spotlights of the release checks
   that did (50 and 52 GB of planes) form on the `cuda`, `jax` and `cpu` backends, which stream. Streaming on the
   `tpu` backend is planned for 1.1.
-- In ALOS PALSAR ScanSAR mosaics, beam 5 can lie up to about 15 m along the track from its place. Against the
-  terrain it lies +15.0 m along the track on a WB1 scene held out for this release (ALPSRS157932900, 2009), +9.7 m
-  on the other held-out scene and +10.4 m on the development scene, where beams 1 to 4 lie 2 to 8 m along the
-  track. No corner reflector lies in beam 5 of these scenes. Whether the offset comes from FastSAR's timing or
-  Doppler centroid for that beam, or from the terrain reference, is not yet known. The cause is under diagnosis
-  for 1.0.
 - `precision='float16'` on the `cuda` backend (`ImageFormer`, `form_image`) checks each image for non-finite pixels
   on the host, the check behind the new float32 fallback above. The cuda former already makes that check on the
   device, so this second pass over the image only costs time: about 0.1 s for a 100-megapixel image (0.11 to
