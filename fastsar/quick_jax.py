@@ -643,7 +643,9 @@ def pfa(S, g, window, correct, complex_image, timing, phase=None, info=None, on_
     """fastsar.quick's polar format on JAX's device -> the image on the host, range-major [ny, nx] (complex64, or
     its amplitude, float32). S [P, K] complex64 on the host (or a one-element list that hands it over); g:
     quick._geometry's; phase: (ph0, ph1) [P] in cycles, a reference phase exp(2 pi j (ph0 + k ph1)) of sample k
-    that the device applies with the weights. info['stream']: what was kept on the host, where the device had no
+    that the device applies with the weights; S may instead be the history on the device as two planes, float32
+    [P, K, 2] (subimage polar format forms every tile from one upload). info['stream']: what was kept on the host,
+    where the device had no
     room. on_device: the amplitude is left on the device and returned as a JAX array (for a remap there). timing: the stages' seconds; with timing['detail'] a dict, every program's call is brought to completion
     and its seconds are added there by name."""
     import jax
@@ -653,7 +655,10 @@ def pfa(S, g, window, correct, complex_image, timing, phase=None, info=None, on_
     from . import quick as Q
     f32, i32, c64 = np.float32, np.int32, np.complex64
     run = _Run(timing)
-    S = np.ascontiguousarray(S.pop() if isinstance(S, list) else S, c64)
+    S = S.pop() if isinstance(S, list) else S
+    resident = not isinstance(S, np.ndarray) and getattr(S, 'ndim', 0) == 3     # planes [P, K, 2] on the device
+    if not resident:
+        S = np.ascontiguousarray(S, c64)
     P, K, Kf, Nr, k0 = g['P'], g['K'], g['Kf'], g['Nr'], g['k0']
     nkr, nka, nfy, nfx, nx, ny = g['nkr'], g['nka'], g['nfy'], g['nfx'], g['nx'], g['ny']
     nwin, jlo, Pf, Na, p0, Pp, place = g['nwin'], g['jlo'], g['Pf'], g['Na'], g['p0'], g['Pp'], g['place']
@@ -734,7 +739,7 @@ def pfa(S, g, window, correct, complex_image, timing, phase=None, info=None, on_
         col = jnp.arange(W1, dtype=jnp.int32)[None, :]
         m = (col >= clo[:, None]) & (col < chi[:, None])
         return jnp.where(m, o[0], 0.0), jnp.where(m, o[1], 0.0)
-    S3 = S.view(np.float32).reshape(P, K, 2)
+    S3 = S if resident else S.view(np.float32).reshape(P, K, 2)
     j = np.arange(2 * nblk + 1, dtype=np.float64) * (BLOCK / 2)
     A = store('A', Pp, L['b1'], W1)
     for r in starts:
@@ -743,6 +748,8 @@ def pfa(S, g, window, correct, complex_image, timing, phase=None, info=None, on_
             x = S3[sl]
         elif src[r] >= 0 and src[r + n1 - 1] - src[r] == n1 - 1:       # no gap in the block: the history's own bytes
             x = S3[src[r]:src[r] + n1]
+        elif resident:                                                 # the device places the pulses of this block
+            x = jnp.where(jnp.asarray(src[sl] >= 0)[:, None, None], S3[jnp.asarray(np.maximum(src[sl], 0))], 0.0)
         else:                                                          # the host places the pulses of this block
             x = np.zeros((n1, K, 2), f32)
             q = np.nonzero(src[sl] >= 0)[0]
@@ -933,7 +940,12 @@ def pfa(S, g, window, correct, complex_image, timing, phase=None, info=None, on_
     # the kernel: the host's on a plain raster, where the two passes then take the host kernel's own taps; on a
     # sheared raster the taps lie on the shifted image's samples and cannot be the host's, and a wider kernel
     # costs a product of blocks with their weights nothing
-    taps, wfin = (SHEAR_TAPS, jnp.asarray(_kaiser_poly(SHEAR_KAISER))) if sig != 0.0 else (Q.LANCZOS, None)
+    kind, rtaps, rbeta = g['read']
+    if sig != 0.0:
+        taps, wfin = SHEAR_TAPS, jnp.asarray(_kaiser_poly(SHEAR_KAISER))
+    else:
+        taps, wfin = rtaps, (jnp.asarray(_kaiser_poly(rbeta)) if kind == 'kaiser' else None)
+    rid = (taps, 'shear' if sig != 0.0 else kind, rbeta)      # the read, in the programs' keys (wfin is a constant)
     RwY, RwX = _window(ov * (1.0 + 1.5 * slope_y), taps), _window(ov * (1.0 + 1.5 * slope_x), taps)
     msy = _up(math.ceil(shy) + taps + 2, 16)
     nxp = _ladder(-(-nx // BLOCK)) * BLOCK
@@ -1014,7 +1026,7 @@ def pfa(S, g, window, correct, complex_image, timing, phase=None, info=None, on_
         H.close()
         G = _Device(run, Nm, nm, mstarts, nj)
         for m0 in mstarts:
-            G.put(m0, *run.chain([H.cut(nm, m0), ('to rows', (nm, nR, nj, RwY, taps, powers), to_rows,
+            G.put(m0, *run.chain([H.cut(nm, m0), ('to rows', (nm, nR, nj, RwY, rid, powers), to_rows,
                                                   (jnp.asarray(am[m0:m0 + nm]), bj, jnp.asarray(yn), jnp.asarray((iya - R0).astype(i32)), cx, cy,
                                                    inv, scal(sig), scal(ux), scal(uy), scal(half_y)))]))
         G.close()
@@ -1022,7 +1034,7 @@ def pfa(S, g, window, correct, complex_image, timing, phase=None, info=None, on_
         for c0 in _starts(nvj, nvc)[1]:
             sl = slice(c0, c0 + nvc)
             o = run.chain([G.cut(nvc, c0), ('strip rows', (nvc, njc, G.rows), strip_rows, ()),
-                           ('to columns', (njc, Nm, nxp, RwX, taps, powers, bool(complex_image)), to_columns,
+                           ('to columns', (njc, Nm, nxp, RwX, rid, powers, bool(complex_image)), to_columns,
                             (xn, rows_of(yn, sl, njc, f32), ixm, rows_of(qi, sl, njc, i32), rows_of(qf, sl, njc, f32), cx, cy,
                              scal(sig), scal(ux), scal(uy), scal(half_x), cxx, rows_of(cyy, sl, njc, f32), krc, kac))])
             n = min(nvc, ny - (j0 + c0))

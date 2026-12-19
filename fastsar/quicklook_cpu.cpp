@@ -301,6 +301,102 @@ extern "C" void ql_weight_pad(const float* S, long R, long K, const float* wk, c
   }
 }
 
+// Subimage polar format's range gate from range profiles shared by every tile. prof [R, Kf]: the profiles of the
+// history referenced to the scene's center (weighted along frequency, not by pulse, no phase). A tile's reference
+// phase exp(2 pi j (ph0 + k ph1)) moves pulse r's profile by s = ph1 Kf bins; with m[r] its nearest integer and
+// eps[r] = s - m[r], the gate is out[r, i] = c[r] prof[r, (b + m[r]) mod Kf] taper(|b - eps[r]| bin), b the signed
+// bin of output i (i for i < pos, i - Nr for i >= Nr - neg, 0 between), c[r] the pulse's weight times
+// exp(2 pi j (ph0 - k0 ph1)); its transform times exp(2 pi j n eps / Nr) (ql_ramp) is the tile's gated spectrum,
+// as the band-limited profile sampled eps bins off its own samples (Poisson's sum; quick._pfa_cpu). The taper is
+// _taper's: 1 within edge meters, a raised cosine over guard meters, 0 beyond. On the calling thread.
+extern "C" void ql_shared_gate(const float* prof, long R, long Kf, long Nr, long pos, long neg, const long* m,
+                               const double* eps, const float* c, double edge, double guard, double bin, float* out) {
+  const double pi = 3.141592653589793;
+  for (long r = 0; r < R; ++r) {
+    const float* p = prof + 2 * r * Kf;
+    float* o = out + 2 * r * Nr;
+    const float cr = c[2 * r], ci = c[2 * r + 1];
+    auto put = [&](long i, long b) {
+      const double d = std::fabs((double)b - eps[r]) * bin;
+      float w = 0.f;
+      if (d <= edge) w = 1.f;
+      else if (d < edge + guard) w = (float)(0.5 + 0.5 * std::cos((d - edge) * (pi / guard)));
+      long j = (b + m[r]) % Kf;
+      if (j < 0) j += Kf;
+      const float vr = p[2 * j] * w, vi = p[2 * j + 1] * w;
+      o[2 * i] = vr * cr - vi * ci; o[2 * i + 1] = vr * ci + vi * cr;
+    };
+    for (long i = 0; i < pos; ++i) put(i, i);
+    std::fill(o + 2 * pos, o + 2 * (Nr - neg), 0.f);
+    for (long i = Nr - neg; i < Nr; ++i) put(i, i - Nr);
+  }
+}
+
+// G[r, n] *= exp(2 pi j n eps[r] / N) in place, n = 0 .. N - 1 (the phase of a run of 64 from its first sample, in
+// float64, times a table of 64). On the calling thread.
+extern "C" void ql_ramp(float* G, long R, long N, const double* eps) {
+  const double tau = 6.283185307179586;
+  float er[64], ei[64];
+  for (long r = 0; r < R; ++r) {
+    float* g = G + 2 * r * N;
+    const double b = eps[r] / N;
+    for (int i = 0; i < 64; ++i) {
+      double c = i * b;
+      c -= std::floor(c);
+      er[i] = (float)std::cos(tau * c); ei[i] = (float)std::sin(tau * c);
+    }
+    for (long m0 = 0; m0 < N; m0 += 64) {
+      double c = m0 * b;
+      c -= std::floor(c);
+      const float zr = (float)std::cos(tau * c), zi = (float)std::sin(tau * c);
+      const long e = std::min(N - m0, 64L);
+      #pragma omp simd
+      for (long i = 0; i < e; ++i) {
+        const float pr = zr * er[i] - zi * ei[i], pi = zr * ei[i] + zi * er[i];
+        const float a = g[2 * (m0 + i)], bb = g[2 * (m0 + i) + 1];
+        g[2 * (m0 + i)] = a * pr - bb * pi; g[2 * (m0 + i) + 1] = a * pi + bb * pr;
+      }
+    }
+  }
+}
+
+// ql_weight_pad with a reference phase: out[r, k0 + k] = S[r, k] wk[k] wp[r] exp(2 pi j (ph0[r] + k ph1[r])), S left as
+// it is (subimage polar format forms every tile from one history, each with its own phase). The phase of sample
+// k = 64 m + i is that of the run's first sample (in float64, reduced to a cycle) times that of i ph1 (a table of 64
+// per row): two sines a run and one complex product a sample.
+extern "C" void ql_weight_phase(const float* S, long R, long K, const float* wk, const float* wp, const double* ph0,
+                                const double* ph1, long k0, long Kf, float* out) {
+  const double tau = 6.283185307179586;
+  float er[64], ei[64];
+  for (long r = 0; r < R; ++r) {
+    const float* s = S + 2 * r * K;
+    float* o = out + 2 * r * Kf;
+    const float g = wp[r];
+    const double b = ph1[r];
+    for (int i = 0; i < 64; ++i) {
+      double c = i * b;
+      c -= std::floor(c);
+      er[i] = (float)std::cos(tau * c); ei[i] = (float)std::sin(tau * c);
+    }
+    std::fill(o, o + 2 * k0, 0.f);
+    for (long m = 0; m < K; m += 64) {
+      double c = ph0[r] + m * b;
+      c -= std::floor(c);
+      const float zr = (float)std::cos(tau * c), zi = (float)std::sin(tau * c);
+      const long e = std::min(K - m, 64L);
+      #pragma omp simd
+      for (long i = 0; i < e; ++i) {
+        const long k = m + i;
+        const float w = wk[k] * g;
+        const float pr = zr * er[i] - zi * ei[i], pi = zr * ei[i] + zi * er[i];
+        const float a = s[2 * k] * w, bb = s[2 * k + 1] * w;
+        o[2 * (k0 + k)] = a * pr - bb * pi; o[2 * (k0 + k) + 1] = a * pi + bb * pr;
+      }
+    }
+    std::fill(o + 2 * (k0 + K), o + 2 * Kf, 0.f);
+  }
+}
+
 // The display's passes over the picture.
 //
 // Counts of float32 values by key, added into h: the key of a value orders as the value does (the sign bit set for

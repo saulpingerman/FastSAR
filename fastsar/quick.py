@@ -79,6 +79,13 @@ TAPS, KAISER = 16, 8.0        # the resampling kernel of the range and azimuth s
 PASS = 0.65                   # the part of a gated transform's period that the kernel reads to its accuracy
 OVERSAMPLE, LANCZOS = 2, 6    # the corrected image: the raster's padding and the taps of the final kernel
 PHASES = 2048                 # fractional positions per sample in the host kernels' weight tables
+# The reads of the corrected image a caller may choose (form_image's pfa_read): (kernel, taps, padding). 'lanczos' is
+# the read above, the default of a single image; 'kaiser' a Kaiser-windowed sinc of READ_KAISER on the same padding,
+# the default of subimage polar format (_pfa_subimages). Over the band a padding of 2 leaves the image (at most half
+# the padded period), the mean error of the 6-tap Lanczos read is -46 to -48 dB and its worst -32 dB, that of the
+# 8-tap Kaiser read -67 to -68 dB and -57 to -59 dB (_read_error; 8-tap Lanczos on a padding of 4: -56 and -49 dB).
+READS = {'lanczos': ('lanczos', LANCZOS, OVERSAMPLE), 'kaiser': ('kaiser', 8, OVERSAMPLE)}
+READ_KAISER = 6.0
 # backend='auto' takes the device that forms a cut history soonest, by the history's size in samples (pulses times
 # frequency samples). Measured on a g2-standard-32 (an NVIDIA L4; the host's 32 vCPUs, Cascade Lake at 2.2 GHz, all
 # on the CPU path), the file in the page cache, seconds from the file to the PNG, CPU / CUDA, on a Capella and an
@@ -129,6 +136,11 @@ def _lib():
         L.ql_gather.argtypes = [p, n, n, n, n, n, n, i, i, i, i, i, i, d, d, d, d, d, p, p, p, i, i, d, d, i, fl, i, p, p,
                                 i, i, p, n, d]
         L.ql_weight_pad.argtypes = [p, n, n, p, p, n, n, p]
+        L.ql_weight_phase.argtypes = [p, n, n, p, p, p, p, n, n, p]
+        L.ql_weight_phase.restype = None
+        L.ql_shared_gate.argtypes = [p, n, n, n, n, n, p, p, p, d, d, d, p]
+        L.ql_ramp.argtypes = [p, n, n, p]
+        L.ql_shared_gate.restype = L.ql_ramp.restype = None
         L.ql_unshear.argtypes = [p, n, n, p, p, n, n, n, p, n]
         L.ql_resample_rows.restype = L.ql_resample_az.restype = L.ql_gather.restype = L.ql_weight_pad.restype = None
         L.ql_transpose.restype = L.ql_unshear.restype = None
@@ -263,21 +275,66 @@ def _taylor(n, nbar=4, sll=35.0):
 _TABLES = {}
 
 
-def _polyphase(kind, taps, q):
+def _polyphase(kind, taps, q, beta=None):
     """The weights of a resampling kernel for the host kernels (quicklook_cpu.cpp), float32 [q + 1, taps]: row r holds
     the taps for the fractional position r / q, at the offsets r / q - (t - taps / 2 + 1), normalised to unit sum.
-    kind 'kaiser': polar format's Kaiser-windowed sinc (pfa2._kernel, beta KAISER); 'lanczos': a sinc times a sinc
-    window, the final resampling's kernel (pfa2's gathers compute it)."""
-    key = (kind, taps, q)
+    kind 'kaiser': polar format's Kaiser-windowed sinc (pfa2._kernel, beta KAISER, or `beta`); 'lanczos': a sinc
+    times a sinc window, the final resampling's kernel (pfa2's gathers compute it)."""
+    key = (kind, taps, q, beta)
     if key not in _TABLES:
         from .pfa2 import _kernel
         d = np.arange(q + 1)[:, None] / q - (np.arange(taps)[None, :] - taps // 2 + 1)
         if kind == 'kaiser':
-            w = _kernel(d, taps, KAISER)
+            w = _kernel(d, taps, KAISER if beta is None else beta)
         else:
             w = np.where(np.abs(d) < taps // 2, np.sinc(d) * np.sinc(d / (taps // 2)), 0.0)
         _TABLES[key] = np.ascontiguousarray(w / w.sum(1, keepdims=True), np.float32)
     return _TABLES[key]
+
+
+def _read(read):
+    """form_image's pfa_read -> (kernel, taps, padding, beta): None for the released read (6-tap Lanczos on a padding
+    of 2), a name of READS, or a tuple (kernel, taps, padding) with kernel 'lanczos' or 'kaiser' (the Kaiser
+    window's beta READ_KAISER), taps 4, 6 or 8 and padding 2, 3 or 4."""
+    if read is None:
+        read = 'lanczos'
+    if isinstance(read, str):
+        if read not in READS:
+            raise ValueError(f"pfa_read must be one of {sorted(READS)} or a tuple (kernel, taps, padding), not {read!r}")
+        read = READS[read]
+    try:
+        kind, taps, ov = read
+        taps, ov = int(taps), int(ov)
+    except (TypeError, ValueError):
+        raise ValueError(f'pfa_read must be a name or a tuple (kernel, taps, padding), not {read!r}') from None
+    if kind not in ('lanczos', 'kaiser') or taps not in (4, 6, 8) or ov not in (2, 3, 4):
+        raise ValueError("pfa_read: the kernel is 'lanczos' or 'kaiser', the taps 4, 6 or 8 and the padding 2, 3 or 4; "
+                         f'got {read!r}')
+    return kind, taps, ov, (READ_KAISER if kind == 'kaiser' else None)
+
+
+def _read_table(g):
+    """The weight table of a geometry's final read (quick._geometry's g['read'])."""
+    kind, taps, beta = g['read']
+    return _polyphase(kind, taps, PHASES, beta)
+
+
+def _read_error(kind, taps, ov, occupancy=0.83, beta=None, nf=801):
+    """The final read's error over the band it reads: the band-averaged (mean over the fractional positions, the
+    Taylor window's weight) and the worst (over positions and frequencies) of |sum_t w_t e^{2 pi j f (t - d)} - 1|^2
+    in dB, for a raster that fills `occupancy` of its period, padded ov times."""
+    tab = _polyphase(kind, taps, PHASES, READ_KAISER if (kind == 'kaiser' and beta is None) else beta).astype(np.float64)
+    occ = occupancy / ov
+    d = np.arange(PHASES) / PHASES
+    off = np.arange(taps) - taps // 2 + 1
+    f = (np.arange(nf) + 0.5) / nf * occ - occ / 2
+    tay = _taylor(4096)
+    w2 = np.interp(f / occ + 0.5, (np.arange(4096) + 0.5) / 4096, tay) ** 2
+    e = np.empty((PHASES, nf))
+    for r0 in range(0, PHASES, 256):
+        ph = np.exp(2j * np.pi * f[None, None, :] * (off[None, :, None] - d[r0:r0 + 256, None, None]))
+        e[r0:r0 + 256] = np.abs(np.einsum('qt,qtf->qf', tab[r0:r0 + 256], ph) - 1) ** 2
+    return float(10 * np.log10(np.sum(w2 * e.mean(0)) / np.sum(w2))), float(10 * np.log10(e.max()))
 
 
 # ------------------------------------------------------------------------------------------------------- the plan
@@ -505,14 +562,23 @@ def _collection(cphd, size=2048, resolution=None, extent=None, channel=0, reader
 
 # ------------------------------------------------------------------------------------------------ polar format
 
-def _distortion(ant, nx, ny, spx, spy, e1, e2, weights=None, n=21, deg=3):
+def _distortion(ant, nx, ny, spx, spy, e1, e2, weights=None, n=21, deg=3, kr=None):
     """Where polar format puts a scatterer, for any pair of grid axes (a slant plane, the ground plane). With
     ur = -u . e2 and t = (u . e1) / ur of each pulse, the raster's wavenumbers are kr = 4 pi f ur / c and ka = kr t,
     and a scatterer at x e1 + y e2 whose range history is dR has the phase kr (-dR / ur): the weighted
     least-squares line -dR / ur = t X - Y over the aperture gives its apparent position (X, Y), the peak of its
     response, and leaves no mean phase there (weights: the pulses' window, so that the corrected image has
     backprojection's phase). The mapping is fitted by 2-D polynomials of degree deg on an n by n grid over the
-    picture -> the dict of pfa2.distortion (which takes e2 along the line of sight, where ur is 1 at mid-aperture)."""
+    picture -> the dict of pfa2.distortion (which takes e2 along the line of sight, where ur is 1 at mid-aperture).
+
+    deg='auto' (subimage polar format's): the lowest degree from 3 to 7 whose fit, checked also halfway between the
+    grid's points, places every point within POSITION_RAD / kr of its apparent position, kr the highest range
+    wavenumber (kr: fmax as 4 pi fmax / c). The read is multiplied by the carrier exp(j (kr_c Ya - ka_c Xa)) at the
+    fitted position, so an error d of that position turns the pixel's phase by about kr d: at X band 1 degree for
+    43 micrometers. A cubic leaves 0.7 degrees over the whole Panama picture, and 28 degrees over a 230 m scene seen
+    from 4 km; degree 4 and 5 leave 0.002 and 0.02 degrees there."""
+    if deg == 'auto':
+        return _distortion_auto(ant, nx, ny, spx, spy, e1, e2, weights, n, kr)
     ant = np.asarray(ant, np.float64)
     r0 = np.linalg.norm(ant, axis=1)
     u = ant / r0[:, None]
@@ -531,6 +597,50 @@ def _distortion(ant, nx, ny, spx, spy, e1, e2, weights=None, n=21, deg=3):
     cx, cy = np.linalg.lstsq(B, xa - X, rcond=None)[0], np.linalg.lstsq(B, ya - Y, rcond=None)[0]
     rms = (float(np.sqrt(np.mean((B @ cx - (xa - X)) ** 2)) / spx), float(np.sqrt(np.mean((B @ cy - (ya - Y)) ** 2)) / spy))
     return dict(cx=cx, cy=cy, powers=powers, sx=sx, sy=sy, rms_px=rms,
+                max_shift_px=(float(np.abs(xa - X).max() / spx), float(np.abs(ya - Y).max() / spy)))
+
+
+# The raster of the new path (pfa_read or pfa_subimages given) reaches EDGE samples past the band's edges on each
+# side where its period has room: the gates band-limit each pulse's range profile and each range wavenumber's run of
+# pulses, which spreads the hard edges of the band and of the aperture over a few samples that a raster cut at the
+# edges loses (a scatterer at the center of 580 pulses of 580 samples on 320 pixels: -45 dB against exact
+# backprojection with the cut, -71 dB without it).
+EDGE = 8
+POSITION_RAD = 2e-4           # the carrier phase (radians) the fitted apparent positions may be off by (deg='auto')
+
+
+def _distortion_auto(ant, nx, ny, spx, spy, e1, e2, weights, n, kr):
+    """_distortion with deg='auto': the apparent positions on a grid of 2 n - 1 points a side, the fit on its every
+    other point (_distortion's grid), checked on all of them."""
+    ant = np.asarray(ant, np.float64)
+    r0 = np.linalg.norm(ant, axis=1)
+    u = ant / r0[:, None]
+    ur = -(u @ e2)
+    w = np.sqrt(np.ones(len(ant)) if weights is None else np.asarray(weights, np.float64))
+    pinv = np.linalg.pinv(np.stack([(u @ e1) / ur, -np.ones(len(ant))], 1) * w[:, None]) * w
+    m = 2 * n - 1
+    xs, ys = np.linspace(-nx / 2.0, nx / 2.0, m) * spx, np.linspace(-ny / 2.0, ny / 2.0, m) * spy
+    X, Y = (v.ravel() for v in np.meshgrid(xs, ys, indexing='ij'))
+    # |p - a| - |a| = (|p|^2 - 2 p.a) / (|p - a| + |a|), by a matrix product: exact to 1e-10 m at orbital ranges
+    pts = X[:, None] * e1 + Y[:, None] * e2
+    num = (pts * pts).sum(1)[:, None] - 2.0 * (pts @ ant.T)
+    g = -(num / (np.sqrt(np.maximum(r0[None, :] ** 2 + num, 0.0)) + r0[None, :])) / ur[None, :]
+    xa, ya = g @ pinv[0], g @ pinv[1]
+    fit = (np.arange(m)[:, None] % 2 == 0) & (np.arange(m)[None, :] % 2 == 0)
+    fit = fit.ravel()
+    sx, sy = nx / 2.0 * spx, ny / 2.0 * spy
+    tol = POSITION_RAD / float(kr)
+    for deg in range(3, 8):
+        powers = [(a, b) for a in range(deg + 1) for b in range(deg + 1 - a)]
+        B = np.stack([(X / sx) ** a * (Y / sy) ** b for a, b in powers], 1)
+        cx = np.linalg.lstsq(B[fit], (xa - X)[fit], rcond=None)[0]
+        cy = np.linalg.lstsq(B[fit], (ya - Y)[fit], rcond=None)[0]
+        ex, ey = B @ cx - (xa - X), B @ cy - (ya - Y)
+        if max(np.abs(ex).max(), np.abs(ey).max()) <= tol:
+            break
+    rms = (float(np.sqrt(np.mean(ex[fit] ** 2)) / spx), float(np.sqrt(np.mean(ey[fit] ** 2)) / spy))
+    return dict(cx=cx, cy=cy, powers=powers, sx=sx, sy=sy, rms_px=rms, deg=deg,
+                max_err_m=(float(np.abs(ex).max()), float(np.abs(ey).max())),
                 max_shift_px=(float(np.abs(xa - X).max() / spx), float(np.abs(ya - Y).max() / spy)))
 
 
@@ -554,13 +664,14 @@ def _places(t):
 
 
 def _geometry(ant, fmin, df, K, nx, ny, spx, spy, e1, e2, correct, ov=OVERSAMPLE, window=True, warn=False,
-              support='union', fft=None, raster=None):
+              support='union', fft=None, raster=None, read=None, poly=3, edge=0):
     """The float64 setup of the quick look's polar format for a cut history: the raster, the two gates, the
     resampling positions and the distortion model. e1, e2: the picture's axes, any pair that spans its plane with
     e2 away from the radar (a slant plane along the line of sight, the ground plane along the ground range): the
     raster's wavenumbers are the components of the samples' along them. fft: the gates' transform length for n
     samples; raster: the raster's period for n samples (fft's when None), whose image transform is ov times as long
-    when correct."""
+    when correct. read: the final read's (kernel, taps, beta) (_read's), the 6-tap Lanczos read when None. poly:
+    the displacement polynomial's degree, or 'auto' (_distortion)."""
     P = len(ant)
     fs = fft or _fft_size                           # the transform lengths (a TPU takes its own: _fft_tpu)
     fr = raster or fs
@@ -591,7 +702,8 @@ def _geometry(ant, fmin, df, K, nx, ny, spx, spy, e1, e2, correct, ov=OVERSAMPLE
     Hx, Hy = 0.5 * nx * spx, 0.5 * ny * spy
     # where polar format puts the scatterers (a few hundred pulses give the fit)
     sub = np.unique(np.round(np.linspace(0, P - 1, min(P, 257))).astype(int))
-    dist = _distortion(ant[sub], nx, ny, spx, spy, e1, e2, _taylor(P)[sub] if window else None)
+    dist = _distortion(ant[sub], nx, ny, spx, spy, e1, e2, _taylor(P)[sub] if window else None, deg=poly,
+                       kr=4 * math.pi * (fmin + (K - 1) * df) / C)
     shx, shy = (float(v) for v in (dist['max_shift_px'][0] * spx, dist['max_shift_px'][1] * spy))
     # the gates. Range: the slant delays of the picture's points, exactly, over the aperture, with the displacement
     # (an uncorrected picture shows points from that far outside) and a pixel; azimuth: the picture's extent with
@@ -644,6 +756,10 @@ def _geometry(ant, fmin, df, K, nx, ny, spx, spy, e1, e2, correct, ov=OVERSAMPLE
                            f'the central {nfy} are kept, so the range resolution is limited by the pixel spacing')
         kr_min += ((nkr - nfy) // 2) * dkr
         nkr = nfy
+    if edge and jlo is None and support == 'union':
+        e = int(min(edge, max(0, (nfy - nkr) // 2)))
+        kr_min -= e * dkr
+        nkr += 2 * e
     kr = kr_min + dkr * np.arange(nkr)
     kr_max = kr[-1]
     if jlo is None:
@@ -651,6 +767,10 @@ def _geometry(ant, fmin, df, K, nx, ny, spx, spy, e1, e2, correct, ov=OVERSAMPLE
         kref = kr_min if support == 'inscribed' else kr_max          # the azimuth band common to the rows, or the widest
         ka_lo, ka_hi = kref * t.min(), kref * t.max()
     nka = int((ka_hi - ka_lo) / dka) + 1
+    if edge and support == 'union':
+        e = int(min(edge, max(0, (nfx - nka) // 2)))
+        ka_lo -= e * dka
+        nka += 2 * e
     if nka > nfx:
         if warn and nka > 1.03 * nfx:
             _warnings.warn(f'polar format: the azimuth band of the aperture ({nka} samples) exceeds the {nfx}-sample '
@@ -701,7 +821,8 @@ def _geometry(ant, fmin, df, K, nx, ny, spx, spy, e1, e2, correct, ov=OVERSAMPLE
                 ka_lo=ka_lo, nka=nka, kr=kr, k0=k0, Kf=Kf, Nr=Nr, bin_r=bin_r, Er=Er, gy=gy, alpha=alpha, beta=beta,
                 p0=p0, Pf=Pf, Na=Na, bin_a=bin_a, bins_a=bins_a, Ex=Ex, gx=gx, qtab=qtab, tg0=float(tg[0]), tg_inv=float(4 / dts),
                 wk=wk, wp=wp, gain=gain, dist=dist, shift=(shx, shy), ov=ov, t=t, dts=dts, nwin=nwin, jlo=jlo, hy=hy,
-                shear=shear, Pp=Pp, place=place.astype(np.int32) if Pp > P else None)
+                shear=shear, Pp=Pp, place=place.astype(np.int32) if Pp > P else None,
+                read=tuple(read) if read is not None else ('lanczos', LANCZOS, None))
 
 
 def _corner_error(ant, fmin, df, K, nx, ny, spx, spy, e1, e2, window=True):
@@ -763,11 +884,38 @@ def _fold(B, n, origin):
     return Z
 
 
-def _pfa_cpu(S, g, window, correct, complex_image, timing):
+def _shared_profiles(S, g, window):
+    """The range profiles every tile of subimage polar format can share (_pfa_cpu's shared=): the history weighted
+    along frequency (g's wk and the window, which do not depend on the tile), padded to the transform of g's Kf with
+    the band at its middle, and transformed -> dict(prof [P, Kf] complex64, Kf, k0). Each tile's gate then reads them
+    shifted by its reference phase (ql_shared_gate), in place of weighting, padding and transforming the history
+    itself."""
+    import ctypes
+    import scipy.fft as sf
+    lib = _lib()
+    P, K, Kf = S.shape[0], S.shape[1], g['Kf']
+    k0 = (Kf - K) // 2
+    wk = np.ascontiguousarray(g['wk'] * (_taylor(K) if window else 1.0), np.float32)
+    one = np.ones(P, np.float32)
+    prof = np.empty((P, Kf), np.complex64)
+
+    def rows(sl):
+        n = sl.stop - sl.start
+        at = lambda a: ctypes.c_void_p(a.ctypes.data + sl.start * a.strides[0])
+        lib.ql_weight_pad(at(S), n, K, wk.ctypes.data_as(ctypes.c_void_p), at(one), k0, Kf, at(prof))
+        prof[sl] = sf.ifft(prof[sl], axis=1, overwrite_x=True)
+    _blocks(rows, P, int(max(1, min(64, (1 << 21) // (8 * Kf)))))
+    return dict(prof=prof, Kf=int(Kf), k0=int(k0))
+
+
+def _pfa_cpu(S, g, window, correct, complex_image, timing, phase=None, shared=None):
     """The quick look's polar format on the host -> the image, range-major [ny, nx]: complex64 with backprojection's
     phase (complex_image) or the amplitude (float32). The passes over the arrays are fused and run on all cores:
     NumPy's products in row blocks on the pool, scipy's transforms with its workers, the kernels with their own
-    threads."""
+    threads. phase: (ph0, ph1) [P] in cycles, a reference phase exp(2 pi j (ph0 + k ph1)) of sample k applied with
+    the weights (ql_weight_phase), S left as it is (subimage polar format forms every tile from one history).
+    shared: _shared_profiles' range profiles (with a phase, on g's Kf): the range stage gates them, shifted by the
+    phase, in place of the history."""
     import ctypes
     import scipy.fft as sf
     lib = _lib()
@@ -790,11 +938,38 @@ def _pfa_cpu(S, g, window, correct, complex_image, timing):
     alpha, beta = np.ascontiguousarray(g['alpha'], np.float64), np.ascontiguousarray(g['beta'], np.float64)
     nwin, jlo = g['nwin'], g['jlo']                       # a pulse's rows of the raster (all of them, or its own)
     A = np.empty((P, nwin), np.complex64)
+    if phase is not None:
+        ph0, ph1 = (np.ascontiguousarray(v, np.float64) for v in phase)
+
+    if shared is not None and (phase is None or shared['Kf'] != Kf or Nr > Kf):
+        shared = None
+    if shared is not None:
+        # each pulse's profile moves by ph1 Kf bins: m its nearest integer, eps the rest; the pulse's weight and
+        # the phase's constant part in c; the gated spectrum read where the tile's own band lies in Kf
+        sh = ph1 * Kf
+        m_sh = np.rint(sh).astype(np.int64)
+        eps = np.ascontiguousarray(sh - m_sh)
+        cw = (wp * np.exp(2j * np.pi * ((ph0 - shared['k0'] * ph1) % 1.0))).astype(np.complex64)
+        alpha = np.ascontiguousarray(alpha + (shared['k0'] - k0) * (Nr / Kf))
+        prof0 = shared['prof']
 
     def rows(sl):
         n = sl.stop - sl.start
+        if shared is not None:
+            gate = np.empty((n, Nr), np.complex64)
+            lib.ql_shared_gate(at(prof0, sl.start), n, Kf, Nr, pos, neg, at(m_sh, sl.start), at(eps, sl.start),
+                               at(cw, sl.start), float(g['Er']), float(g['gy']), float(g['bin_r']), ptr(gate))
+            G = sf.fft(gate, axis=1, overwrite_x=True)
+            lib.ql_ramp(ptr(G), n, Nr, at(eps, sl.start))
+            lib.ql_resample_rows(ptr(G), n, Nr, at(alpha, sl.start), at(beta, sl.start), nwin, ptr(tab), PHASES,
+                                 at(A, sl.start), 1)
+            return
         buf = np.empty((n, Kf), np.complex64)
-        lib.ql_weight_pad(at(S, sl.start), n, K, ptr(wk), at(wp, sl.start), k0, Kf, ptr(buf))
+        if phase is None:
+            lib.ql_weight_pad(at(S, sl.start), n, K, ptr(wk), at(wp, sl.start), k0, Kf, ptr(buf))
+        else:
+            lib.ql_weight_phase(at(S, sl.start), n, K, ptr(wk), at(wp, sl.start), at(ph0, sl.start), at(ph1, sl.start),
+                                k0, Kf, ptr(buf))
         prof = sf.ifft(buf, axis=1, overwrite_x=True)
         gate = np.empty((n, Nr), np.complex64) if Nr <= Kf else np.zeros((n, Nr), np.complex64)
         np.multiply(prof[:, :pos], tap_r[:pos], out=gate[:, :pos])
@@ -903,14 +1078,15 @@ def _pfa_cpu(S, g, window, correct, complex_image, timing):
     F1 = sf.ifft(Z, axis=1, workers=W, overwrite_x=True)                   # [nka, Ny2]: range done
     del Z
     timing['range transform'] = timing.get('range transform', 0.0) + time.perf_counter() - t0
-    ltab = _polyphase('lanczos', LANCZOS, PHASES)
+    lt = g['read'][1]                                                       # the final read's taps (at most 8)
+    ltab = _read_table(g)
     ltab16 = np.zeros((PHASES + 1, 16), np.float32)                         # each weight for a sample's two parts
-    ltab16[:, 0:2 * LANCZOS:2] = ltab16[:, 1:2 * LANCZOS:2] = ltab
+    ltab16[:, 0:2 * lt:2] = ltab16[:, 1:2 * lt:2] = ltab
     cx, cy = np.ascontiguousarray(dist['cx'], np.float64), np.ascontiguousarray(dist['cy'], np.float64)
     pw = np.ascontiguousarray(np.asarray(dist['powers'], np.int32).ravel())
     deg = max(a + b for a, b in dist['powers'])
     kr_c, ka_c = g['kr_min'] + hy * g['dkr'], g['ka_lo'] + hx * g['dka']
-    msy = int(math.ceil(g['shift'][1] / g['spy'])) * ov + LANCZOS + 2
+    msy = int(math.ceil(g['shift'][1] / g['spy'])) * ov + lt + 2
     bw = int(max(16, min(ny, (128 << 20) // (8 * Nx2 * ov))))               # range pixels per block
     rb = int(max(1, (1 << 18) // Nx2))
     tt = [0.0, 0.0]
@@ -933,7 +1109,7 @@ def _pfa_cpu(S, g, window, correct, complex_image, timing):
         t2 = time.perf_counter()
         lib.ql_gather(ptr(base), span, Nx2, Nx2, Ny2, rb0, 0, nx, n, 0, jb, nx, ny, float(g['spx']),
                       float(g['spy']), float(ov), float(dist['sx']), float(dist['sy']), ptr(cx), ptr(cy), ptr(pw),
-                      len(cx), deg, float(kr_c), float(ka_c), 1, 1.0, LANCZOS, ptr(ltab), ptr(ltab16), PHASES,
+                      len(cx), deg, float(kr_c), float(ka_c), 1, 1.0, lt, ptr(ltab), ptr(ltab16), PHASES,
                       0 if complex_image else 1, ctypes.c_void_p(out.ctypes.data + jb * out.strides[0]), nx,
                       float(g['shear'] * g['spy'] / g['spx']))
         del base
@@ -956,7 +1132,8 @@ def _abs(img, scale):
 
 
 def _pfa(S, ant, fmin, df, nx, ny, spx, spy, e1, e2, *, correct=True, window=True, backend='cpu', complex_image=True,
-         timing=None, info=None, warn=False, support='union', scale=None, layout='range', phase=None, keep=False):
+         timing=None, info=None, warn=False, support='union', scale=None, layout='range', phase=None, keep=False,
+         read=None, borrowed=False, shared=None, poly=None, edge=None):
     """The quick look's polar format of a history S [P, K] referenced to |ant| on the grid of form_image (e2 along
     the mid-aperture line of sight, away from the radar) -> the image [nx, ny]: complex64 as backprojection gives
     it, or its amplitude (float32, complex_image False); a NumPy array, or a CuPy array for backend 'cuda'.
@@ -967,7 +1144,14 @@ def _pfa(S, ant, fmin, df, nx, ny, spx, spy, e1, e2, *, correct=True, window=Tru
     [nx, ny] array (form_image's); 'formed' the range-major array itself, [ny, nx]. phase: (ph0, ph1) [P] float64 in cycles, a phase exp(2 pi j (ph0 + k ph1)) still to
     be given to sample k of each pulse (the quick look's reference to the grid center): the device applies it with
     the weights, the host in a pass of its own. keep: on the jax and tpu backends the amplitude image stays on the
-    device and is returned as a JAX array (the complex image always comes to the host)."""
+    device and is returned as a JAX array (the complex image always comes to the host). read: the final read,
+    _read's (kernel, taps, padding, beta), the 6-tap Lanczos read on a padding of 2 when None; given, the raster
+    also reaches EDGE samples past the band's edges and the displacement polynomial takes its degree from the fit
+    (_distortion's 'auto'), as form_image's polar format has it. poly, edge: the polynomial's degree (or 'auto')
+    and the raster's reach past the band (samples) in place of those defaults (a cubic and none without a read:
+    the quick look's). borrowed: S is the
+    caller's and is left as it is (on the cpu backend the phase is then applied with the weights, not in place).
+    shared: on the cpu backend, _shared_profiles' range profiles of S, which the range stage then gates in place of S."""
     timing = {} if timing is None else timing
     t0 = time.perf_counter()
     e1, e2 = np.asarray(e1, np.float64), np.asarray(e2, np.float64)
@@ -981,21 +1165,29 @@ def _pfa(S, ant, fmin, df, nx, ny, spx, spy, e1, e2, *, correct=True, window=Tru
         import jax
         fft = _fft_tpu if jax.devices()[0].platform == 'tpu' else None
     lengths = _cuda_lengths(correct) if backend == 'cuda' else dict(fft=fft)
+    rd = dict(poly=('auto' if read is not None else 3) if poly is None else poly,
+              edge=(EDGE if read is not None else 0) if edge is None else int(edge))
+    if read is not None:
+        rd.update(ov=int(read[2]), read=(read[0], int(read[1]), read[3]))
     g = _geometry(ant, float(fmin), float(df), box[0].shape[1], int(nx), int(ny), float(spx), float(spy), e1, e2, correct,
-                  window=bool(window), warn=warn, support=support, **lengths)
+                  window=bool(window), warn=warn, support=support, **lengths, **rd)
     timing['geometry'] = timing.get('geometry', 0.0) + time.perf_counter() - t0
     info = {} if info is None else info
     info.update(shift_px=g['dist']['max_shift_px'], fit_rms_px=g['dist']['rms_px'], raster=(g['nkr'], g['nka']),
+                poly_deg=max(a + b for a, b in g['dist']['powers']),
                 fft=(g['nfy'], g['nfx']), range_gate=(g['Kf'], g['Nr']), azimuth_gate=(g['Pf'], g['Na']), dts=g['dts'])
     if callable(scale):
         scale = scale(g)
     if scale is not None:
         g['gain'] = g['gain'] * float(scale)
     if backend == 'cuda':
-        img = _pfa_cuda(box, g, window, correct, complex_image, timing, phase, info)
+        img = _pfa_cuda(box, g, window, correct, complex_image, timing, phase, info, shared)
     elif backend in ('jax', 'tpu'):
         from . import quick_jax
         img = quick_jax.pfa(box, g, window, correct, complex_image, timing, phase, info, keep)
+    elif borrowed:
+        img = _pfa_cpu(np.ascontiguousarray(box[0], np.complex64), g, window, correct, complex_image, timing, phase,
+                       shared)
     else:
         box[0] = np.ascontiguousarray(box[0], np.complex64)
         if phase is not None:
@@ -1172,6 +1364,40 @@ extern "C" __global__ void ql_weight(const void* S, const float* amp, const floa
     } else v = make_float2(w * s.x, w * s.y);
   }
   out[(long)r * Kf + kk] = v;
+}
+// Subimage polar format's range gate from range profiles shared by the tiles (quicklook_cpu.cpp's ql_shared_gate):
+// out [n, Nr] = c[r] prof[r, (b + m[r]) mod Kf] taper(|b - eps[r]| bin), b the signed bin of output i, 0 between
+extern "C" __global__ void ql_sgate(const float2* prof, const long long* m, const double* eps, const float2* c, int Kf,
+                                    int Nr, double edge, double guard, double bin, int r0, int nr, float2* out) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x, r = blockIdx.y;
+  if (i >= Nr || r >= nr) return;
+  const int keep = min(Nr, Kf), pos = keep - keep / 2, neg = keep / 2;
+  float2 v = make_float2(0.f, 0.f);
+  if (i < pos || i >= Nr - neg) {
+    const int b = i < pos ? i : i - Nr;
+    const double d = fabs((double)b - eps[r]) * bin;
+    const float w = d <= edge ? 1.f : (d >= edge + guard ? 0.f : (float)(0.5 + 0.5 * cos((d - edge) * (3.141592653589793 / guard))));
+    if (w != 0.f) {
+      long long j = ((long long)b + m[r]) % Kf;
+      if (j < 0) j += Kf;
+      const float2 p = prof[(long)r * Kf + j], cc = c[r];
+      const float pr = p.x * w, pi = p.y * w;
+      v = make_float2(pr * cc.x - pi * cc.y, pr * cc.y + pi * cc.x);
+    }
+  }
+  out[(long)r * Nr + i] = v;
+}
+// out [n, N] *= exp(2 pi j i eps[r] / N), in place (ql_ramp of quicklook_cpu.cpp)
+extern "C" __global__ void ql_sramp(const double* eps, int N, int r0, int nr, float2* out) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x, r = blockIdx.y;
+  if (i >= N || r >= nr) return;
+  double t = (double)i * eps[r] / N;
+  t -= floor(t);
+  double sn, cs;
+  sincospi(2.0 * t, &sn, &cs);
+  const long o = (long)r * N + i;
+  const float2 v = out[o];
+  out[o] = make_float2((float)(v.x * cs - v.y * sn), (float)(v.x * sn + v.y * cs));
 }
 // An array [R, C] of the stages that is kept on the host, as a stage reads it on the device. The stage that makes it
 // sends it down in blocks of nb rows, each turned (ql_turn: [C, rows of the block]), and the next stage, which
@@ -1498,24 +1724,61 @@ def _cuda_room(g, correct, complex_image):
     return budget, blk, plan
 
 
-def _cuda(npow=10, deg=3):
+def _cuda(npow=10, deg=3, ltaps=LANCZOS):
     """The CUDA kernels and tables of the quick look, compiled and loaded once a process (and once more for a
-    distortion polynomial of another length or degree than the usual): dict of the kernels by name and the tables
-    'kaiser' and 'lanczos'."""
-    key = ('module', npow, deg)
+    distortion polynomial of another length or degree than the usual, or a final read of another tap count):
+    dict of the kernels by name and the tables 'kaiser' and 'lanczos' (the 6-tap read's; _cuda_read gives
+    another read's)."""
+    key = ('module', npow, deg, ltaps)
     if key not in _CUDA:
         import cupy as cp
         from . import pfa2
-        mod = cp.RawModule(code=_CUDA_SRC, options=(f'-DTAPS={TAPS}', f'-DTABN={pfa2.TABN}', f'-DLTAPS={LANCZOS}',
+        mod = cp.RawModule(code=_CUDA_SRC, options=(f'-DTAPS={TAPS}', f'-DTABN={pfa2.TABN}', f'-DLTAPS={ltaps}',
                                                     f'-DNPOW={npow}', f'-DDEG={deg}', f'-DQTAB={PHASES}'))
         k = {n: mod.get_function('ql_' + n) for n in ('weight', 'rgate', 'pulses', 'agate', 'resample_az', 'place',
-                                                       'aplace', 'cut', 'gather', 'turn')}
+                                                       'aplace', 'cut', 'gather', 'turn', 'sgate', 'sramp')}
         if 'kaiser' not in _CUDA:
             _CUDA['kaiser'] = cp.asarray(pfa2.kernel_table(TAPS, KAISER))
             _CUDA['lanczos'] = cp.asarray(_polyphase('lanczos', LANCZOS, PHASES))
             _CUDA['rows'] = pfa2._resample_kernels(TAPS)[0]
         k.update(kaiser=_CUDA['kaiser'], lanczos=_CUDA['lanczos'], rows=_CUDA['rows'])
         _CUDA[key] = k
+    return _CUDA[key]
+
+
+def _cuda_shared_profiles(S, g, window):
+    """_shared_profiles on the device: S [P, K] a CuPy array -> dict(prof [P, Kf] CuPy complex64, Kf, k0), the
+    profiles of the history weighted along frequency, its band in the middle of Kf, unnormalised (cuFFT's inverse:
+    the tiles' gate takes the 1 / Kf)."""
+    import cupy as cp
+    from . import _xp
+    kern = _cuda()
+    P, K, Kf = S.shape[0], S.shape[1], int(g['Kf'])
+    k0 = (Kf - K) // 2
+    wk = cp.asarray((g['wk'] * (_taylor(K) if window else 1.0)).astype(np.float32))
+    one, z64 = cp.ones(P, cp.float32), cp.zeros(1, cp.float64)
+    prof = cp.empty((P, Kf), np.complex64)
+    nb = int(max(1, min(P, 32768, _xp.cuda_block() // max(16 * Kf, 1))))
+    plans = {}
+    for r in range(0, P, nb):
+        n = min(nb, P - r)
+        kern['weight']((-(-Kf // 256), n), (256,), (S[r:r + n], cp.zeros(1, cp.float32), wk, one[r:r + n], z64, z64,
+                                                     np.int32(0), np.int32(0), np.int32(0), np.int32(K), np.int32(k0),
+                                                     np.int32(Kf), np.int32(0), np.int32(0), np.int32(n), prof[r:r + n]))
+        _cuda_fft(prof[r:r + n], True, plans, cp.cuda.get_current_stream().synchronize)
+    cp.cuda.get_current_stream().synchronize()
+    _cuda_release(plans)
+    return dict(prof=prof, Kf=Kf, k0=int(k0))
+
+
+def _cuda_read(g):
+    """The weight table of a geometry's final read on the device (kept per read; after _cuda has run)."""
+    if g['read'] == ('lanczos', LANCZOS, None):
+        return _CUDA['lanczos']
+    key = ('read',) + tuple(g['read'])
+    if key not in _CUDA:
+        import cupy as cp
+        _CUDA[key] = cp.asarray(_read_table(g))
     return _CUDA[key]
 
 
@@ -1724,7 +1987,7 @@ class _Kept:
                 hi.astype(np.int32), int(n.sum()))
 
 
-def _pfa_cuda(S, g, window, correct, complex_image, timing, phase=None, info=None):
+def _pfa_cuda(S, g, window, correct, complex_image, timing, phase=None, info=None, shared=None):
     """The quick look's polar format on a GPU -> the image, range-major [ny, nx]: a CuPy array, or a NumPy array
     where the picture does not fit on the device beside the arrays that form it. S: the history, a host array, a
     CuPy array, or the samples left in the file (io.RawSignal: they go up as the file holds them, half the bytes of
@@ -1738,12 +2001,14 @@ def _pfa_cuda(S, g, window, correct, complex_image, timing, phase=None, info=Non
     phase: (ph0, ph1) [P] float64, a reference phase exp(2 pi j (ph0 + k ph1)) of pulse p's sample k that the
     device applies with the weights. timing: the stages' seconds; with timing['detail'] a dict, the device is
     brought to completion after every step and the steps' seconds are added to it (the steps then do not overlap,
-    so their sum is longer than the call), and info['crossings'] holds the link's own rates."""
+    so their sum is longer than the call), and info['crossings'] holds the link's own rates. shared:
+    _cuda_shared_profiles' range profiles (with a phase, on g's Kf), which the range stage then gates, shifted by
+    the phase, in place of the history (ql_sgate, ql_sramp)."""
     import threading
     from concurrent.futures import Future
     import cupy as cp
     powers = g['dist']['powers']
-    kern = _cuda(len(powers), max(a + b for a, b in powers))
+    kern = _cuda(len(powers), max(a + b for a, b in powers), g['read'][1])
     S = S.pop() if isinstance(S, list) else S
     P, K, Kf, Nr, k0 = g['P'], g['K'], g['Kf'], g['Nr'], g['k0']
     nkr, nka, nfy, nfx, nx, ny = g['nkr'], g['nka'], g['nfy'], g['nfx'], g['nx'], g['ny']
@@ -1909,6 +2174,20 @@ def _pfa_cuda(S, g, window, correct, complex_image, timing, phase=None, info=Non
     scale_p = S.scale() if raw else None
     amp = cp.zeros(1, cp.float32) if scale_p is None else cp.asarray(np.ascontiguousarray(scale_p, f32))
     conj = i32(bool(raw and S.conj))
+    if shared is not None and (phase is None or shared['Kf'] != Kf or Nr > Kf or raw or not plan['A']):
+        shared = None
+    if shared is not None:
+        # each pulse's profile moves by ph1 Kf bins (_pfa_cpu's shared gate): m, eps, and the weight with the phase's
+        # constant part and cuFFT's 1 / Kf; the spectrum read where the tile's own band lies in Kf
+        ph1h = np.asarray(phase[1], f64)
+        sh = ph1h * Kf
+        m_h = np.rint(sh)
+        s_m, s_eps = cp.asarray(m_h.astype(np.int64)), cp.asarray(np.ascontiguousarray(sh - m_h))
+        cw = (g['wp'] * (_taylor(P) if window else 1.0) / Kf) * np.exp(2j * np.pi * ((np.asarray(phase[0], f64) - shared['k0'] * ph1h) % 1.0))
+        s_c = cp.asarray(cw.astype(np.complex64))
+        alpha = cp.asarray((g['alpha'] + (shared['k0'] - k0) * (Nr / Kf)).astype(np.float32))
+        prof0 = shared['prof']
+        staged = False
     t0 = lap('kernels', t0)
     # 1. range, a block of pulses at a time: each pulse on its rows of the raster (all of them, or its own)
     nwin, jlo = g['nwin'], g['jlo']
@@ -1935,6 +2214,19 @@ def _pfa_cuda(S, g, window, correct, complex_image, timing, phase=None, info=Non
     def work(i):
         r, n = blocks[i]
         t1 = time.perf_counter()
+        if shared is not None:
+            gate = cp.empty((n, Nr), c64)
+            run('sgate', Nr, n, 0, (prof0[r:r + n], s_m[r:r + n], s_eps[r:r + n], s_c[r:r + n], i32(Kf), i32(Nr),
+                                    f64(g['Er']), f64(g['gy']), f64(g['bin_r'])), gate)
+            t1 = step('range gate', t1)
+            fft(gate)
+            run('sramp', Nr, n, 0, (s_eps[r:r + n], i32(Nr)), gate)
+            t1 = step('range transforms', t1)
+            kern['rows']((-(-nwin // 128), n), (128,), (gate, i32(n), i32(Nr), alpha[r:r + n], beta[r:r + n], i32(nwin), tab,
+                                                        A[r:r + n]))
+            del gate
+            step('range resampling', t1)
+            return
         buf = cp.empty((n, Kf), c64)
         if toa:
             # the delay samples as complex64 (byte order, the pulses' scales with the transform's 1 / Nt, the
@@ -2090,7 +2382,8 @@ def _pfa_cuda(S, g, window, correct, complex_image, timing, phase=None, info=Non
         kr_c, ka_c = g['kr_min'] + hy * g['dkr'], g['ka_lo'] + hx * g['dka']
         shear = float(g['shear'] * g['spy'] / g['spx'] * ovx / ovy)          # columns of the transform per row
         # the transform's rows a block of pixels reads: theirs, the displacement and the kernel's half
-        msy = int(math.ceil(g['shift'][1] / g['spy'] * ovy)) + LANCZOS + 2
+        msy = int(math.ceil(g['shift'][1] / g['spy'] * ovy)) + g['read'][1] + 2
+        ltab = _cuda_read(g)
         bw = rows_of(ny, per, 16)
         blocks = [(jb, min(bw, ny - jb)) for jb in range(0, ny, bw)]
         bins = [(max(0, Ny // 2 + math.floor(ovy * (jb - ny / 2)) - msy), min(Ny, Ny // 2 + math.ceil(ovy * (jb + n - ny / 2)) + msy))
@@ -2123,7 +2416,7 @@ def _pfa_cuda(S, g, window, correct, complex_image, timing, phase=None, info=Non
             kern['gather']((-(-nx // 128), n), (128,),
                            (Z, i32(span), i32(Nx), i32(Ny), i32(rb0), i32(n), i32(jb), i32(nx), i32(ny), f64(g['spx']),
                             f64(g['spy']), f64(ovx), f64(ovy), f64(dist['sx']), f64(dist['sy']), d_cx, d_cy, d_pw, f64(kr_c), f64(ka_c),
-                            f64(shear), kern['lanczos'], i32(0 if complex_image else 1), np.float32(1.0), ob))
+                            f64(shear), ltab, i32(0 if complex_image else 1), np.float32(1.0), ob))
         else:
             run('cut', nx, n, jb, (Z, cy[jb:jb + n], cx, i32(Nx), i32(nx), i32(0 if complex_image else 1)), ob)
         step('read at the apparent positions' if correct else 'picture', t1)

@@ -37,6 +37,14 @@ JAX program) and nothing else. For the JAX program of 0.3.0 (FASTSAR_PFA_PROGRAM
 the scene kept free of wrap-around: 300 m suits orbital scenes of a few kilometers and must be smaller for small
 simulated scenes.
 
+pfa_subimages: polar format with its wavefront curvature corrected (fastsar._subimage): None (default) forms the
+picture about the scene reference point, as before; 'auto' forms it in the fewest tiles that hold the residual
+curvature to _subimage.CURVATURE_DB at every tile's worst corner; a count k or a pair (kx, ky) of tiles along e1 and
+e2. Each tile is formed about its own center and the tiles are blended at their seams. pfa_read: the read of the
+corrected image at the scatterers' apparent positions: 'lanczos' (6-tap Lanczos on a padding of 2, the default of
+a single picture), 'kaiser' (8-tap Kaiser-windowed sinc on the same padding, the default with pfa_subimages) or a
+tuple (kernel, taps, padding) of quick._read's.
+
 Precision: 'float32' (default), 'float16' (CUDA: float16 storage throughout with float32 accumulation; JAX: float16
 throughout), 'single-pass' (TPU: one bfloat16 pass per product, what the matrix unit does by itself), 'three-pass'
 (TPU: float32-class accuracy). On the TPU 'float32' means three-pass.
@@ -1076,9 +1084,10 @@ class _MosaicFormer(ImageFormer):
 
 def form_image(S, ant, fmin, df, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), *, algorithm='ffbp',
                backend='auto', precision='float32', window=True, T='auto', levels=None, pmax=0.4, pfa_guard=300.0, pfa_support='union', target_db=-40.0,
-               ref=None, interp=None, upsample=None, center=None, range_gate='auto'):
+               ref=None, interp=None, upsample=None, center=None, range_gate='auto', pfa_subimages=None, pfa_read=None):
     """Form the complex image [nx, ny] (complex64). See the module docstring for the arguments. precision, T, levels,
-    pmax, target_db and range_gate (ImageFormer's) apply to factorized backprojection, pfa_guard and pfa_support to polar format, and interp ('cubic' or
+    pmax, target_db and range_gate (ImageFormer's) apply to factorized backprojection, pfa_guard, pfa_support,
+    pfa_subimages and pfa_read to polar format, and interp ('cubic' or
     'linear'), upsample and center to exact backprojection (algorithm='bp'; see ExactFormer). For more than one
     image of the same geometry, build an ImageFormer (or ExactFormer) once and call it; this function sets one up
     on every call."""
@@ -1088,6 +1097,15 @@ def form_image(S, ant, fmin, df, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
         for n, v in (('interp', interp), ('upsample', upsample), ('center', center)):
             if v is not None:
                 raise ValueError(f"{n} applies to exact backprojection (algorithm='bp'), not to algorithm={algorithm!r}")
+    if algorithm != 'pfa':
+        for n, v in (('pfa_subimages', pfa_subimages), ('pfa_read', pfa_read)):
+            if v is not None:
+                raise ValueError(f"{n} applies to polar format (algorithm='pfa'), not to algorithm={algorithm!r}")
+    else:
+        from . import _subimage, quick
+        pfa_subimages = _subimage.tiles_arg(pfa_subimages)
+        if pfa_read is not None:
+            quick._read(pfa_read)                     # checked before any work
     # the formers scan S for NaN and inf themselves; polar format is checked here (its stages on their own threads)
     S = np.asarray(S)
     how = _pfa_stages(backend, pfa_support, S.size) if algorithm == 'pfa' else None
@@ -1107,7 +1125,11 @@ def form_image(S, ant, fmin, df, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
             S = rereference(S, float(fmin), float(df), np.asarray(ref, np.float64) - np.linalg.norm(col.ant, axis=1))
         e1, e2 = np.asarray(e1, np.float64), np.asarray(e2, np.float64)
         if how is not None:
-            return _pfa_staged(S, col, nx, ny, spx, spy, e1, e2, pfa_guard, window, pfa_support, how)
+            return _pfa_staged(S, col, nx, ny, spx, spy, e1, e2, pfa_guard, window, pfa_support, how, pfa_subimages,
+                               pfa_read)
+        if pfa_subimages is not None or pfa_read is not None:
+            raise ValueError('pfa_subimages and pfa_read need the stages of polar format; FASTSAR_PFA_PROGRAM=jax '
+                             'selects the program of 0.3.0, which has neither')
         return _pfa(S, col, nx, ny, spx, spy, e1, e2, pfa_guard, window, pfa_support)
     return ImageFormer(ant, fmin, df, S.shape[1], nx, ny, spx, spy, e1, e2, backend=backend, precision=precision,
                        window=window, T=T, levels=levels, pmax=pmax, target_db=target_db, ref=ref,
@@ -1174,7 +1196,8 @@ def _pfa_auto(samples):
     return quick._auto(int(samples))
 
 
-def _pfa_staged(S, col, nx, ny, spx, spy, e1, e2, guard, window, support, backend):
+def _pfa_staged(S, col, nx, ny, spx, spy, e1, e2, guard, window, support, backend, subimages=None, read=None,
+                info=None):
     """Polar format by the stages of fastsar.quick (each pulse gated to the scene's range bins and read at the
     raster's range wavenumbers, each range wavenumber gated to the scene's azimuth extent and read at the raster's
     azimuth wavenumbers at the pulses' own spacing, the padded transforms, the read at the apparent positions): the
@@ -1185,7 +1208,11 @@ def _pfa_staged(S, col, nx, ny, spx, spy, e1, e2, guard, window, support, backen
     of 8 pixels and 3% of the half extent, a raised cosine) lie beyond the picture and its displacement, and the
     raster's periods hold the picture, the displacement and a gate's far edge, so what an edge passes wraps to
     beyond the picture's opposite edge. A scatterer inside a gate's edge leaves its near sidelobes in the far
-    half of the picture, 50 dB below its peak with the Taylor window (tests/test_pfa_paths.py)."""
+    half of the picture, 50 dB below its peak with the Taylor window (tests/test_pfa_paths.py).
+
+    subimages: None, 'auto' or (kx, ky): subimage polar format (fastsar._subimage), every tile at the whole
+    picture's scale (k times the whole picture's |dts|), with the read `read` ('kaiser' when None). info: a dict
+    that receives the layout, the predicted residual curvature and the read."""
     from . import pfa2, quick
     P, K = S.shape
     bad = []
@@ -1199,11 +1226,72 @@ def _pfa_staged(S, col, nx, ny, spx, spy, e1, e2, guard, window, support, backen
     ur = float(-(col.ant[P // 2] / np.linalg.norm(col.ant[P // 2])) @ e2)
     nfx = pfa2._fft_size(nx + int(2 * guard / spx))
     k = 4.0 * (col.fmin + (K // 2) * col.df) * col.df * ur * ur * spx * spy * nfx / 299792458.0 ** 2      # times |dt|
-    info = {}
-    img = quick._pfa(S, col.ant, col.fmin, col.df, nx, ny, spx, spy, e1, e2, correct=True, window=window, backend=backend,
-                     complex_image=True, info=info, warn=True, support=support, scale=lambda g: k * abs(g['dts']),
-                     layout='azimuth')
+    info = {} if info is None else info
+    if subimages is None and read is None:
+        _pfa_ambiguity(col, K, nx, ny, spx, spy, e1, e2, (1, 1))
+        img = quick._pfa(S, col.ant, col.fmin, col.df, nx, ny, spx, spy, e1, e2, correct=True, window=window,
+                         backend=backend, complex_image=True, info=info, warn=True, support=support,
+                         scale=lambda g: k * abs(g['dts']), layout='azimuth', poly='auto', edge=quick.EDGE)
+    else:
+        from . import _subimage
+        rd = quick._read('kaiser' if (read is None and subimages is not None) else read)
+        if subimages == 'auto':
+            subimages, res = _subimage.choose(col.ant, col.fmin, col.df, K, nx, ny, spx, spy, e1, e2, window)
+        elif subimages is not None:
+            res = _subimage.residual(col.ant, col.fmin, col.df, K, nx, ny, spx, spy, e1, e2, *subimages, window)
+        else:
+            subimages, res = (1, 1), None
+        info.update(read=rd[:3], residual_db=None if res is None else res[1])
+        _pfa_ambiguity(col, K, nx, ny, spx, spy, e1, e2, subimages)
+        # the whole picture's |dts| (quick._geometry's, about the scene reference point), for every tile's scale
+        u = col.ant / np.linalg.norm(col.ant, axis=1)[:, None]
+        t = (u @ e1) / -(u @ e2)
+        dts = (t[-1] - t[0]) / int(quick._places(t)[-1])
+        img = _subimage.form(S, col.ant, col.fmin, col.df, nx, ny, spx, spy, e1, e2, tiles=subimages, read=rd,
+                             backend=backend, window=window, support=support, scale=k * abs(dts), info=info)
     return _to_host(img) if type(img).__module__.startswith('cupy') else img
+
+
+def _pfa_unambiguous(ant, f_top, e1, e2):
+    """The pulse train's unambiguous azimuth extent along e1 (m) at the frequency f_top: one period of polar
+    format's azimuth transform along the pulses, 2 pi / (kr |dts|), with kr the range wavenumber of f_top and dts the
+    step of the look angle's tangent from one pulse's place to the next (quick._geometry's Xa): about the wavelength
+    times the range over twice the pulse spacing across the line of sight. inf for a geometry polar format refuses
+    (quick._geometry raises then)."""
+    from . import quick
+    u = ant / np.linalg.norm(ant, axis=1)[:, None]
+    ur = -(u @ e2)
+    if ur.min() <= 0:
+        return np.inf                                # a grid polar format refuses (quick._geometry says why)
+    t = (u @ e1) / ur
+    if not (np.all(np.diff(t) > 0) or np.all(np.diff(t) < 0)):
+        return np.inf
+    dts = abs(t[-1] - t[0]) / max(int(quick._places(t)[-1]), 1)
+    kr = 4 * np.pi * f_top / 299792458.0 * float(ur.max())
+    return 2 * np.pi / (kr * dts)
+
+
+def _pfa_ambiguity(col, K, nx, ny, spx, spy, e1, e2, subimages):
+    """A DataWarning where the azimuth extent polar format forms at once (the whole grid, or a tile's window of the
+    layout subimages = (kx, ky)) exceeds the pulse train's unambiguous azimuth extent at the band's top: the pulses sample the
+    scene too sparsely for that extent, and one polar-format picture wraps its azimuth edges onto each other (the
+    squinted Umbra North Dakota spotlight: 5.0 km tasked against 4.4 km, its outer ring -6 dB against exact
+    backprojection), while backprojection, and tiles whose windows lie within the extent, form what the samples
+    give there."""
+    from . import _subimage
+    ext = _pfa_unambiguous(col.ant, col.fmin + (K - 1) * col.df, e1, e2)
+    if subimages[0] == 1:
+        width, what = nx * spx, f'the grid ({nx} pixels of {spx:.3g} m along e1)'
+    else:
+        w = _subimage.layout(nx, subimages[0])[0]
+        width, what = (w[3] - w[2]) * spx, f"a tile's window ({w[3] - w[2]} pixels of {spx:.3g} m along e1)"
+    if width <= ext:
+        return
+    _warnings.warn(f'polar format: {what} spans {width / 1e3:.2f} km in azimuth, more than the pulse train\'s '
+                   f'unambiguous azimuth extent of {ext / 1e3:.2f} km (the wavelength times the range over twice the '
+                   'pulse spacing, at the top of the band); one polar-format picture wraps its azimuth edges onto each '
+                   "other there. Use pfa_subimages ('auto', or tiles whose windows are narrower than that extent), a "
+                   "smaller grid, or algorithm='ffbp'", _warnings.DataWarning)
 
 
 def _pfa(S, col, nx, ny, spx, spy, e1, e2, guard=300.0, window=True, support='union'):
