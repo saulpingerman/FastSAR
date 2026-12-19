@@ -2455,9 +2455,9 @@ def quicklook(cphd, output=None, *, size=2048, resolution=None, correct=True, re
         tpu backends form by the factorized former instead with FASTSAR_QUICKLOOK_JAX=ffbp, where correct does not
         apply). 'auto'
         takes the path that ends the quick look soonest by a model of each one's time (the AUTO_ constants): the
-        CPU for a small cut (no device is started), a GPU where its time, and in a process that has not started it
-        the start's, is repaid (a time-of-arrival file's cut counts the transforms of its whole vectors), a TPU from
-        AUTO_TPU_SAMPLES on.
+        CPU for a small cut (no device is started), a GPU where the model puts it first, with its start counted in
+        a process that has not started it (a time-of-arrival file's cut counts the transforms of its whole
+        vectors), a TPU from AUTO_TPU_SAMPLES on.
     weighting: 'taylor' (nbar 4, 35 dB, along frequency and along pulses: the default) or 'uniform'.
     looks: n, or (sub-apertures, sub-bands): the picture is the mean power of that many images of the same pixels
         and resolution, formed from runs of pulses and of samples side by side (n by n for one number), for less
