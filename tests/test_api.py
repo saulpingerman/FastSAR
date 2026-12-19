@@ -438,33 +438,144 @@ def test_auto_takes_the_cpu_where_the_cuda_final_stage_cannot(monkeypatch, tmp_p
     assert fastsar.ImageFormer(*args, **GRID, backend='auto').fallback is None
 
 
-@pytest.mark.parametrize('backend', ['jax', pytest.param('cuda', marks=pytest.mark.cuda)])
-def test_float16_overflow_is_formed_again_at_float32(backend, monkeypatch):
-    """A float16 image that overflows the half range (non-finite pixels on the jax and tpu backends; on cuda the
-    former's own ValueError, raised after it scales the history to its whole peak) is formed again at float32 on the
-    same backend, with the same tiles, and former.fallback says so; float32 formers and float16 ones that do not
-    overflow are untouched. The overflow is forced here: a 2024 Capella spotlight met it on a grid of 8192."""
+def _f16_case(backend, **grid):
     c = sim.make_collect(res=0.5, scene=60.0, r0=5e3)
     S = sim.simulate_brute(c, np.array([[3.0, -2.0, 0.0], [-7.0, 4.0, 0.0]]), np.array([1.0, 0.5j])).astype(np.complex64)
     args = (c.ant, c.fmin, c.df, c.K)
-    f16 = fastsar.ImageFormer(*args, **GRID, backend=backend, precision='float16')
+    return S, args, fastsar.ImageFormer(*args, **dict(GRID, **grid), backend=backend, precision='float16')
+
+
+@pytest.mark.parametrize('backend', ['jax', pytest.param('cuda', marks=pytest.mark.cuda)])
+def test_float16_overflow_is_formed_again_at_float32(backend, monkeypatch):
+    """A float16 image that overflows (non-finite pixels: on cuda the former's own test on the device and its
+    ValueError, raised after it scales the history to its whole peak; on jax and tpu the test of the program's parts
+    on the device, _jax_image) is formed again at float32 on the same backend, with the same tiles, and
+    former.fallback says so; float32 formers and float16 ones that do not overflow are untouched. The overflows are
+    forced here, through the device tests themselves: a history near the top of the float32 range (the image times
+    the history's scale overflows: the float32 image does too, and the call returns it), the float16 planes of the
+    jax program made to overflow the half range, and the cuda former's ValueError. A 2024 Capella spotlight met the
+    overflow on a grid of 8192."""
+    S, args, f16 = _f16_case(backend)
     plain = f16(S)
     assert np.isfinite(plain).all() and f16.fallback is None
-    real = fastsar.ImageFormer._form_image
 
-    def overflow(self, S_):
-        if self.precision != 'float16':
-            return real(self, S_)
-        if self.backend == 'cuda':
+    def f32(S_):
+        return fastsar.ImageFormer(*args, **GRID, backend=backend, precision='float32', T=f16.T, levels=f16.levels)(S_)
+    big = S * np.float32(1e36)                       # the image times this scale overflows float32 (its peak is ~3e4)
+    img = f16(big)
+    assert 'formed again at float32' in f16.fallback and not np.isfinite(img).all()
+    assert np.array_equal(img, f32(big), equal_nan=True)
+    ref = f32(S)
+    assert rel_db(plain, ref) < -40                                  # (the float16 image it stands in for)
+    if backend == 'jax':
+        from fastsar import ffbp2
+        real = ffbp2.prepare
+
+        def planes(policy, S_, layout=None):         # the float16 planes past the half range: inf on the device
+            hre, him, scale = real(policy, S_, layout)
+            return (hre * 1e5, him * 1e5, scale) if policy == 'f16' else (hre, him, scale)
+        monkeypatch.setattr(ffbp2, 'prepare', planes)
+    else:
+        real = fastsar.ImageFormer._form_image
+
+        def planes(self, S_):
+            if self.precision != 'float16':
+                return real(self, S_)
             raise ValueError("cuda: the float16 image overflowed the half range (non-finite pixels) with the history "
                              "scaled to its peak; use precision='float32'")
-        return real(self, S_) * np.float32(np.inf)
-    monkeypatch.setattr(fastsar.ImageFormer, '_form_image', overflow)
+        monkeypatch.setattr(fastsar.ImageFormer, '_form_image', planes)
+    f16.fallback = None
     img = f16(S)
     assert np.isfinite(img).all() and 'formed again at float32' in f16.fallback
-    ref = fastsar.ImageFormer(*args, **GRID, backend=backend, precision='float32', T=f16.T, levels=f16.levels)(S)
     assert np.array_equal(img, ref)
-    assert rel_db(plain, ref) < -40                                  # (the float16 image it stands in for)
+
+
+def test_the_device_test_of_jax_images_is_the_host_test():
+    """K32: _jax_image's test of the parts on the device gives the verdict of np.isfinite over the host image (0.5.0's
+    test) and leaves the image as it was, bit for bit: parts with inf, -inf or NaN in either, finite parts whose
+    product with the scale overflows float32 or just does not, float16 parts, and scales given as a Python float,
+    a float32 and a float64."""
+    import jax.numpy as jnp
+    from fastsar import api
+    rng = np.random.default_rng(3)
+    top = float(np.finfo(np.float32).max)
+    for dtype in (np.float32, np.float16):
+        base = (rng.standard_normal((2, 64, 48)) * 100).astype(dtype)
+        cases = [(base, 1.0), (base, np.float32(3.5e3)), (base, np.float64(7.25))]
+        for v in (np.inf, -np.inf, np.nan):
+            for part in (0, 1):
+                x = base.copy()
+                x[part, 17, 5] = v
+                cases.append((x, 2.0))
+        m = float(np.abs(base.astype(np.float64)).max())
+        for f in (0.999999, 1.0, 1.000001, 2.0):                # about the overflow of the largest part times scale
+            for scale in (top / m * f, np.float32(min(top / m * f, top)), np.float64(top / m * f)):
+                cases.append((base, scale))
+        for x, scale in cases:
+            re, im = jnp.asarray(x[0]), jnp.asarray(x[1])
+            want = ((np.asarray(re) + 1j * np.asarray(im)) * scale).astype(np.complex64)     # 0.5.0's image
+            img, finite = api._jax_image(re, im, scale, True)
+            assert np.array_equal(img.view(np.uint32), want.view(np.uint32)), (dtype, scale)
+            assert finite == bool(np.isfinite(want).all()), (dtype, scale, finite)
+            assert api._jax_image(re, im, scale, False)[1] is None
+
+
+@pytest.mark.parametrize('backend', ['jax', pytest.param('cuda', marks=pytest.mark.cuda)])
+def test_float16_call_tests_its_image_on_the_device(backend, monkeypatch):
+    """K32: a float16 call makes no pass over the image on the host after its formation (0.5.0 ran np.isfinite over
+    every float16 image, 0.1 to 0.15 s per 100 Mpixels: an H100's cuda call of the factorized former took about 20%
+    longer), and, a small timing guard, the call's own time beyond the formation (on jax and tpu: beyond the
+    formation and the parts' transfer, the device test included, on a GPU or TPU) is under a quarter of one host
+    pass of np.isfinite over its image."""
+    import jax
+    from fastsar import api
+    nx, ny = 1030, 1018                                       # a pixel count no array of the history has
+    S, args, f16 = _f16_case(backend, nx=nx, ny=ny)
+    seen = []
+    real_isfinite = np.isfinite
+
+    def isfinite(x, *a, **k):
+        if np.size(x) == nx * ny:
+            seen.append(np.shape(x))
+        return real_isfinite(x, *a, **k)
+    img = f16(S)
+    with monkeypatch.context() as mp:
+        mp.setattr(np, 'isfinite', isfinite)
+        img = f16(S)
+    assert np.isfinite(img).all() and f16.fallback is None and not seen, seen
+    host = min(_timed(lambda: bool(np.isfinite(img).all())) for _ in range(5))
+    if backend == 'cuda':
+        real, inside = fastsar.ImageFormer._form_image, []
+
+        def timed_form(self, S_):
+            t = time.perf_counter()
+            try:
+                return real(self, S_)
+            finally:
+                inside.append(time.perf_counter() - t)
+        monkeypatch.setattr(fastsar.ImageFormer, '_form_image', timed_form)
+        extra = []
+        for _ in range(5):
+            total = _timed(lambda: f16(S))
+            extra.append(total - inside[-1])
+        own = min(extra)
+    else:
+        if jax.devices()[0].platform == 'cpu':
+            return                                   # (JAX's CPU device: the device test is a host pass itself)
+        # parts of 16.8 Mpixels made on the device: the device test against the host pass over their image
+        re, im = jax.block_until_ready(jax.random.normal(jax.random.PRNGKey(0), (2, 4096, 4096), 'float32'))
+        img = api._jax_image(re, im, 1.0, False)[0]
+        host = min(_timed(lambda: bool(np.isfinite(img).all())) for _ in range(5))
+        own = (min(_timed(lambda: api._jax_image(re, im, 1.0, True)) for _ in range(5))
+               - min(_timed(lambda: api._jax_image(re, im, 1.0, False)) for _ in range(5)))
+    print(f'  {backend}: the call beyond the formation {own * 1e3:.3f} ms, a host np.isfinite pass {host * 1e3:.3f} ms')
+    assert own < 0.25 * host, (own, host)
+
+
+def _timed(fn):
+    t = time.perf_counter()
+    fn()
+    return time.perf_counter() - t
 
 
 def test_auto_leaves_the_tpu_when_jax_is_put_on_its_cpu(monkeypatch):
