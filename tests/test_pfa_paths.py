@@ -152,6 +152,7 @@ def test_auto_takes_the_host_on_a_tpu_host(scene, monkeypatch, request):
     with monkeypatch.context() as mp:                                   # a TPU host without a GPU
         mp.setattr(quick, '_tpu_host', lambda: True)
         mp.setattr(api, 'available_backends', lambda: ['tpu', 'cpu'])
+        mp.setattr(api, '_default_device_platform', lambda jax: None)   # a TPU host: JAX's device is the TPU
         mp.setattr(quick, 'AUTO_CUDA_SAMPLES', 10 ** 15)
         mp.setattr(quick, 'AUTO_CUDA_FIRST_SAMPLES', 10 ** 15)
         assert api._pfa_stages('auto', 'union', quick.AUTO_TPU_SAMPLES - 1) == 'cpu'

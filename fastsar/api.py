@@ -76,15 +76,26 @@ def _default_device_platform(jax):
     return str(d if isinstance(d, str) else getattr(d, 'platform', '')).lower() or None
 
 
+def _auto_backends(have=None):
+    """The backends 'auto' tries, in order: available_backends(), less the TPU while JAX's default device is set to a
+    device that is not a TPU (jax.default_device, JAX_DEFAULT_DEVICE): the caller has put JAX on its CPU, and 'auto'
+    then forms off the TPU. A request for backend='tpu' itself is not affected."""
+    have = available_backends() if have is None else have
+    if 'tpu' in have:
+        import jax
+        if _default_device_platform(jax) not in (None, 'tpu'):
+            have = [b for b in have if b != 'tpu']
+    return have
+
+
 def available_backends():
-    """The backends this machine can run, in the order 'auto' tries them. When CuPy or JAX is installed but its
-    device probe fails, the error is kept and reported by a request for that backend. A TPU is offered only while
-    JAX's default device is a TPU: a caller who put JAX on its CPU (jax.default_device) gets 'auto' off the TPU, whose
-    programs run on the default device."""
+    """The backends this machine can run, in the order 'auto' tries them (but see _auto_backends: 'auto' leaves the TPU
+    where the caller has put JAX on another device). When CuPy or JAX is installed but its device probe fails, the
+    error is kept and reported by a request for that backend."""
     out = []
     try:
         import jax
-        if any(d.platform == 'tpu' for d in jax.devices()) and _default_device_platform(jax) in (None, 'tpu'):
+        if any(d.platform == 'tpu' for d in jax.devices()):
             out.append('tpu')
     except ImportError:
         pass
@@ -133,7 +144,7 @@ def _resolved(backend):
             pass
     have = available_backends()
     if backend == 'auto':
-        return have[0]
+        return _auto_backends(have)[0]
     if backend == 'cuda' and 'cuda' not in have:
         raise ValueError("backend 'cuda' needs CuPy and an Nvidia GPU; this machine has " + ', '.join(have + ['jax'])
                          + (f" (the CuPy probe failed: {_PROBE_ERRORS['cuda']})" if 'cuda' in _PROBE_ERRORS else ''))

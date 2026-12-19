@@ -133,7 +133,8 @@ Each still works through 0.x, with a `FastSARDeprecationWarning`, and stops work
 
 - `backend='auto'` on a Cloud TPU VM where the caller has put JAX on its CPU (`jax.default_device`): it took the
   TPU, whose programs then ran on the CPU device and failed ("Only interpret mode is supported on CPU backend").
-  `available_backends()` now offers the TPU only while JAX's default device, if one is set, is a TPU.
+  `'auto'` now takes the TPU only while JAX's default device, if one is set, is a TPU; `available_backends()` still
+  lists the TPU, and `backend='tpu'` asked for by name is taken as before.
 - CPHD files that leave out vectors of their pulse train. Where the transmit times step by two or more pulse
   intervals, `read_cphd` now puts an empty pulse in each missing slot, so that the pulses are evenly spaced in time
   as factorized backprojection and polar format take them, and says so in a note; `meta['vectors']` gives the file's
