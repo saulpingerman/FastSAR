@@ -5,7 +5,7 @@ a container without a compiler, and with one):
     python wheel_check.py --expect native
 
 Forms an image of simulated point targets with the factorized, the polar format and the exact algorithm, resamples
-one, writes a CPHD file, reads it and processes it to a SICD and a SIDD, decodes a Sentinel-1 packet, forms a
+one, focuses a simulated stripmap by omega-k and RDA, writes a CPHD file, reads it and processes it to a SICD and a SIDD, decodes a Sentinel-1 packet, forms a
 burst of a Sentinel-1 IW look-alike and a map of an ALOS PALSAR ScanSAR look-alike, and checks that every kernel of
 fastsar/_build.py's KERNELS was loaded and which shared objects the kernels came from. --no-compiler: fail if a
 C++ compiler is on the path. --expect: the kernels must all be the native build or all prebuilt."""
@@ -61,6 +61,18 @@ def main(argv=None):
     d = np.abs(out[8:-8, 8:-8] - imgs['bp'][11:-5, 6:-10]).max() / np.abs(imgs['bp']).max()
     print(f'resample.warp: shift by whole pixels reproduced to {d:.1e}')
     assert d < 1e-3
+    # a stripmap of two scatterers by omega-k and RDA (the stripmap kernel, stripmap_cpu)
+    from fastsar import stripmap as sm
+    p = sm.make_params(na=512)
+    raw = sm.simulate(p, [[0.0, p.r0], [12.0, p.r0 + 30.0]])
+    for alg in ('omegak', 'rda'):
+        img, r, x = sm.focus_stripmap(raw, p, algorithm=alg, backend='cpu')
+        mag = np.abs(img)
+        i, k = np.unravel_index(mag.argmax(), mag.shape)
+        print(f'stripmap {alg}: {img.shape}, peak at {x[i]:.2f} m along and {r[k] - p.r0:+.2f} m in range, '
+              f'{mag.max() / np.median(mag):.0f} times the median')
+        assert np.isfinite(img).all() and abs(x[i]) < 1.0 and abs(r[k] - p.r0) < 1.2
+        assert mag.max() > 1000 * np.median(mag)
     with tempfile.TemporaryDirectory() as tmp:
         p = os.path.join(tmp, 'c.cphd')
         sim.write_cphd(p, col, S, 40.79, -77.86, 351.0, heading=30.0, scene=140.0)
