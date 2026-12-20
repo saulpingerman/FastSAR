@@ -98,6 +98,25 @@ was published on PyPI.
   and `io.read_sentinel1` read EW bursts without an `ExperimentalWarning`. No EW corner reflector has been measured,
   and Sentinel-1A EW seams at high latitude are still open ([sentinel1.md](docs/sentinel1.md#status-and-known-limits)).
   Wave mode stays experimental.
+- Factorized backprojection takes a default plan per device class: `ImageFormer(pmax='auto')` and
+  `form_image(pmax='auto')` are the defaults (0.4 through 0.5). `'auto'` takes the passband of the decimation
+  filters (70 dB) of the device class the former runs on: x86-64 and 64-bit ARM CPUs, Nvidia GPUs of compute
+  capability 8.0 (A100), 8.9 (L4) and 9.0 (H100), TPU v5e and v6e; other devices take the common plan
+  ([precision.md](docs/precision.md#the-default-plan)). Every class takes 0.6 but x86-64 CPUs, which take 0.65, and
+  the TPU v5e, which takes 0.7; on the record devices these form the three Umbra scenes in 0.61 to 0.78 of the time
+  0.4 takes (warm calls) and more accurately: -61.3 to -62.6 dB against -59.9 to -60.2 dB on Panama, -63.6 to -64.4
+  against -59.8 to -60.2 on Iowa. A former with an aperture
+  weight (a mosaic's patches: stripmaps and moving beams) keeps 0.4, since its final stage takes the weight as a
+  mean over each final subaperture's pulses and a wider passband lengthens that span (the 2025 Capella stripmap of
+  the record collections lost 1.5 dB at 0.6); so does a short aperture, where the wider plan would leave a level's
+  pulses undecimated and form more slowly. A number keeps its meaning on every device and in every case, so
+  `pmax=0.4` gives 0.5.0's images. The former states the plan it took (`former.pmax`, `former.plan`,
+  `former.plan_note`), and
+  `form_cphd` and `process_cphd` add it to their notes; where `backend='auto'` falls back from a GPU to the `cpu`
+  backend, the cpu's plan is taken. `form_cphd`, `process_cphd`, `process_stack` and `patches.form_mosaic` take a
+  keyword-only `pmax='auto'`, given to every former of the image, and each patch of `form_mosaic`'s `info` records
+  its plan. A `pmax` that is neither `'auto'` nor a number between 0 and 1 raises `ValueError`. The entries freeze
+  with 1.0 ([versioning.md](docs/versioning.md#the-default-plan)).
 
 ### Removed
 

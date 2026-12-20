@@ -134,9 +134,12 @@ def autofocus(S, ant, fmin, df, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1
     if form_kwargs.pop('algorithm', 'ffbp') != 'ffbp':
         raise ValueError('autofocus forms its images by factorized backprojection')
     form_kwargs.pop('pfa_guard', None)
+    keep = form_kwargs.pop('_keep', None)            # (form_cphd: a list that receives the former, for its notes)
     S = np.asarray(S)
     P, K = S.shape
     former = ImageFormer(ant, fmin, df, K, nx, ny, spx, spy, e1, e2, **form_kwargs)
+    if keep is not None:
+        keep.append(former)
     b = pulse_bins(ant, fmin, df, K, nx, spx, e1)
     m = np.arange(nx) - nx // 2
     ramp = np.exp(-1j * deramp_phase(ant, fmin, df, K, nx, ny, spx, spy, e1, e2))

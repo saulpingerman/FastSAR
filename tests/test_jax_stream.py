@@ -29,6 +29,7 @@ from fastsar import memory as fmem, sim, ffbp2
 GRID = dict(nx=128, ny=128, spx=0.5, spy=0.5, e1=(0.0, 1.0, 0.0), e2=(1.0, 0.0, 0.0))
 LIM = dict(float32=-100.0, float16=-70.0)        # streamed against in-memory
 CPU = dict(float32=-60.0, float16=-45.0)         # against the cpu former's float32 image
+PMAX = 0.6        # one plan for every backend compared here (their defaults differ by device class: precision.md)
 
 
 def rel_db(a, b):
@@ -41,12 +42,13 @@ def scene():
     col = sim.make_collect(res=0.5, scene=60.0, r0=5e3)
     pos = np.stack([rng.uniform(-25, 25, 30), rng.uniform(-25, 25, 30), np.zeros(30)], 1)
     S = sim.simulate_brute(col, pos, rng.standard_normal(30) + 1j * rng.standard_normal(30)).astype(np.complex64)
-    cpu = fastsar.ImageFormer(col.ant, col.fmin, col.df, col.K, **GRID, backend='cpu', levels=2)(S)
+    cpu = fastsar.ImageFormer(col.ant, col.fmin, col.df, col.K, **GRID, backend='cpu', levels=2, pmax=PMAX)(S)
     return col, S, cpu
 
 
 def former(col, precision, **kw):
-    return fastsar.ImageFormer(col.ant, col.fmin, col.df, col.K, **GRID, backend='jax', precision=precision, levels=2, **kw)
+    return fastsar.ImageFormer(col.ant, col.fmin, col.df, col.K, **GRID, backend='jax', precision=precision, levels=2,
+                               **dict(dict(pmax=PMAX), **kw))
 
 
 def limit(mp, nbytes):
@@ -188,9 +190,10 @@ def test_memory_error(scene, monkeypatch):
         limit(mp, 0.9 * one)
         with pytest.raises(MemoryError, match='does not fit in device memory.*streamed from host memory'):
             f(S)
-    # a block function that runs out of memory above 2 pulses a block or 1 child a pass, then always
+    # a block function that runs out of memory above the smallest block (one output pulse) or 1 child a pass, then
+    # always
     real = f._fn
-    for floor in (2, 0):
+    for floor in (ffbp2.stream_layout(f._plan, 1)['R'], 0):
         seen = []
 
         def block(x, c0p, slp, b, carry, z, arrs, m, cb, floor=floor, seen=seen):
@@ -264,7 +267,7 @@ out = {{}}
 for prec in ('float32', 'float16'):
     with warnings.catch_warnings(record=True) as wl:
         warnings.simplefilter('always')
-        f = fastsar.ImageFormer(d['ant'], 9.5e9, 2e4, {K}, {grid['nx']}, {grid['ny']}, {grid['spx']!r}, {grid['spy']!r}, backend='jax', precision=prec)
+        f = fastsar.ImageFormer(d['ant'], 9.5e9, 2e4, {K}, {grid['nx']}, {grid['ny']}, {grid['spx']!r}, {grid['spy']!r}, backend='jax', precision=prec, pmax={PMAX!r})
         out[prec] = f(d['S'])
     assert any('streams' in str(w.message) for w in wl), [str(w.message) for w in wl]
     print(prec, f._streamed, jax.devices()[0].memory_stats()['bytes_limit'])
@@ -276,8 +279,8 @@ np.savez({str(tmp_path / 'out.npz')!r}, **out)
     print(r.stdout[-2000:], r.stderr[-3000:])
     assert r.returncode == 0
     got = np.load(tmp_path / 'out.npz')
-    cuda32 = fastsar.ImageFormer(*args, **grid, backend='cuda')(S)
-    cpu = fastsar.ImageFormer(*args, **grid, backend='cpu')(S)
+    cuda32 = fastsar.ImageFormer(*args, **grid, backend='cuda', pmax=PMAX)(S)
+    cpu = fastsar.ImageFormer(*args, **grid, backend='cpu', pmax=PMAX)(S)
     for prec in ('float32', 'float16'):
         e_cuda, e_cpu = rel_db(got[prec], cuda32), rel_db(got[prec], cpu)
         print(f'  jax {prec} streamed: vs cuda float32 {e_cuda:.1f} dB, vs cpu {e_cpu:.1f} dB')

@@ -191,6 +191,26 @@ def fir(F, D, m):
     return dict(kern=kern, pl=int(pl), pr=int(pr), n_out=int(n_out), L=int(L))
 
 
+# The factorized former's default plan (ImageFormer(pmax='auto')): the passband fraction of the decimation filters
+# for each device class (api._device_class), with the filters at _PLAN_ATTEN dB. A class not in the table takes
+# _COMMON_PLAN. A former with an aperture weight (a mosaic's patches), and one whose plan at its class's passband
+# would leave a level's pulses undecimated where _BASE_PLAN decimates them (a short aperture), takes _BASE_PLAN.
+# The entries of the listed classes change only in a major release; a minor release may add a class
+# (docs/versioning.md). pmax=<number> pins the plan on every device (0.4 gives 0.5.0's images).
+_DEFAULT_PLANS = {
+    'cpu-x86_64': 0.65,
+    'cpu-arm64': 0.6,
+    'cuda-8.0': 0.6,          # A100
+    'cuda-8.9': 0.6,          # L4
+    'cuda-9.0': 0.6,          # H100
+    'tpu-v5e': 0.7,
+    'tpu-v6e': 0.6,
+}
+_COMMON_PLAN = 0.6
+_BASE_PLAN = 0.4              # 0.5.0's plan: aperture-weighted formers and short apertures (above)
+_PLAN_ATTEN = 70.0            # dB: the attenuation of every plan ImageFormer takes (make_plan's default)
+
+
 def make_plan(col, nx, ny, spx, spy, T=32, nlev=3, pmax=0.4, atten=70.0, splits=None, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0),
               pulse=None):
     """Tile grid, decimation factors and filters for an nx x ny image with pixel spacings spx, spy in the

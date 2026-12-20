@@ -45,7 +45,87 @@ of the difference over the whole image.
   exact backprojection. With linear interpolation at 8 times, range interpolation
   sets the error (-53.7 to -56.4 dB against the truth).
 
-On Melbourne and Iowa the factorized configurations are within 1.2 dB of the Panama values.
+On Melbourne and Iowa the factorized configurations are within 1.2 dB of the Panama values. The factorized rows
+were formed with 0.5.0's plan, the passband `pmax=0.4`, which 1.0 forms when given that number; the default plan of
+each device since 1.0 is [below](#the-default-plan).
+
+## The default plan
+
+At each level factorized backprojection low-pass filters and decimates in frequency and in pulse index with
+Kaiser-windowed sinc filters of 70 dB ([algorithms.md](algorithms.md#factorized-backprojection)). `pmax` is the
+passband those filters keep, as a fraction of each level's output band: a wider passband decimates more, leaving
+fewer samples to the later levels, and its filters are longer. Since 1.0 `pmax='auto'`, the default of
+`form_image`, `ImageFormer`, `form_cphd`, `process_cphd`, `process_stack` and `patches.form_mosaic`, takes the
+passband of the device class the former runs on:
+
+| Device class (`former.plan['device_class']`) | Devices | Passband | Filters |
+|---|---|---|---|
+| `cpu-x86_64` | x86-64 CPUs | 0.65 | 70 dB |
+| `cpu-arm64` | 64-bit ARM CPUs, Apple silicon | 0.6 | 70 dB |
+| `cuda-8.0` | Nvidia A100 (compute capability 8.0) | 0.6 | 70 dB |
+| `cuda-8.9` | Nvidia L4 (compute capability 8.9) | 0.6 | 70 dB |
+| `cuda-9.0` | Nvidia H100 (compute capability 9.0) | 0.6 | 70 dB |
+| `tpu-v5e` | TPU v5e | 0.7 | 70 dB |
+| `tpu-v6e` | TPU v6e | 0.6 | 70 dB |
+| any other: `cuda-<capability>`, `tpu-<kind>`, `jax-gpu`, `jax-cpu`, `jax-tpu` | the common plan | 0.6 | 70 dB |
+
+Two kinds of former keep 0.5.0's plan, 0.4, under `'auto'`:
+
+- A former with an aperture weight: the patches of a mosaic (`patches.form_mosaic`, and through it `form_cphd`'s
+  and `process_cphd`'s stripmaps, sliding spotlights and dynamic stripmaps), which apply each pixel's azimuth
+  window in the final stage, and any `ImageFormer(aperture_weight=...)`. The final stage takes the weight as its
+  mean over the pulses that one final subaperture spans, with its variation across the tile but not along those
+  pulses, and a wider passband lengthens that span. That approximation is the mosaic's stated accuracy: on the 2025
+  Capella stripmap of the record collections (238,578 pulses) the mosaic at 0.4 lies at -61.7 dB from the float64
+  reference on three 512-pixel regions, 0.5 dB from the same mosaic with the weight applied exactly (-62.3 dB).
+  At 0.6 the same mosaic lost 1.5 dB and at 0.7 4.7 dB, while the 2021 Capella stripmap and the 2022 sliding
+  spotlight gained 0.1 to 1.6 dB at those passbands, so the loss depends on the collection. The loss is that of the
+  weight in the final stage alone: with the weight applied exactly (separable terms to -80 dB, each formed by a
+  former without a weight) the 2025 stripmap gains at the wider passbands like the whole images (-62.3 dB at 0.4,
+  -64.3 dB at 0.7). So a patch without a weight in its final stage takes the device's plan: a mosaic without an
+  azimuth window, and the mosaic's exact weighting (`FASTSAR_WEIGHT_TERMS=1`), whose terms' formers have none.
+- A short aperture, where the device's passband would leave a level's pulses undecimated that 0.4 decimates: a
+  wider passband lengthens each level's pulse filter, and where that filter is longer than the level's pulse axis
+  the planner does not decimate the pulses there at all. On a 2,048-pulse cut of the Panama collection the 0.7
+  plan's pulse decimations were 50, 1 and 1 against 0.4's 28, 4 and 2, and every wider plan formed the cut 1.2 to
+  1.6 times slower than 0.4 on `cuda`. The former decides this when it plans (`former.plan['source']` is `'guard'`
+  and its note names the level).
+
+A number given as `pmax` is taken as it is in both cases.
+
+The whole images gain in accuracy as well as speed. Against the 16-times float64 references of the three Umbra
+record scenes (energy of the difference over the whole image; the amplitude 99th percentile over the pixels
+brighter than the reference's median), float32-class images on the record devices:
+
+| Scene | 0.5.0's plan (0.4) | Default plans (0.6; 0.65 on x86-64, 0.7 on a TPU v5e) | Amplitude p99, 0.4 / default (dB) |
+|---|---|---|---|
+| Panama | -59.9 to -60.2 dB | -61.3 to -62.6 dB | 0.024 to 0.025 / 0.018 to 0.022 |
+| Melbourne | -59.3 to -59.5 dB | -61.4 to -63.4 dB | 0.033 to 0.034 / 0.020 to 0.027 |
+| Iowa | -59.8 to -60.2 dB | -63.6 to -64.4 dB | 0.021 / 0.013 to 0.014 |
+
+The phase 99th percentile of the brightest scatterers is 0.02 to 0.05 degrees at the default plans (0.03 to 0.08 at
+0.4). `cuda` at float16 gives
+-60.2 dB on Panama, -60.6 on Melbourne and -61.4 on Iowa at 0.6 (-58.9, -58.5, -59.1 at 0.4).
+
+Each class's plan was chosen from timings of the record collections on its record device: the fastest plan whose
+images keep half the interferometric grade-1 thresholds (amplitude 99th percentile at most 0.05 dB, phase at most
+1.15 degrees) and are no more than 0.5 dB less accurate than 0.5.0's plan on any record image formed with it, where
+it is at least 5% faster than 0.5.0's plan on every scene; a class whose own choice is within 3% of the common
+plan's time takes the common plan.
+
+- The former states the plan it took: `former.pmax`, `former.plan` (`dict(pmax, atten, device_class, source)`,
+  `source` `'table'` for the class's own entry, `'common'`, `'weighted'` or `'guard'` for 0.4 as above, or
+  `'explicit'` for a number given) and `former.plan_note`, which `form_cphd` and `process_cphd` add to their
+  `notes`, for example "plan: passband 0.6, 70 dB filters (cuda, compute capability 8.9; the default of this device
+  class)"; a mosaic's note gives the plan of its patches, and `info` each patch's.
+- A number between 0 and 1 pins the plan: that passband, at 70 dB, on every device and every 1.x release.
+  `pmax=0.4` gives 0.5.0's images.
+- `backend='auto'` on a GPU whose final stage cannot hold the plan forms on the `cpu` backend (`former.fallback`)
+  and takes the cpu's plan. `precision='float16'` on `cuda` takes its class's plan (with `T=32` as before), and a
+  float16 image that overflows is formed again at float32 with the plan the float16 former took.
+- The class is detected once per process: the host's architecture, the compute capability of CuPy's current
+  device, JAX's device kind of the TPU (`'TPU v5 lite'`, `'TPU v6 lite'`), and for the `jax` backend the platform of
+  JAX's default device.
 
 ## Polar format with subimages
 
@@ -183,7 +263,10 @@ non-finite image.
 ## The backends against each other
 
 The `cpu`, `cuda`, `jax` and `tpu` backends compute in float32 with kernels of their own, so their images agree to
-rounding, not bit for bit. Measured before the 0.4.0 release on collections that played no part in the
+rounding, not bit for bit, at one plan. Since 1.0 two devices of different classes may take different default plans
+([above](#the-default-plan)); their default images then differ by the plans' own errors against exact
+backprojection, and the same `pmax` given to both makes them agree to rounding again. Measured before the 0.4.0
+release on collections that played no part in the
 development (energy of the difference over the first image's, or its largest value over the peak):
 
 - `cpu` against `cuda`, the images of `form_cphd` on an L4: -80.2 to -84.5 dB in energy on Capella spotlights
