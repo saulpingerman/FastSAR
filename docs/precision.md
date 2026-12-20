@@ -84,9 +84,11 @@ Two kinds of former keep 0.5.0's plan, 0.4, under `'auto'`:
   former without a weight) the 2025 stripmap gains at the wider passbands like the whole images (-62.3 dB at 0.4,
   -64.3 dB at 0.7). So a patch without a weight in its final stage takes the device's plan: a mosaic without an
   azimuth window, and the mosaic's exact weighting (`FASTSAR_WEIGHT_TERMS=1`), whose terms' formers have none.
-- A short aperture, where the device's passband would decimate the pulses less in all than 0.4: a wider passband
-  lengthens each level's pulse filter, and where that filter is longer than the level's pulse axis the planner does
-  not decimate the pulses there at all. On a 2,048-pulse cut of the Panama collection the 0.7 plan's pulse
+- A plan that would decimate the pulses less in all than 0.4: a wider passband lengthens each level's pulse filter,
+  and where that filter is longer than the level's pulse axis the planner does not decimate the pulses there at
+  all. This happens on short apertures, and on long ones at grids whose last level has a short pulse axis (a
+  78,269-pulse Capella spotlight at 2,048 and 4,096 pixels: products 524 and 520 at 0.6 against 696 and 688 at
+  0.4). On a 2,048-pulse cut of the Panama collection the 0.7 plan's pulse
   decimations were 50, 1 and 1 against 0.4's 28, 4 and 2 (a product of 50 against 224), and every wider plan formed
   the cut 1.2 to 1.6 times slower than 0.4 on `cuda`. The former compares the products of the levels' pulse
   decimations when it plans and takes 0.4 where the device's plan's is the smaller (`former.plan['source']` is

@@ -1,12 +1,12 @@
 """The factorized former's default plan per device class (ImageFormer(pmax='auto'); docs/precision.md, the default
 plan): the device classes, the table's entry or the common plan, 0.5.0's plan (0.4) for a former with an aperture
-weight and on a short aperture (the guard), an explicit passband (0.4 gives the images of 0.5.0's plan) that neither
-overrides, the cuda former's fallback to the cpu backend with the cpu's entry, the float32 former of a float16
-overflow with the passband already taken, pmax through form_cphd, process_cphd, process_stack and form_mosaic, and
-the error for a pmax that is neither 'auto' nor a passband. The table is replaced in these tests (monkeypatch), so
-that they check the lookup whatever numbers it holds. The passbands make_plan is given include the guard's look at
-0.5.0's plan wherever 'auto' takes a passband wider than 0.4, so the tests read the first or check the former's
-plan."""
+weight and where the device's passband would decimate the pulses less in all (the guard), an explicit passband (0.4
+gives the images of 0.5.0's plan) that neither overrides, the cuda former's fallback to the cpu backend with the
+cpu's entry, the float32 former of a float16 overflow with the passband already taken, pmax through form_cphd,
+process_cphd, process_stack and form_mosaic, and the error for a pmax that is neither 'auto' nor a passband. The
+table is replaced in these tests (monkeypatch), so that they check the lookup whatever numbers it holds. The
+passbands make_plan is given include the guard's look at 0.5.0's plan wherever 'auto' takes a passband wider than
+0.4, so the tests read the first or check the former's plan."""
 import sys
 from types import SimpleNamespace
 

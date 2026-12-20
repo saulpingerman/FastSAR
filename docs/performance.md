@@ -16,9 +16,9 @@ call on the three Umbra scenes takes 0.61 (TPU v5e, at 0.7), 0.63 (c4d-highmem-1
 (c4a-highmem-16, ARM), 0.73 (A100), 0.75 (TPU v6e) and 0.78 (L4 and H100) of its time at 0.5.0's 0.4 (the median
 over the scenes of interleaved rounds; 0.6 where no other passband is named). The 2025 Capella spotlight of the record collections, formed by `form_cphd`, took
 9.4 s against 16.6 s on an L4 (g2-standard-32) and 5.5 s against 8.1 s on a v6e. Mosaics keep 0.4 (their aperture
-weight), and so do short apertures, where a wider plan is slower ([precision.md](precision.md#the-default-plan)).
-The records on this page that predate 1.0 were formed with 0.5.0's plan, which any 1.x release forms when given
-`pmax=0.4`.
+weight), and so do plans that would decimate the pulses less in all, which form more slowly
+([precision.md](precision.md#the-default-plan)). The records on this page that predate 1.0 were formed with 0.5.0's
+plan, which any 1.x release forms when given `pmax=0.4`.
 
 ## Time and cost per image
 

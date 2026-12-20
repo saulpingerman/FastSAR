@@ -716,7 +716,8 @@ def form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
     info: a list to which a dict per patch is appended (center, pulse range, K, T, sub, levels, predicted error,
     number of weight terms, and plan: the patch former's, ImageFormer.plan, None with exact). pmax: ImageFormer's,
     for every patch: 'auto' (default) 0.5.0's plan, 0.4, for a patch formed with the azimuth window in its final
-    stage (beam and awin), else the device's default plan (or 0.4 on a short aperture); or a passband between 0 and
+    stage (beam and awin), else the device's default plan (or 0.4 where it would decimate the pulses less in all);
+    or a passband between 0 and
     1, taken as given. receive: a raw
     reader's meta['receive'] (the receiver's velocity [P, 3] in the frame of
     ant and the delay [P] after each pulse's transmit time at which its position was taken): each patch is formed
