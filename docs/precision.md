@@ -58,11 +58,11 @@ fewer samples to the later levels, and its filters are longer. Since 1.0 `pmax='
 `form_image`, `ImageFormer`, `form_cphd`, `process_cphd`, `process_stack` and `patches.form_mosaic`, takes the
 passband of the device class the former runs on:
 
-<!-- TODO(1.0 gate): cpu-x86_64 and tpu-v5e show the common plan until their reruns decide them. -->
+<!-- TODO(1.0 gate): tpu-v5e shows the common plan until its rerun decides it. -->
 
 | Device class (`former.plan['device_class']`) | Devices | Passband | Filters |
 |---|---|---|---|
-| `cpu-x86_64` | x86-64 CPUs | 0.6 | 70 dB |
+| `cpu-x86_64` | x86-64 CPUs | 0.65 | 70 dB |
 | `cpu-arm64` | 64-bit ARM CPUs, Apple silicon | 0.6 | 70 dB |
 | `cuda-8.0` | Nvidia A100 (compute capability 8.0) | 0.6 | 70 dB |
 | `cuda-8.9` | Nvidia L4 (compute capability 8.9) | 0.6 | 70 dB |
@@ -95,13 +95,14 @@ The whole images gain in accuracy as well as speed. Against the 16-times float64
 record scenes (energy of the difference over the whole image; the amplitude 99th percentile over the pixels
 brighter than the reference's median), float32-class images on the record devices:
 
-| Scene | 0.5.0's plan (0.4) | Default plan (0.6) | Amplitude p99, 0.4 / 0.6 (dB) |
+| Scene | 0.5.0's plan (0.4) | Default plan (0.6; 0.65 on x86-64) | Amplitude p99, 0.4 / default (dB) |
 |---|---|---|---|
-| Panama | -59.9 to -60.2 dB | -61.3 to -61.8 dB | 0.024 to 0.025 / 0.021 to 0.022 |
-| Melbourne | -59.3 to -59.5 dB | -61.4 to -62.5 dB | 0.033 to 0.034 / 0.023 to 0.027 |
-| Iowa | -59.8 to -60.2 dB | -63.6 to -64.0 dB | 0.021 / 0.013 to 0.014 |
+| Panama | -59.9 to -60.2 dB | -61.3 to -62.0 dB | 0.024 to 0.025 / 0.020 to 0.022 |
+| Melbourne | -59.3 to -59.5 dB | -61.4 to -63.4 dB | 0.033 to 0.034 / 0.020 to 0.027 |
+| Iowa | -59.8 to -60.2 dB | -63.6 to -64.4 dB | 0.021 / 0.013 to 0.014 |
 
-The phase 99th percentile of the brightest scatterers is 0.02 to 0.05 degrees at 0.6 (0.03 to 0.08 at 0.4). `cuda` at float16 gives
+The phase 99th percentile of the brightest scatterers is 0.02 to 0.05 degrees at the default plans (0.03 to 0.08 at
+0.4). `cuda` at float16 gives
 -60.2 dB on Panama, -60.6 on Melbourne and -61.4 on Iowa at 0.6 (-58.9, -58.5, -59.1 at 0.4).
 
 Each class's plan was chosen from timings of the record collections on its record device: the fastest plan whose
