@@ -330,6 +330,14 @@ def test_form_mosaic_and_moving_beams_take_pmax(scene, monkeypatch, passbands, t
                           pmax=0.55)
     assert o['mode'] == 'moving' and passbands and set(passbands) == {0.55}
     assert sum(n.startswith('plan of every patch: passband 0.55, 70 dB filters') for n in o['notes']) == 1, o['notes']
+    # on jax with a window that steps at the band's edge, the patch's own pulse plan (form_mosaic's make_plan) is
+    # made with the passband the padded former takes: the jax class's entry
+    monkeypatch.setattr(ffbp2, '_DEFAULT_PLANS', {api._device_class('jax'): 0.45})
+    monkeypatch.setattr(ffbp2, '_COMMON_PLAN', 0.45)
+    passbands[:] = []
+    j = fastsar.form_cphd(path, backend='jax', grid=stack.ground_grid((LAT, LON, H0), 30.0, 0.5, azimuth=120.0),
+                          azimuth_window='taylor')
+    assert j['mode'] == 'moving' and len(passbands) >= 2 and set(passbands) == {0.45}, passbands
 
 
 def test_pmax_must_be_auto_or_a_passband(scene, tmp_path):
