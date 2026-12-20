@@ -84,12 +84,14 @@ Two kinds of former keep 0.5.0's plan, 0.4, under `'auto'`:
   former without a weight) the 2025 stripmap gains at the wider passbands like the whole images (-62.3 dB at 0.4,
   -64.3 dB at 0.7). So a patch without a weight in its final stage takes the device's plan: a mosaic without an
   azimuth window, and the mosaic's exact weighting (`FASTSAR_WEIGHT_TERMS=1`), whose terms' formers have none.
-- A short aperture, where the device's passband would leave a level's pulses undecimated that 0.4 decimates: a
-  wider passband lengthens each level's pulse filter, and where that filter is longer than the level's pulse axis
-  the planner does not decimate the pulses there at all. On a 2,048-pulse cut of the Panama collection the 0.7
-  plan's pulse decimations were 50, 1 and 1 against 0.4's 28, 4 and 2, and every wider plan formed the cut 1.2 to
-  1.6 times slower than 0.4 on `cuda`. The former decides this when it plans (`former.plan['source']` is `'guard'`
-  and its note names the level).
+- A short aperture, where the device's passband would decimate the pulses less in all than 0.4: a wider passband
+  lengthens each level's pulse filter, and where that filter is longer than the level's pulse axis the planner does
+  not decimate the pulses there at all. On a 2,048-pulse cut of the Panama collection the 0.7 plan's pulse
+  decimations were 50, 1 and 1 against 0.4's 28, 4 and 2 (a product of 50 against 224), and every wider plan formed
+  the cut 1.2 to 1.6 times slower than 0.4 on `cuda`. The former compares the products of the levels' pulse
+  decimations when it plans and takes 0.4 where the device's plan's is the smaller (`former.plan['source']` is
+  `'guard'` and its note gives both products). A plan that leaves one level undecimated but decimates more in all
+  is kept: 200, 1 and 3 against 0.4's 133, 2 and 1 formed a 6,000-pulse collection in the same time.
 
 A number given as `pmax` is taken as it is in both cases.
 

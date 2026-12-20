@@ -194,7 +194,8 @@ def fir(F, D, m):
 # The factorized former's default plan (ImageFormer(pmax='auto')): the passband fraction of the decimation filters
 # for each device class (api._device_class), with the filters at _PLAN_ATTEN dB. A class not in the table takes
 # _COMMON_PLAN. A former with an aperture weight (a mosaic's patches), and one whose plan at its class's passband
-# would leave a level's pulses undecimated where _BASE_PLAN decimates them (a short aperture), takes _BASE_PLAN.
+# would decimate the pulses less in all than _BASE_PLAN's (the product of the levels' pulse decimations; a short
+# aperture), takes _BASE_PLAN.
 # The entries of the listed classes change only in a major release; a minor release may add a class
 # (docs/versioning.md). pmax=<number> pins the plan on every device (0.4 gives 0.5.0's images).
 _DEFAULT_PLANS = {

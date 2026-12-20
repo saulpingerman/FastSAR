@@ -169,7 +169,7 @@ experimental warn on first use ([below](#experimental)). The calls of 0.4 that 0
   fraction of the decimation filters (70 dB), `'auto'` (default) the default plan of the device class (the CPU's
   architecture, the GPU's compute capability, the TPU's generation; a device not listed takes the common default:
   [precision.md](precision.md#the-default-plan)), but 0.5.0's 0.4 with an `aperture_weight` and where the device's
-  passband would leave a level's pulses undecimated (a short aperture); or a number between 0 and 1, that passband
+  passband would decimate the pulses less in all than 0.4 (a short aperture); or a number between 0 and 1, that passband
   on every device and version (`pmax=0.4` gives 0.5.0's images, the default plan of 0.5); anything else raises
   `ValueError`. Where `backend='auto'` falls back to the `cpu` backend (below) it takes the cpu's default plan.
   Attributes `pmax` (the passband taken), `plan` (`dict(pmax, atten, device_class, source)`, `source` being

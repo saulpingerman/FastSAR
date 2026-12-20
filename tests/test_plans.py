@@ -5,8 +5,8 @@ overrides, the cuda former's fallback to the cpu backend with the cpu's entry, t
 overflow with the passband already taken, pmax through form_cphd, process_cphd, process_stack and form_mosaic, and
 the error for a pmax that is neither 'auto' nor a passband. The table is replaced in these tests (monkeypatch), so
 that they check the lookup whatever numbers it holds. The passbands make_plan is given include the guard's look at
-0.5.0's plan wherever a level of the plan does not decimate its pulses, so the tests read the first or check the
-former's plan."""
+0.5.0's plan wherever 'auto' takes a passband wider than 0.4, so the tests read the first or check the former's
+plan."""
 import sys
 from types import SimpleNamespace
 
@@ -234,9 +234,10 @@ def short_aperture():
 
 
 def test_the_short_aperture_guard(short_aperture, monkeypatch):
-    """Where the device's passband (the table's or the common plan) would leave a level's pulses undecimated that
-    0.5.0's plan decimates, the former takes 0.5.0's plan, decided when it plans, and says so; a number given is not
-    overridden, and a former whose passband keeps every level's decimation takes it."""
+    """Where the device's passband (the table's or the common plan) would decimate the pulses less in all than 0.5.0's
+    plan (here 39 x 2 x 1 = 78 against 26 x 2 x 2 = 104: the third level's pulse filter is longer than its axis),
+    the former takes 0.5.0's plan, decided when it plans, and says so; a number given is not overridden, and a former
+    whose passband keeps every level's decimation takes it."""
     c, G = short_aperture
     args = (c.ant, c.fmin, c.df, c.K)
     cls = api._device_class('cpu')
@@ -252,7 +253,8 @@ def test_the_short_aperture_guard(short_aperture, monkeypatch):
         assert f.plan == dict(pmax=0.4, atten=70.0, device_class=cls, source='guard'), (source, f.plan)
         assert ffbp2.plan_signature(f._plan) == ffbp2.plan_signature(base._plan) and f._rebuild[1]['pmax'] == 0.4
         assert f.plan_note.startswith('plan: passband 0.4, 70 dB filters (cpu, ')
-        assert "this device's passband, 0.6" in f.plan_note and 'level 3' in f.plan_note, f.plan_note
+        assert "this device's passband, 0.6" in f.plan_note and "multiply to 78 against 0.4's 104" in f.plan_note, \
+            f.plan_note
     # a passband that keeps every level's decimation here is taken (0.45: [26, 2, 2] as well)
     monkeypatch.setattr(ffbp2, '_DEFAULT_PLANS', {cls: 0.45})
     g = fastsar.ImageFormer(*args, **G, backend='cpu')
@@ -264,6 +266,42 @@ def test_the_short_aperture_guard(short_aperture, monkeypatch):
     S = (rng.standard_normal((len(c.ant), c.K), np.float32)
          + 1j * rng.standard_normal((len(c.ant), c.K), np.float32)).astype(np.complex64)
     assert f.plan['source'] == 'guard' and np.array_equal(bits(f(S)), bits(base(S)))
+
+
+def _track(P):
+    """A straight 6 km track of P pulses 640 km from a 512-pixel grid with 400 MHz of band (test_jax_stream's
+    test_gpu_limited_by_xla geometry, with 500 frequency samples): the pulse plan depends on the band's top and the
+    geometry, not on K."""
+    ant = np.stack([np.full(P, -5e5), np.linspace(-3e3, 3e3, P), np.full(P, 4e5)], 1)
+    sp = 0.6 * 299792458.0 / (2 * 20000 * 2e4)
+    return (ant, 9.5e9, 8e5, 500), dict(nx=512, ny=512, spx=sp, spy=sp)
+
+
+@pytest.mark.parametrize('P, wide, base, source', [
+    (4000, [134, 1, 3], [89, 2, 1], 'table'),       # a level undecimated at 0.6, more in all (402 against 178): kept
+    (3000, [100, 2, 1], [67, 1, 3], 'guard'),       # less in all (200 against 201): 0.4
+])
+def test_the_guard_decides_on_the_product_of_the_pulse_decimations(monkeypatch, P, wide, base, source):
+    """The guard compares the products of the levels' pulse decimations (the input pulses a final subaperture spans),
+    not the levels one by one: a plan that leaves one level's pulses undecimated where 0.4 decimates them, but
+    decimates more in all, is taken; a plan whose product is below 0.4's, by however little, is not."""
+    args, G = _track(P)
+    cls = api._device_class('cpu')
+    plans = {pm: fastsar.ImageFormer(*args, **G, backend='cpu', pmax=pm)._plan for pm in (0.6, 0.4)}
+    assert [[lv['Dp'] for lv in plans[pm]['levels']] for pm in (0.6, 0.4)] == [wide, base]
+    monkeypatch.setattr(ffbp2, '_DEFAULT_PLANS', {cls: 0.6})
+    f = fastsar.ImageFormer(*args, **G, backend='cpu')
+    assert f.plan['source'] == source and f.pmax == (0.6 if source == 'table' else 0.4)
+    assert ffbp2.plan_signature(f._plan) == ffbp2.plan_signature(plans[f.pmax])
+    if source == 'guard':
+        assert "multiply to 200 against 0.4's 201" in f.plan_note, f.plan_note
+    else:
+        assert f.plan_note.endswith('the default of this device class)'), f.plan_note
+    # the rule itself, on the plans' records
+    rec = dict(pmax=0.6, atten=70.0, device_class=cls, source='table')
+    got, prods = api._guarded_plan(rec, plans[0.6], plans[0.4])
+    assert (got['source'], prods) == ((rec['source'], None) if source == 'table'
+                                      else ('guard', (int(np.prod(wide)), int(np.prod(base)))))
 
 
 # ------------------------------------------------------------------------------------------------ fallback, rebuild
