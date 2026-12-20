@@ -144,7 +144,9 @@ def test_vmem_retry(scene, monkeypatch):
     lim = [None]
     monkeypatch.setattr(pallas_ffbp, 'fused_rotate_dec_k3', tight)
     monkeypatch.setattr(api, '_WIN_CAPS', {})
-    f = fastsar.ImageFormer(col.ant, col.fmin, col.df, S.shape[1], 128, 128, 0.5, 0.5, backend='tpu')
+    # one plan for both formers (pmax given): the default plans differ by device class since 1.0 (a TPU v5e takes
+    # 0.7, jax on a TPU the common 0.6), and this test compares the images
+    f = fastsar.ImageFormer(col.ant, col.fmin, col.df, S.shape[1], 128, 128, 0.5, 0.5, backend='tpu', pmax=0.6)
     wmax = max(b['win'] for b in f._fn.stages['bands'].values())
     lim[0] = 32 * wmax                       # the third cap (128, 64, 32 times the widest window) fits
     with pytest.warns(UserWarning, match='vector memory'):
@@ -152,7 +154,7 @@ def test_vmem_retry(scene, monkeypatch):
     assert list(api._WIN_CAPS.values()) == [32 * wmax] and f._fn.stages['win_cap'] == 32 * wmax
     last = seen[len(seen) - seen[::-1].index('raised'):]                 # the kernel calls of the attempt that formed
     assert last and max(last) <= 32 * wmax
-    ref = fastsar.ImageFormer(col.ant, col.fmin, col.df, S.shape[1], 128, 128, 0.5, 0.5, backend='jax')(S)
+    ref = fastsar.ImageFormer(col.ant, col.fmin, col.df, S.shape[1], 128, 128, 0.5, 0.5, backend='jax', pmax=0.6)(S)
     e = 10 * np.log10(np.sum(np.abs(img - ref) ** 2) / np.sum(np.abs(ref) ** 2))
     print(f'  vmem retry: cap {32 * wmax} samples, image vs jax backend {e:.1f} dB')
     assert e < -80
@@ -185,7 +187,8 @@ def test_vmem_retry_segments(scene, monkeypatch):
     monkeypatch.setattr(api, '_WIN_CAPS', {})
     monkeypatch.setattr(api, '_SEG_CAPS', {})
     monkeypatch.setattr(api, '_JAX_PROGRAMS', {})          # (programs of the same plan, traced by earlier tests)
-    f = fastsar.ImageFormer(col.ant, col.fmin, col.df, S.shape[1], 128, 128, 0.5, 0.5, backend='tpu')
+    # one plan for both formers (pmax given), as test_vmem_retry
+    f = fastsar.ImageFormer(col.ant, col.fmin, col.df, S.shape[1], 128, 128, 0.5, 0.5, backend='tpu', pmax=0.6)
     lv0 = f._plan['levels'][0]
     band0 = f._fn.stages['bands'][(lv0['P'], lv0['K'], lv0['Dk'])]
     assert band0['nb'] == 1 and band0['ns'] == 1
@@ -200,7 +203,7 @@ def test_vmem_retry_segments(scene, monkeypatch):
     assert sum('pulse blocks of at most' in m for m in msgs) >= 1 and sum('segments' in m for m in msgs) == 1
     assert list(api._SEG_CAPS.values()) == [cap] and f._fn.stages['seg_cap'] == cap and not api._WIN_CAPS
     assert band1['ns'] > 1 and band1['seg'] * band1['kob'] <= cap
-    ref = fastsar.ImageFormer(col.ant, col.fmin, col.df, S.shape[1], 128, 128, 0.5, 0.5, backend='jax')(S)
+    ref = fastsar.ImageFormer(col.ant, col.fmin, col.df, S.shape[1], 128, 128, 0.5, 0.5, backend='jax', pmax=0.6)(S)
     e = 10 * np.log10(np.sum(np.abs(img - ref) ** 2) / np.sum(np.abs(ref) ** 2))
     print(f'  vmem retry with segments: image vs jax backend {e:.1f} dB')
     assert e < -80
