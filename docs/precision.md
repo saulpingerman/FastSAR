@@ -58,8 +58,6 @@ fewer samples to the later levels, and its filters are longer. Since 1.0 `pmax='
 `form_image`, `ImageFormer`, `form_cphd`, `process_cphd`, `process_stack` and `patches.form_mosaic`, takes the
 passband of the device class the former runs on:
 
-<!-- TODO(1.0 gate): tpu-v5e shows the common plan until its rerun decides it. -->
-
 | Device class (`former.plan['device_class']`) | Devices | Passband | Filters |
 |---|---|---|---|
 | `cpu-x86_64` | x86-64 CPUs | 0.65 | 70 dB |
@@ -67,7 +65,7 @@ passband of the device class the former runs on:
 | `cuda-8.0` | Nvidia A100 (compute capability 8.0) | 0.6 | 70 dB |
 | `cuda-8.9` | Nvidia L4 (compute capability 8.9) | 0.6 | 70 dB |
 | `cuda-9.0` | Nvidia H100 (compute capability 9.0) | 0.6 | 70 dB |
-| `tpu-v5e` | TPU v5e | 0.6 | 70 dB |
+| `tpu-v5e` | TPU v5e | 0.7 | 70 dB |
 | `tpu-v6e` | TPU v6e | 0.6 | 70 dB |
 | any other: `cuda-<capability>`, `tpu-<kind>`, `jax-gpu`, `jax-cpu`, `jax-tpu` | the common plan | 0.6 | 70 dB |
 
@@ -81,7 +79,11 @@ Two kinds of former keep 0.5.0's plan, 0.4, under `'auto'`:
   Capella stripmap of the record collections (238,578 pulses) the mosaic at 0.4 lies at -61.7 dB from the float64
   reference on three 512-pixel regions, 0.5 dB from the same mosaic with the weight applied exactly (-62.3 dB).
   At 0.6 the same mosaic lost 1.5 dB and at 0.7 4.7 dB, while the 2021 Capella stripmap and the 2022 sliding
-  spotlight gained 0.1 to 1.6 dB at those passbands, so the loss depends on the collection.
+  spotlight gained 0.1 to 1.6 dB at those passbands, so the loss depends on the collection. The loss is that of the
+  weight in the final stage alone: with the weight applied exactly (separable terms to -80 dB, each formed by a
+  former without a weight) the 2025 stripmap gains at the wider passbands like the whole images (-62.3 dB at 0.4,
+  -64.3 dB at 0.7). So a patch without a weight in its final stage takes the device's plan: a mosaic without an
+  azimuth window, and the mosaic's exact weighting (`FASTSAR_WEIGHT_TERMS=1`), whose terms' formers have none.
 - A short aperture, where the device's passband would leave a level's pulses undecimated that 0.4 decimates: a
   wider passband lengthens each level's pulse filter, and where that filter is longer than the level's pulse axis
   the planner does not decimate the pulses there at all. On a 2,048-pulse cut of the Panama collection the 0.7
@@ -95,9 +97,9 @@ The whole images gain in accuracy as well as speed. Against the 16-times float64
 record scenes (energy of the difference over the whole image; the amplitude 99th percentile over the pixels
 brighter than the reference's median), float32-class images on the record devices:
 
-| Scene | 0.5.0's plan (0.4) | Default plan (0.6; 0.65 on x86-64) | Amplitude p99, 0.4 / default (dB) |
+| Scene | 0.5.0's plan (0.4) | Default plans (0.6; 0.65 on x86-64, 0.7 on a TPU v5e) | Amplitude p99, 0.4 / default (dB) |
 |---|---|---|---|
-| Panama | -59.9 to -60.2 dB | -61.3 to -62.0 dB | 0.024 to 0.025 / 0.020 to 0.022 |
+| Panama | -59.9 to -60.2 dB | -61.3 to -62.6 dB | 0.024 to 0.025 / 0.018 to 0.022 |
 | Melbourne | -59.3 to -59.5 dB | -61.4 to -63.4 dB | 0.033 to 0.034 / 0.020 to 0.027 |
 | Iowa | -59.8 to -60.2 dB | -63.6 to -64.4 dB | 0.021 / 0.013 to 0.014 |
 

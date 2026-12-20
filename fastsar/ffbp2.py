@@ -197,14 +197,13 @@ def fir(F, D, m):
 # would leave a level's pulses undecimated where _BASE_PLAN decimates them (a short aperture), takes _BASE_PLAN.
 # The entries of the listed classes change only in a major release; a minor release may add a class
 # (docs/versioning.md). pmax=<number> pins the plan on every device (0.4 gives 0.5.0's images).
-# TODO(1.0 gate): tpu-v5e is the common plan's until its rerun decides it.
 _DEFAULT_PLANS = {
     'cpu-x86_64': 0.65,
     'cpu-arm64': 0.6,
     'cuda-8.0': 0.6,          # A100
     'cuda-8.9': 0.6,          # L4
     'cuda-9.0': 0.6,          # H100
-    'tpu-v5e': 0.6,
+    'tpu-v5e': 0.7,
     'tpu-v6e': 0.6,
 }
 _COMMON_PLAN = 0.6
