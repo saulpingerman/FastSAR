@@ -151,8 +151,10 @@ experimental warn on first use ([below](#experimental)). The calls of 0.4 that 0
   than the TPU ([performance.md](performance.md#on-a-tpu)). `pfa_subimages` corrects polar format's wavefront
   curvature by forming the picture in tiles, each about its own center, blended at the seams
   ([algorithms.md](algorithms.md#subimages-curvature-correction)): `None` (default) one picture about the scene
-  center, as before; `'auto'` the fewest tiles that hold the residual curvature at every tile's worst corner to
-  -48 dB; `k` or `(kx, ky)` that many tiles along `e1` and `e2` (1 to 16). `pfa_read`, the read of the corrected
+  center, as before; `'auto'` the fewest tiles that hold the residual curvature along every tile's edges to
+  -48 dB, with windows within the pulse train's unambiguous azimuth extent; `k` or `(kx, ky)` that many tiles
+  along `e1` and `e2` (1 to 16). Every tile, a lone one too, is formed on a window 128 pixels wider than its part
+  on each side, so that the scene beyond the part reaches its edges. `pfa_read`, the read of the corrected
   image at the scatterers' apparent positions: `'lanczos'` (6-tap Lanczos on a padding of 2, the default of a
   single picture), `'kaiser'` (8-tap Kaiser-windowed sinc on the same padding, the default with `pfa_subimages`),
   or `(kernel, taps, padding)` with `'lanczos'` or `'kaiser'`, 4, 6 or 8 taps and a padding of 2, 3 or 4. Since

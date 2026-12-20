@@ -37,11 +37,12 @@ JAX program of 0.3.0, removed in 1.0.0) and nothing else.
 
 pfa_subimages: polar format with its wavefront curvature corrected (fastsar._subimage): None (default) forms the
 picture about the scene reference point, as before; 'auto' forms it in the fewest tiles that hold the residual
-curvature to _subimage.CURVATURE_DB at every tile's worst corner; a count k or a pair (kx, ky) of tiles along e1 and
-e2. Each tile is formed about its own center and the tiles are blended at their seams. pfa_read: the read of the
-corrected image at the scatterers' apparent positions: 'lanczos' (6-tap Lanczos on a padding of 2, the default of
-a single picture), 'kaiser' (8-tap Kaiser-windowed sinc on the same padding, the default with pfa_subimages) or a
-tuple (kernel, taps, padding) of quick._read's.
+curvature to _subimage.CURVATURE_DB along every tile's edges, of those whose windows lie within the pulse train's
+unambiguous azimuth extent; a count k or a pair (kx, ky) of tiles along e1 and e2. Each tile is formed about its own
+center on a window that reaches _subimage.MARGIN pixels beyond its part (a lone tile's too), and the tiles are
+blended at their seams. pfa_read: the read of the corrected image at the scatterers' apparent positions: 'lanczos'
+(6-tap Lanczos on a padding of 2, the default of a single picture), 'kaiser' (8-tap Kaiser-windowed sinc on the same
+padding, the default with pfa_subimages) or a tuple (kernel, taps, padding) of quick._read's.
 
 Precision: 'float32' (default), 'float16' (CUDA: float16 storage throughout with float32 accumulation; JAX: float16
 throughout), 'single-pass' (TPU: one bfloat16 pass per product, what the matrix unit does by itself), 'three-pass'
@@ -1272,20 +1273,23 @@ def _pfa_staged(S, col, nx, ny, spx, spy, e1, e2, guard, window, support, backen
     else:
         from . import _subimage
         rd = quick._read('kaiser' if (read is None and subimages is not None) else read)
+        margin = _subimage.MARGIN
         if subimages == 'auto':
-            subimages, res = _subimage.choose(col.ant, col.fmin, col.df, K, nx, ny, spx, spy, e1, e2, window)
+            subimages, res = _subimage.choose(col.ant, col.fmin, col.df, K, nx, ny, spx, spy, e1, e2, window,
+                                              extent=_pfa_unambiguous(col.ant, col.fmin + (K - 1) * col.df, e1, e2))
         elif subimages is not None:
             res = _subimage.residual(col.ant, col.fmin, col.df, K, nx, ny, spx, spy, e1, e2, *subimages, window)
-        else:
-            subimages, res = (1, 1), None
+        else:                                       # pfa_read alone: the single picture, on the grid itself
+            subimages, res, margin = (1, 1), None, 0
         info.update(read=rd[:3], residual_db=None if res is None else res[1])
-        _pfa_ambiguity(col, K, nx, ny, spx, spy, e1, e2, subimages)
+        _pfa_ambiguity(col, K, nx, ny, spx, spy, e1, e2, subimages, margin)
         # the whole picture's |dts| (quick._geometry's, about the scene reference point), for every tile's scale
         u = col.ant / np.linalg.norm(col.ant, axis=1)[:, None]
         t = (u @ e1) / -(u @ e2)
         dts = (t[-1] - t[0]) / int(quick._places(t)[-1])
         img = _subimage.form(S, col.ant, col.fmin, col.df, nx, ny, spx, spy, e1, e2, tiles=subimages, read=rd,
-                             backend=backend, window=window, support=support, scale=k * abs(dts), info=info)
+                             backend=backend, window=window, support=support, scale=k * abs(dts), margin=margin,
+                             info=info)
     return _to_host(img) if type(img).__module__.startswith('cupy') else img
 
 
@@ -1308,19 +1312,19 @@ def _pfa_unambiguous(ant, f_top, e1, e2):
     return 2 * np.pi / (kr * dts)
 
 
-def _pfa_ambiguity(col, K, nx, ny, spx, spy, e1, e2, subimages):
+def _pfa_ambiguity(col, K, nx, ny, spx, spy, e1, e2, subimages, margin=0):
     """A DataWarning where the azimuth extent polar format forms at once (the whole grid, or a tile's window of the
-    layout subimages = (kx, ky)) exceeds the pulse train's unambiguous azimuth extent at the band's top: the pulses sample the
-    scene too sparsely for that extent, and one polar-format picture wraps its azimuth edges onto each other (the
-    squinted Umbra North Dakota spotlight: 5.0 km tasked against 4.4 km, its outer ring -6 dB against exact
-    backprojection), while backprojection, and tiles whose windows lie within the extent, form what the samples
-    give there."""
+    layout subimages = (kx, ky) with `margin` pixels beyond its part) exceeds the pulse train's unambiguous azimuth
+    extent at the band's top: the pulses sample the scene too sparsely for that extent, and one polar-format picture
+    wraps its azimuth edges onto each other (the squinted Umbra North Dakota spotlight: 5.0 km tasked against 4.4 km,
+    its outer ring -6 dB against exact backprojection), while backprojection, and tiles whose windows lie within the
+    extent, form what the samples give there."""
     from . import _subimage
     ext = _pfa_unambiguous(col.ant, col.fmin + (K - 1) * col.df, e1, e2)
-    if subimages[0] == 1:
+    if subimages[0] == 1 and margin == 0:
         width, what = nx * spx, f'the grid ({nx} pixels of {spx:.3g} m along e1)'
     else:
-        w = _subimage.layout(nx, subimages[0])[0]
+        w = _subimage.layout(nx, subimages[0], margin)[0]
         width, what = (w[3] - w[2]) * spx, f"a tile's window ({w[3] - w[2]} pixels of {spx:.3g} m along e1)"
     if width <= ext:
         return

@@ -71,13 +71,13 @@ reference's median and of the phase over the brightest 1% of the pixels of the l
 | 6 by 6 tiles | -56.3 | -57.3, -57.3, -56.3, -56.1 | 0.045 | 0.15 |
 | Factorized backprojection, float32 | -60.0 | -59.6, -59.7, -59.7, -60.3 | 0.024 | 0.04 |
 
-Since 1.0 the default single picture has its raster widened past the band's edges and its displacement
-polynomial of the degree its fit needs ([algorithms.md](algorithms.md#subimages-curvature-correction)); on Panama
-that moves its error by 0.01 dB and its phase statistic from 4.32 to 4.23 degrees, since the residual curvature
-sets both. The tiles take polar format from grade 3 to grade 1 from 3 by 3 on; `'auto'` (5 by 3, a residual of -49.4 dB at
-its worst corner) passes with half the amplitude allowance to spare. With the Lanczos read the 3 by 3 tiles reach
--43.8 dB and grade 2 (amplitude 0.14 dB): the read sets the floor of the inner ring of a single picture (-44.7 dB),
-and the Kaiser read takes it to -53.2 dB. Beyond about 4 by 4 the tiles gain little: what is left is the
+Since 1.0 the default single picture has its raster widened past the band's edges and its displacement polynomial of
+the degree its fit needs ([algorithms.md](algorithms.md#subimages-curvature-correction)); on Panama that moves its
+error by 0.01 dB and its phase statistic from 4.32 to 4.23 degrees, since the residual curvature sets both. The
+tiles take polar format from grade 3 to grade 1 from 3 by 3 on; `'auto'` (5 by 3, a residual of -48.5 dB on the
+worst of its parts' edges) passes with half the amplitude allowance to spare. With the Lanczos read the 3 by 3 tiles
+reach -43.8 dB and grade 2 (amplitude 0.14 dB): the read sets the floor of the inner ring of a single picture (-44.7
+dB), and the Kaiser read takes it to -53.2 dB. Beyond about 4 by 4 the tiles gain little: what is left is the
 stages' own error. The `cpu`, `cuda` and `jax` backends give these images to their agreement (below).
 
 A second collection, squinted: the Umbra spotlight over North Dakota of the held-out rounds (`umb9`), the
@@ -97,11 +97,41 @@ central 0.9 of the extent (rows 944 to 9,418), the tiles and factorized backproj
 |---|---|---|---|---|
 | One picture, 0.5.0's default (central 4.1 km) | -32.7 | -43.8, -40.5, -34.9, -28.8 | 0.60 | 3.0 |
 | One picture, the default (central 4.1 km) | -32.8 | -43.9, -40.5, -35.1, -28.9 | 0.60 | 2.98 |
-| 5 by 2 tiles (`'auto'`, a residual of -51.4 dB) | -55.0 | -54.7, -55.9, -54.2, -55.5 | 0.040 | 0.23 |
+| 5 by 2 tiles (`'auto'`, a residual of -48.7 dB) | -55.0 | -54.7, -55.9, -54.2, -55.5 | 0.040 | 0.23 |
 | Factorized backprojection, float32 | -61.1 | -61.3, -61.2, -61.2, -61.0 | 0.019 | 0.04 |
 
 The tiles' scores are the `cuda` backend's; `cpu` and `jax` give -54.8 and -54.9 dB with the same statistics to
 0.001 dB and 0.01 degrees.
+
+Small grids. On the polar-format grids of the release checks
+([below](#factorized-backprojection-and-polar-format-on-the-release-checks-collections): the slant plane along the
+mid-aperture line of sight, 0.6 of the slant-range resolution, 1,024 pixels on Umbra and 2,048 on Capella) the
+residual curvature leaves `'auto'` one tile, and the picture's edges set its error: formed on the grid alone, its
+outer 32 pixels lack the sidelobes of the scene beyond the gates and come within -38 to -44 dB of exact
+backprojection, against -50 to -52 dB inside them. With 128 pixels of margin, as every tile has, against exact
+backprojection with cubic interpolation at 8 times, with one complex gain over the image, the amplitude statistic
+over the pixels brighter than the reference's median and the phase statistic over the brightest 1% (`cpu`; `cuda`
+within 0.25 dB and the same statistics to 0.01 dB):
+
+| Collection, grid | One tile on the grid alone: error (dB), amplitude, phase | `'auto'`: one tile with the margin |
+|---|---|---|
+| North Dakota (`umb9`), 1,024 pixels, 170 m | -47.9, 0.137 dB, 0.21 degrees (grade 2) | -54.1, 0.055 dB, 0.08 degrees |
+| Umbra over Myra, 2023-11-14, 1,024 pixels, 284 m | -46.8, 0.091 dB, 0.34 degrees | -54.1, 0.033 dB, 0.10 degrees |
+| Capella spotlight (C10), 2,048 pixels, 368 m | -50.4, 0.062 dB, 0.19 degrees | -53.2, 0.040 dB, 0.12 degrees |
+| Capella spotlight (C09), 2,048 pixels, 368 m | -50.6, 0.075 dB, 0.20 degrees | -53.8, 0.046 dB, 0.11 degrees |
+
+More tiles do not help there, since every part then lies within a few hundred pixels of its window's edges: on
+North Dakota's grid 2 by 2 tiles give -49.3 dB (amplitude 0.102 dB) and 3 by 3 -46.9 dB (0.133 dB).
+
+Simulated spotlights from 2.5 to 600 km (20 degrees of squint, or broadside; 0.3 to 1 m resolution; 256 to 1,024
+pixels on the same kind of grid; clutter of two scatterers per resolution cell over the grid and 256 pixels beyond
+it, and 40 bright points), against exact backprojection of the same history: `'auto'` makes grade 1 on all nine
+(-51.2 to -59.9 dB, amplitude 0.017 to 0.048 dB, phase 0.05 to 0.23 degrees), with one tile from orbit and up to 6
+by 6 tiles for 307 m seen from 2.5 km. With sparse clutter (a scatterer per 2 square meters, 0.05 to 0.5 per
+resolution cell, so that the median pixel lies among sidelobes) the amplitude statistic is harsher: four of
+thirteen such scenes miss it under `'auto'` (0.10 to 0.16 dB), three of them under every layout tried from one tile
+to 8 by 8, and the fourth (10 km, 512 pixels) makes it with one tile (0.093 dB) where `'auto'` takes 2 by 2
+(0.102 dB).
 
 Seams. Over a band of 16 pixels about each seam the error is 0.7 to 1.6 dB lower on average than over bands 40 to
 56 pixels away on either side (5 by 3: 0.6 dB higher at the worst seam), since the blend averages the two tiles'
