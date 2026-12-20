@@ -256,10 +256,11 @@ of its children (the same values, quietly), and a later level that runs out of m
 halves the group, with a `MemoryWarning`. A CUDA mosaic keeps a GPU window of the range profiles and cuts the gates in
 host memory when a patch's profiles exceed it. Each fallback issues a `MemoryWarning` naming it; warnings issued before formation also give the bytes full speed needs and the bytes free. A size set by
 `FASTSAR_CPU_GROUP_GB`, `FASTSAR_CUDA_GROUP`, `FASTSAR_TPU_GROUP` or an explicit `ng` issues none. A TPU that cannot
-hold the history and one first-level child raises `MemoryError` with the memory those two need: the history's two
-float32 planes padded for the first-level kernel (about 1.2 times 8 bytes a sample) and about 4 GB beside them, so a
-v6e (32 GB) forms Capella spotlights of up to about 22 to 24.4 GB of planes and a v5e (16 GB) 9.2 to 10.7 GB, the
-more the smaller the grid (one first-level child is counted too). The former checks
+hold what its program needs raises `MemoryError` with that need: the history's two float32 planes as the first
+level lays them out, the plan's arrays, the first and the largest later level's kernel tables and outputs, the image
+and up to three upload blocks of each plane in flight (`memory.tpu_need`), so a v6e (32 GB) forms histories of up
+to about 23 to 29 GB of planes and a v5e (16 GB) 7.5 to 12.5 GB, by grid (the least at 16,384 pixels). The former
+checks
 this when it is built, against the device's limit, and raises before it compiles a program or uploads the history;
 a history that passes the check but still runs the device out of memory raises the same error during the upload or
 the formation. The tpu backend does

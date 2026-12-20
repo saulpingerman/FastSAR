@@ -201,7 +201,7 @@ unchanged.
   documented `MemoryError` comes before a program is compiled or anything is uploaded. 0.5.0 raised it only once
   the upload or the formation had run the device out of memory. A history that passes the check and still runs
   the device out of memory raises the same error there, as before. The docs now state the limit as the check
-  gives it, a range set by the grid: about 22 to 24.4 GB of planes on a v6e and 9.2 to 10.7 GB on a v5e (0.5.0
+  gives it, a range set by the grid: about 23 to 29 GB of planes on a v6e and 7.5 to 12.5 GB on a v5e (0.5.0
   said about 22 and 9 GB).
 - Docs: real-data.md said that none of 30 tiles of the 0.5.0 WB2 scene ALPSRS056383650 correlated with JAXA's level
   1.5 image. That check had placed JAXA's map in the northern hemisphere: the scene's first corner lies just north of
