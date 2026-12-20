@@ -352,6 +352,21 @@ def test_read_sentinel1(sentinel1):
     assert c2['S'].shape[0] == 50
 
 
+def test_stripmap_range_calibration(sentinel1):
+    """Since 1.0 stripmap takes the bursts' range chain: sentinel1.echo_delay_correction (ESA's SWST bias of the
+    mission out, the reflectors' range calibration in) added to the echoes' delays after the estimated internal delay,
+    as the look-alike's echoes arrive that much early, and nothing added with an internal delay given."""
+    from fastsar import sentinel1 as s1
+    kw = dict(meta=True, height=h0, pulses=(0, 40))
+    _, m0 = io.read_sentinel1(sentinel1['path'], range_calibration=False, **kw)
+    _, m1 = io.read_sentinel1(sentinel1['path'], **kw)
+    _, m2 = io.read_sentinel1(sentinel1['path'], internal_delay=433e-9, **kw)
+    cal = s1.echo_delay_correction('S1Z')
+    assert cal != 0 and np.allclose(np.asarray(m1['ref']) - np.asarray(m0['ref']), 0.5 * 299792458.0 * cal, rtol=0, atol=1e-3)
+    assert any('range calibration' in n for n in m1['notes'])
+    assert not any('range calibration' in n for n in m0['notes'] + m2['notes'])
+
+
 def test_sentinel1_polarization_from_packets(sentinel1, tmp_path):
     """A measurement file not named as ESA names them: the polarization comes from the echo packets (transmit in the
     polarisation code, receive in the rx channel id), and a SICD of its image carries it."""

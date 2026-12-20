@@ -38,6 +38,9 @@ gives the measurements):
   there is one) and run wholly on the device.
 - `quicklook(backend='auto')` and polar format's `'auto'` choose the device by a cost model.
 - Sentinel-1 EW bursts no longer warn with `ExperimentalWarning`: EW is supported in 1.0.
+- Sentinel-1 stripmap images lie about 1.1 m farther in slant range than 0.5's: `read_sentinel1` takes ESA's SWST
+  bias out and adds the range calibration in stripmap as it does in IW and EW, which places them where ESA's current
+  SLCs do. `range_calibration=False` gives 0.5's.
 - `ImageFormer(backend='tpu')` raises its `MemoryError` for a history beyond the TPU's memory when it is built,
   where 0.5 raised it from the first call.
 - Factorized backprojection's default is `pmax='auto'`, the default plan of the device class

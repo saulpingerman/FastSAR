@@ -555,9 +555,9 @@ RANGE_CALIBRATION = {'default': -0.97e-9}
 
 
 def echo_delay_correction(mission):
-    """The two-way delay (s) io.read_sentinel1 adds to the echoes' delays in IW and EW bursts after removing the
-    internal delay estimated from the calibration packets: less the mission's SWST bias (SWST_BIAS; none for a
-    mission without one) plus RANGE_CALIBRATION."""
+    """The two-way delay (s) io.read_sentinel1 adds to the echoes' delays in every mode (IW and EW bursts, stripmap,
+    wave; stripmap since 1.0) after removing the internal delay estimated from the calibration packets: less the
+    mission's SWST bias (SWST_BIAS; none for a mission without one) plus RANGE_CALIBRATION."""
     m = str(mission).upper()
     return -SWST_BIAS.get(m, 0.0) + RANGE_CALIBRATION.get(m, RANGE_CALIBRATION['default'])
 # The constant of tops.radiometry that takes FastSAR's normalized images to beta nought as ESA's SLCs and their

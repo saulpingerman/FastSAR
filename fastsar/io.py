@@ -2663,10 +2663,14 @@ def read_sentinel1(path, *, polarization=None, meta=False, height=None, band_mar
     number to keep when the file holds several (default the most frequent). internal_delay: the instrument's
     internal time delay (s, two way) subtracted from the echoes' delays as ESA's processor subtracts it; default
     estimated from the product's calibration packets (fastsar.sentinel1.internal_delay, about 0.43 us), 0 none, or
-    the path of an ESA SLC annotation file to take ESA's value (sentinel1_slc_delay). range_calibration: in IW and
-    EW bursts with the estimated internal delay or an annotation's, add fastsar.sentinel1.echo_delay_correction (less
-    ESA's SWST bias of the mission, plus the offset found against surveyed corner reflectors) to the echoes' delays
-    (the estimate is ESA's annotated delay to 0.06 ns, so both give the same image); False leaves the delay alone.
+    the path of an ESA SLC annotation file to take ESA's value (sentinel1_slc_delay). range_calibration: in every
+    mode (IW and EW bursts, stripmap, wave) with the estimated internal delay or an annotation's, add
+    fastsar.sentinel1.echo_delay_correction (less ESA's SWST bias of the mission, plus the offset found against
+    surveyed corner reflectors) to the echoes' delays (the estimate is ESA's annotated delay to 0.06 ns, so both give
+    the same image); False leaves the delay alone. Since 1.0 stripmap takes it as the bursts do: ESA's current
+    processing takes the SWST bias out in every mode (on a 2019 S2 SLC FastSAR lies 0.09 m from ESA in slant range,
+    0.5.0 1.44 m), and stripmap images now lie about 1.1 m from SLCs processed without it (the 2014 one in
+    docs/real-data.md).
     aux_ins: ESA's AUX_INS product of the mission (a path, or sentinel1.read_aux_ins's dict): the receiver's gain variation over the
     sampling window is divided out of the raw samples as ESA's processor does (sentinel1.receiver_gain; half a dB
     across an IW subswath of Sentinel-1A). troposphere: 'model' (default) removes the standard atmosphere's delay
@@ -2774,7 +2778,7 @@ def read_sentinel1(path, *, polarization=None, meta=False, height=None, band_mar
         internal_delay = float(internal_delay)
         notes.append(f'internal time delay {internal_delay * 1e9:.1f} ns removed' if internal_delay else 'no internal time delay removed')
         range_calibration = False
-    if range_calibration and tops and notes[-1].endswith(('calibration packets removed', 'from the SLC annotation removed')):
+    if range_calibration and notes[-1].endswith(('calibration packets removed', 'from the SLC annotation removed')):
         mission = base.split('-')[0].upper()
         cal = s1.echo_delay_correction(mission)
         internal_delay = internal_delay - cal
