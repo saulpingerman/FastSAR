@@ -566,10 +566,12 @@ of its ScanSAR products. The azimuth pattern model fits the looks to 0.2 to 0.6 
 Two limits of the terrain check, from the WB1 and WB2 scenes held out for 0.5.0. Over steep relief the shaded
 reference biases the across-track check: on ALPSRS103522900 (2008) beam 1 lies +45.6 m across the track against the
 shaded terrain and +20.9 m against the reference that models layover, while the scene's Rosamond reflectors (in
-beam 4) lie +2.3 m along and +5.0 m across the track, about the ionosphere's share. On a featureless scene the
-comparison has nothing to hold on to: on a WB2 scene of flat Amazon forest and rivers (ALPSRS056383650, 2.1 S,
-64.0 W) none of 30 tiles correlates with JAXA's WB2 level 1.5 image, and only 21 tiles with the terrain, where the
-other WB2 scene gave 197 and 122.
+beam 4) lie +2.3 m along and +5.0 m across the track, about the ionosphere's share. Over flat ground the terrain
+check has little to hold on to: on a WB2 scene of Amazon forest and rivers (ALPSRS056383650, 2.1 S, 64.0 W) only
+21 tiles correlate with the terrain, where the other WB2 scene held out (ALPSRS054783450) gave 122. JAXA's level
+1.5 image still serves there: 51 of its tiles show texture, and all 51 correlate with the mosaic, 84 m east and
+462 m north of it in the median, as JAXA's WB2 geocoding lies on the other WB2 scenes (below; 173 of 173 textured
+tiles on ALPSRS054783450, 75 m east and 447 m north).
 
 WB2. The 28 MHz ScanSAR mode reads and forms the same way (five beams in bursts of 480 to 698 lines, sampled at
 32 MHz). Two WB2 scenes were checked: ALPSRS218884000 (2010, mostly sea off southern Peru) and ALPSRS055654050

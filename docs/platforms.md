@@ -46,8 +46,10 @@ is read, and `backend='auto'` on a TPU VM forms on its CPU. A ScanSAR kernel for
 
 Phase histories larger than the device: the `cpu` backend reads the history in place, and the `cuda` and `jax`
 backends stream it from host memory through the first level. The `tpu` backend holds the whole history on the TPU,
-about 1.2 times its float32 planes (8 bytes a sample) beside about 4 GB: up to about 22 GB of planes on a v6e and
-9 GB on a v5e, and a `MemoryError` beyond. `ImageFormer(backend='tpu')` raises it when it is built, from the plan,
+about 1.2 times its float32 planes (8 bytes a sample) beside about 4 GB and one first-level child of the plan: up to
+about 22 to 24.4 GB of planes on a v6e and 9.2 to 10.7 GB on a v5e, the low end for the largest grids (16,384
+pixels, whose first-level child takes the most) and the high end for small ones, and a `MemoryError` beyond.
+`ImageFormer(backend='tpu')` raises it when it is built, from the plan,
 before it compiles a program or uploads anything. Streaming on the `tpu` backend is planned for 1.1
 ([performance.md](performance.md#memory)).
 

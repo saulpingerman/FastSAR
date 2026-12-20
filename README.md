@@ -188,8 +188,9 @@ release may change, how deprecations work and what "experimental" means; [migrat
 lists the changes of 0.5.0 and of 1.0.0 (which removes 0.5.0's deprecated calls) and the line to write instead of
 each. The
 [changelog](https://github.com/saulpingerman/FastSAR/blob/main/CHANGELOG.md) states what each release changes and
-its known issues. One limit stands: the `tpu` backend holds the whole phase history in device memory, about 22 GB of
-float32 planes on a v6e and 9 GB on a v5e, and raises `MemoryError` beyond that, where the `cuda`, `jax` and `cpu`
+its known issues. One limit stands: the `tpu` backend holds the whole phase history in device memory, about 22 to
+24.4 GB of float32 planes on a v6e and 9.2 to 10.7 GB on a v5e (less on larger grids), and raises `MemoryError`
+beyond that, where the `cuda`, `jax` and `cpu`
 backends stream it from host memory; streaming on the `tpu` backend is planned for 1.1
 ([platforms](https://github.com/saulpingerman/FastSAR/blob/main/docs/platforms.md)).
 Measurement records are in [sar-accel-study](https://github.com/saulpingerman/sar-accel-study). To cite FastSAR, use
