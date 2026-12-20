@@ -252,7 +252,10 @@ host memory when a patch's profiles exceed it. Each fallback issues a `MemoryWar
 `FASTSAR_CPU_GROUP_GB`, `FASTSAR_CUDA_GROUP`, `FASTSAR_TPU_GROUP` or an explicit `ng` issues none. A TPU that cannot
 hold the history and one first-level child raises `MemoryError` with the memory those two need: the history's two
 float32 planes padded for the first-level kernel (about 1.2 times 8 bytes a sample) and about 4 GB beside them, so a
-v6e (32 GB) forms Capella spotlights of up to about 22 GB of planes and a v5e (16 GB) about 9 GB. The tpu backend does
+v6e (32 GB) forms Capella spotlights of up to about 22 GB of planes and a v5e (16 GB) about 9 GB. The former checks
+this when it is built, against the device's limit, and raises before it compiles a program or uploads the history;
+a history that passes the check but still runs the device out of memory raises the same error during the upload or
+the formation. The tpu backend does
 not stream; streaming there is planned for 1.1, and until then the cuda or cpu backend forms larger histories. On CUDA, a
 first-level child that does not fit through the levels even alone raises `MemoryError` naming the remedies; the jax
 backend raises it where one streamed block of pulses and one first-level child do not fit.

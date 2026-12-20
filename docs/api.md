@@ -206,8 +206,9 @@ Backends: `'cpu'`, `'cuda'`, `'tpu'`, `'jax'`, `'metal'` (`ExactFormer` on Apple
 factorized former runs on the CPU), `'auto'`. Precision: `'float32'`, `'float16'` (CUDA, JAX),
 `'single-pass'`, `'three-pass'` (TPU) ([precision.md](precision.md)). The `cuda` and `jax` formers stream a
 history that does not fit in device memory from host memory, with a `MemoryWarning`. A TPU that cannot hold the
-history, a GPU that cannot form one first-level child, or a `jax` device that cannot hold one streamed block of
-pulses and one first-level child raises `MemoryError`.
+history (the `tpu` former refuses it when it is built, before the device is used), a GPU that cannot form one
+first-level child, or a `jax` device that cannot hold one streamed block of pulses and one first-level child raises
+`MemoryError`.
 
 Warning classes ([versioning.md](versioning.md#warnings)); filter by class, since the messages may change:
 

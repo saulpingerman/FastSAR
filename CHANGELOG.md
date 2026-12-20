@@ -172,6 +172,12 @@ unchanged.
   burst's reference point.
 - Docstrings: the Sentinel-1 packets' own orbit records agree with ESA's precise orbit to 1.45 m rms (2.46 m at most)
   on the 2014 datatake, where `io.read_sentinel1` and `sentinel1.orbit_from_file` said "to 1.4 m".
+- The `tpu` backend's memory limit ([platforms.md](docs/platforms.md)) is checked when `ImageFormer(backend='tpu')`
+  is built, and so in `form_image`, `form_cphd` and `process_cphd` on that backend: where the history's planes as
+  the TPU program holds them, the 4 GB beside them and one first-level child exceed the device's limit, the
+  documented `MemoryError` comes before a program is compiled or anything is uploaded. 0.5.0 raised it only once
+  the upload or the formation had run the device out of memory. A history that passes the check and still runs
+  the device out of memory raises the same error there, as before.
 
 ## [0.5.0] - 2026-12-19
 

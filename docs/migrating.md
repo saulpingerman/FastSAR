@@ -38,6 +38,8 @@ gives the measurements):
   there is one) and run wholly on the device.
 - `quicklook(backend='auto')` and polar format's `'auto'` choose the device by a cost model.
 - Sentinel-1 EW bursts no longer warn with `ExperimentalWarning`: EW is supported in 1.0.
+- `ImageFormer(backend='tpu')` raises its `MemoryError` for a history beyond the TPU's memory when it is built,
+  where 0.5 raised it from the first call.
 
 ## From 0.4 to 0.5
 
