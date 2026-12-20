@@ -495,6 +495,14 @@ ionosphere is accounted for, in JAXA's product and FastSAR's alike, an instrumen
 removes. Until 0.5.0 the reader timed each echo one pulse interval early, which put the reflectors 3.0 m behind
 their place along the track.
 
+Along the track the reflectors' place depends on the scene's date more than on the processing. On the seven FBD and
+FBS scenes of Rosamond checked so far, the median of the reflectors facing the pass lay from -0.26 to +2.15 m from
+the survey (HH): +2.02 m on ALPSRP083320680 (FBD, 2007-08-18), +0.66 m on ALPSRP111180690 (FBS, 2008-02-25), -0.11 m
+on ALPSRP170550680 (FBS, 2009-04-07), -0.26 m on ALPSRP183970680 (FBD, 2009-07-08), +2.15 m on ALPSRP191700690 (FBS,
+2009-08-30), +0.71 m on ALPSRP230940680 (FBD, 2010-05-26) and +0.13 m on ALPSRP237650680 (FBD, 2010-07-11). 0.5.0's
+reader gives the same +2.15 m on ALPSRP191700690, so the offset is not FastSAR's processing. PALSAR stripmap images
+are accurate along the track to about 2.5 m of the survey across the mission.
+
 ### ALOS PALSAR ScanSAR
 
 A wide-swath product (WB1, WB2) holds the lines of all its beams in one image file, in the order they were
