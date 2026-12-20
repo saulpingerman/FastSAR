@@ -205,3 +205,140 @@ def test_kernel3(toy, band2, fused, passes, lim):
     e = err_db(num, den)
     print(f'kernel3 fused_p={fused} passes {passes}: error {e:.1f} dB')
     assert e < lim, f'kernel3 {fused} {passes}: {e:.1f} dB (limit {lim} dB)'
+
+
+# ---------------------------------------------------------------------------------------------- band layout
+# The decimation matrices of make_plan's range filters, (K, Dk, passband, attenuation, kob), whose first columns are
+# all zero with a margin pl beyond the lane-aligned filter length: the layout of 1.0.0's first candidates put every
+# later block's nonzeros before its window (an AssertionError when ImageFormer(backend='tpu') was built). The first is
+# Iowa's first level at pmax 0.7 and 0.75 (Dk 9, L 127, pl 131) on a shorter row; the others are from a scan of Dk 2
+# to 32, the passbands of make_plan's 1/64 grid and 60 to 80 dB (kob 128 cuts a short row into several blocks).
+EMPTY_FIRST = [(4800, 9, 44 / 64, 70.0, None), (2000, 10, 42 / 64, 70.0, 128), (1500, 7, 51 / 64, 60.0, 128),
+               (3000, 15, 25 / 64, 80.0, 128), (2500, 12, 37 / 64, 70.0, 128), (4000, 22, 58 / 64, 70.0, 128)]
+# filters whose margin the old pad covers (pl at most the lane-aligned filter length), whether or not column 0 is
+# empty (the fourth): the layout must stay as it was. The first three are Iowa's levels at pmax 0.4.
+VALID = [(11663, 5, 25 / 64, 70.0, None), (2341, 7, 25 / 64, 70.0, None), (343, 5, 25 / 64, 70.0, None),
+         (6000, 6, 0.5, 65.0, None), (3000, 3, 0.8, 80.0, 128)]
+# long filters at kob 128 whose old window, stride + L + pad, exceeded the kernel's two column blocks (an
+# AssertionError): the window is then the nonzeros' own span, which fits (the second also has an empty column 0)
+WIDE = [(1200, 2, 0.95, 80.0, 128), (5000, 31, 0.95, 70.0, 128)]
+
+
+def _decimator(K, D, p, atten):
+    from fastsar import ffbp2
+    return np.asarray(ffbp2.LazyDecimator(K, D, p, atten)), ffbp2.decimator_fir(K, D, p, atten)[0]
+
+
+def _check_layout(band, Fk, D):
+    """The layout's invariants, directly: every nonzero (i, j) of Fk sits in its output block b = j // kob at padded
+    row i + pl_pad, inside that block's window [b stride, b stride + win), where the block holds its float32 value;
+    the window, padding and blocks within the kernels' limits. Returns the blocks [nb, win, kob]."""
+    K, Ko = Fk.shape
+    kob, stride, win, pl_pad, nb, Kpad = (band[k] for k in ('kob', 'stride', 'win', 'pl_pad', 'nb', 'Kpad'))
+    blocks = np.asarray(band['blocks']).reshape(nb, -1, kob)
+    assert blocks.shape[1] == win and nb * kob >= Ko and pl_pad % 128 == 0 and Kpad >= pl_pad + K
+    i, j = np.nonzero(Fk)
+    b = j // kob
+    r = i + pl_pad - b * stride
+    assert r.min() >= 0 and r.max() < win, (r.min(), r.max(), win)
+    assert np.array_equal(blocks[b, r, j - b * kob], Fk[i, j].astype(np.float32))
+    assert np.count_nonzero(blocks) == i.size                       # and nothing else
+    if nb > 1:
+        chunk = band.get('chunk', 128)
+        assert win <= 2 * stride and Kpad % stride == 0 and Kpad >= (nb + 1) * stride and win % chunk == 0 and stride % chunk == 0
+    else:
+        assert win == Kpad
+    return blocks
+
+
+def _banded_product(z, band):
+    """z [n, K] times the matrix as the kernels apply the blocks: z padded with pl_pad zeros on the left to Kpad
+    (pad_columns), output block b the window z_pad[b stride : b stride + win] times blocks[b] (in band_blocks2's
+    layout, column block b and the first win - stride columns of block b + 1)."""
+    n, K = z.shape
+    nb, kob, stride, win, pl_pad, Kpad = (band[k] for k in ('nb', 'kob', 'stride', 'win', 'pl_pad', 'Kpad'))
+    zp = np.zeros((n, max(Kpad, (nb - 1) * stride + win)), z.dtype)
+    zp[:, pl_pad:pl_pad + K] = z
+    blocks = np.asarray(band['blocks']).reshape(nb, -1, kob).astype(np.float64)
+    return np.concatenate([zp[:, b * stride:b * stride + win] @ blocks[b] for b in range(nb)], axis=1)
+
+
+@pytest.mark.parametrize('case', EMPTY_FIRST + WIDE, ids=lambda c: f'K{c[0]}-D{c[1]}-p{c[2]:.4f}-{c[3]:g}dB-kob{c[4]}')
+@pytest.mark.parametrize('which', ['band_blocks2', 'band_blocks'])
+def test_band_layout_covers_every_nonzero(case, which):
+    """Matrices whose first columns are all zero (and the wide filters): every nonzero inside its window, and the
+    banded product, applied as the kernels apply the blocks, equal to the dense product."""
+    from fastsar import pallas_ffbp
+    K, D, p, atten, kob = case
+    Fk, fr = _decimator(K, D, p, atten)
+    if case in EMPTY_FIRST:
+        assert not Fk[:, 0].any() and fr['pl'] > 128 * -(-fr['L'] // 128), (fr['L'], fr['pl'])    # the case it guards
+    fn = getattr(pallas_ffbp, which)
+    band = fn(Fk, D, kob=kob or (256 if which == 'band_blocks' else None))
+    if which == 'band_blocks2':
+        assert band['nb'] > 1
+        _check_layout(band, Fk, D)
+    else:
+        i, j = np.nonzero(Fk)
+        r = i + band['pl_pad'] - (j // band['kob']) * band['stride']
+        assert r.min() >= 0 and r.max() < band['win'] and band['Kpad'] >= (band['nb'] - 1) * band['stride'] + band['win']
+    rng = np.random.default_rng(K)
+    z = rng.standard_normal((4, K)) + 1j * rng.standard_normal((4, K))
+    y = _banded_product(z, band)[:, :Fk.shape[1]]
+    ref = z @ Fk.astype(np.float32).astype(np.float64)
+    e = np.abs(y - ref).max() / np.abs(ref).max()
+    print(f'{which} {case}: pl_pad {band["pl_pad"]} win {band["win"]} kob {band["kob"]} nb {band["nb"]} (L {fr["L"]}, pl {fr["pl"]}); '
+          f'banded vs dense {e:.1e}')
+    assert e < 1e-12 and not np.abs(_banded_product(z, band)[:, Fk.shape[1]:]).any()
+
+
+@pytest.mark.parametrize('case', EMPTY_FIRST[:2])
+def test_band_layout_window_limit_with_empty_first_columns(case, monkeypatch):
+    """The window-limit fallback (a row too long for one block: narrower output blocks) on a matrix whose first
+    columns are empty: the pad is the one the narrower blocks need."""
+    from fastsar import pallas_ffbp
+    K, D, p, atten, _ = case
+    Fk, _ = _decimator(K, D, p, atten)
+    monkeypatch.setattr(pallas_ffbp, 'WIN_MAX', 1)
+    band = pallas_ffbp.band_blocks2(Fk, D, kob=-(-Fk.shape[1] // 128) * 128)
+    assert band['nb'] > 1 and band['kob'] == 128
+    _check_layout(band, Fk, D)
+
+
+@pytest.mark.parametrize('case', VALID, ids=lambda c: f'K{c[0]}-D{c[1]}-p{c[2]:.4f}-{c[3]:g}dB-kob{c[4]}')
+def test_band_layout_unchanged_where_it_held(case):
+    """Where the old layout held every nonzero (its pad, the filter length L less column 0's first row, lane-aligned,
+    covered the margin pl), band_blocks2 gives that layout: the pad, window and padded length of the rule, and the
+    blocks that the invariants then fix."""
+    from fastsar.pallas_ffbp import band_blocks2
+    K, D, p, atten, kob = case
+    Fk, fr = _decimator(K, D, p, atten)
+    L = fr['L']
+    pl_pad = 128 * -(-L // 128)                    # column 0's first row is 0, or the rule took 0 for an empty column
+    assert fr['pl'] <= pl_pad
+    band = band_blocks2(Fk, D, kob=kob)
+    blocks = _check_layout(band, Fk, D)
+    assert band['pl_pad'] == pl_pad
+    if band['nb'] > 1:
+        assert band['win'] == 128 * -(-(band['stride'] + L + pl_pad) // 128)
+        assert band['Kpad'] == (band['nb'] + 1) * band['stride']
+    else:
+        assert band['Kpad'] == band['win'] == band['ns'] * band['seg'] and band['win'] >= pl_pad + K
+    print(f'{case}: pl_pad {band["pl_pad"]} win {band["win"]} kob {band["kob"]} nb {band["nb"]} Kpad {band["Kpad"]} '
+          f'({np.count_nonzero(blocks)} nonzeros)')
+
+
+def test_band_layout_too_wide_for_two_blocks():
+    """A filter longer than the two column blocks the kernel reads per output block: a ValueError that says so (an
+    AssertionError before), whatever the pad."""
+    from fastsar.pallas_ffbp import band_blocks2
+    K, D, L = 2000, 2, 300
+    taps = np.kaiser(L, 8.0) * np.sinc((np.arange(L) - (L - 1) / 2) / D) / D
+    Ko = K // D
+    Fk = np.zeros((K, Ko))
+    for j in range(Ko):
+        i = D * j + np.arange(L) - L // 2
+        ok = (i >= 0) & (i < K)
+        Fk[i[ok], j] = taps[ok]
+    with pytest.raises(ValueError, match='two column blocks'):
+        band_blocks2(Fk, D, kob=128)

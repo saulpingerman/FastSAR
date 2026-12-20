@@ -178,6 +178,16 @@ unchanged.
   documented `MemoryError` comes before a program is compiled or anything is uploaded. 0.5.0 raised it only once
   the upload or the formation had run the device out of memory. A history that passes the check and still runs
   the device out of memory raises the same error there, as before.
+- `ImageFormer(backend='tpu')` with an explicit `pmax` raised an `AssertionError` while it was built for some
+  plans: on the Umbra Iowa collection at `pmax=0.7` and `0.75`, on a TPU v5e and a v6e. The TPU level kernel cuts
+  a level's range decimation matrix into blocks of output columns, each read through a window of the padded row,
+  and the row's left padding was taken from the filter length less the first row of the matrix's first column.
+  Where the filter's margin outputs lie wholly before the first sample (Iowa's first level at 0.7: decimation by
+  9, 127 taps, a margin of 131 rows) the first columns are empty, the padding came out at 128, and every later
+  block's filters started before its window. The padding and window now come from each column's own first and
+  last rows; every plan the old layout held gets the same layout, so those images are unchanged. A filter too long
+  for the kernel's two column blocks now raises a `ValueError` that says so (none of the plans `pmax` 0.3 to 0.85
+  give does). `pmax=0.4`, the default up to 0.5.0, was not affected on the record collections.
 
 ## [0.5.0] - 2026-12-19
 

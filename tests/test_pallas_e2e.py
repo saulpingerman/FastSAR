@@ -144,3 +144,34 @@ def test_upload_memory_error(scene, monkeypatch):
     with pytest.raises(ValueError, match='something else'):
         f(S)
     print('  upload: RESOURCE_EXHAUSTED as ValueError and RuntimeError -> MemoryError; other errors pass through')
+
+
+def test_tpu_image_with_empty_first_filter_columns():
+    """ImageFormer(backend='tpu') at pmax 0.7 on a collection whose first-level range filter has all-zero first columns
+    and a margin beyond the lane-aligned filter length (Dk 9, 127 taps, pl 131: Iowa's first level at pmax 0.7, on a
+    row of 4,800 samples cut into three output blocks). 1.0.0's first candidates raised an AssertionError building
+    it; the image matches the cpu and jax backends' at the same pmax."""
+    import math
+    import fastsar
+    from fastsar import sim as fsim
+    C = 299792458.0
+    fc, r0, n, sp, P, K, df = 9.6e9, 5e3, 128, 0.5, 128, 4800, 405e3
+    psi = math.radians(30.0)
+    dy = C / fc * r0 / (2 * 1.5 * n * sp)
+    ant = np.stack([np.full(P, -r0 * math.cos(psi)), (np.arange(P) - (P - 1) / 2) * dy, np.full(P, r0 * math.sin(psi))], 1)
+    fmin = fc - K // 2 * df
+    rng = np.random.default_rng(3)
+    pos = np.stack([rng.uniform(-28, 28, 30), rng.uniform(-28, 28, 30), np.zeros(30)], 1)
+    amp = rng.standard_normal(30) + 1j * rng.standard_normal(30)
+    S = fsim.simulate_brute(fsim.Collect(fmin=fmin, df=df, K=K, ant=ant, res=0.5), pos, amp).astype(np.complex64)
+    f = fastsar.ImageFormer(ant, fmin, df, K, n, n, sp, sp, backend='tpu', pmax=0.7)
+    lv = f._plan['levels'][0]
+    band = f._fn.stages['bands'][(lv['P'], lv['K'], lv['Dk'])]
+    L, pl = lv['fir_k']['L'], lv['fir_k']['pl']
+    assert (lv['Dk'], L, pl) == (9, 127, 131) and band['nb'] > 1 and pl > 128 * -(-L // 128), (lv['Dk'], L, pl, band['nb'])
+    img = f(S)
+    for be, lim in (('cpu', -80), ('jax', -90)):
+        ref = fastsar.ImageFormer(ant, fmin, df, K, n, n, sp, sp, backend=be, pmax=0.7)(S)
+        e = 10 * np.log10(np.sum(np.abs(img - ref) ** 2) / np.sum(np.abs(ref) ** 2))
+        print(f'  empty first columns (pad {band["pl_pad"]}, window {band["win"]}): tpu (interpret) vs {be} {e:.1f} dB')
+        assert e < lim, (be, e)
