@@ -40,11 +40,10 @@ gives the measurements):
 - Sentinel-1 EW bursts no longer warn with `ExperimentalWarning`: EW is supported in 1.0.
 - `ImageFormer(backend='tpu')` raises its `MemoryError` for a history beyond the TPU's memory when it is built,
   where 0.5 raised it from the first call.
-- Factorized backprojection takes the default plan of its device class (`pmax='auto'`: 0.6, 0.65 on x86-64 CPUs, 0.7 on a TPU v5e;
-  [precision.md](precision.md#the-default-plan)), so its whole images differ from 0.5's (mosaics, with their
-  aperture weight, and plans that would decimate the pulses less in all keep 0.4); `pmax=0.4` gives 0.5's images
-  (`form_image`, `ImageFormer`, and since 1.0 `form_cphd`, `process_cphd`, `process_stack` and
-  `patches.form_mosaic`).
+- Factorized backprojection's default is `pmax='auto'`, the default plan of the device class
+  ([precision.md](precision.md#the-default-plan)), which in 1.0 is 0.5's plan, 0.4, on every device: its images are
+  0.5's. `pmax` also pins the plan of `form_cphd`, `process_cphd`, `process_stack` and `patches.form_mosaic` since
+  1.0; `pmax=0.4` gives 0.5's images in every 1.x release.
 
 ## From 0.4 to 0.5
 

@@ -55,10 +55,11 @@ drop to 16. The prediction is kept as ImageFormer.predicted_error_db.
 
 Plan: pmax='auto' (default) takes the passband fraction of the decimation filters (70 dB) that is the default of the
 device class (_device_class: the CPU's architecture, the GPU's compute capability, the TPU's generation;
-ffbp2._DEFAULT_PLANS, docs/precision.md), the common default for a device not listed, and 0.5.0's 0.4 for a former
-with an aperture weight (a mosaic's patches) or whose plan at the device's passband would decimate the pulses less
-in all (ImageFormer); a number between 0 and 1 is that passband on every device (0.4 gives 0.5.0's images). The plan
-taken is kept as ImageFormer.pmax, ImageFormer.plan and ImageFormer.plan_note.
+ffbp2._DEFAULT_PLANS, docs/precision.md), the common default for a device not listed: 0.4, 0.5.0's plan, on every
+class in 1.0. Where a class's passband is wider, 0.4 stays for a former with an aperture weight (a mosaic's patches)
+or whose plan at the device's passband would decimate the pulses less in all (ImageFormer); a number between 0 and 1
+is that passband on every device (0.4 gives 0.5.0's images). The plan taken is kept as ImageFormer.pmax,
+ImageFormer.plan and ImageFormer.plan_note.
 """
 import numbers
 import os
@@ -608,14 +609,15 @@ class ImageFormer:
     ValueError that names the other backends.
     pmax: the passband fraction of the decimation filters (70 dB). 'auto' (default): the default of the device class
     (_device_class; the cpu backend's where backend='auto' takes the cpu as above), or the common default for a
-    device class without an entry of its own (ffbp2._DEFAULT_PLANS, ffbp2._COMMON_PLAN); but 0.5.0's plan, 0.4, with
-    an aperture_weight (applied per final subaperture, whose span in pulses a wider passband lengthens: on a 2025
-    Capella stripmap 0.6 lost 1.5 dB against 0.4, 0.7 4.7 dB), and where the device's passband would decimate the
-    pulses less in all than 0.4 (the product of the levels' pulse decimations below 0.4's, where a level's pulse
-    filter is longer than its axis and leaves that level undecimated: a short aperture, or a long one at some grids;
-    such a plan forms more slowly). A number between 0 and 1: that passband on every device (0.4 gives 0.5.0's
-    images). former.pmax: the passband taken; former.plan: dict(pmax, atten, device_class, source: 'table',
-    'common', 'weighted', 'guard' or 'explicit'); former.plan_note: the plan in words."""
+    device class without an entry of its own (ffbp2._DEFAULT_PLANS, ffbp2._COMMON_PLAN), 0.4 on every class in 1.0;
+    where a class's passband is wider, 0.5.0's plan, 0.4, with an aperture_weight (applied per final subaperture,
+    whose span in pulses a wider passband lengthens: on a 2025 Capella stripmap 0.6 lost 1.5 dB against 0.4, 0.7 4.7
+    dB), and where the device's passband would decimate the pulses less in all than 0.4 (the product of the levels'
+    pulse decimations below 0.4's, where a level's pulse filter is longer than its axis and leaves that level
+    undecimated: a short aperture, or a long one at some grids; such a plan forms more slowly). A number between 0
+    and 1: that passband on every device (0.4 gives 0.5.0's images). former.pmax: the passband taken; former.plan:
+    dict(pmax, atten, device_class, source: 'table', 'common', 'weighted', 'guard' or 'explicit'); former.plan_note:
+    the plan in words."""
 
     _padded = None              # _MosaicFormer's padded= (patches.form_mosaic)
 

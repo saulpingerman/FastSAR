@@ -193,21 +193,23 @@ def fir(F, D, m):
 
 # The factorized former's default plan (ImageFormer(pmax='auto')): the passband fraction of the decimation filters
 # for each device class (api._device_class), with the filters at _PLAN_ATTEN dB. A class not in the table takes
-# _COMMON_PLAN. A former with an aperture weight (a mosaic's patches), and one whose plan at its class's passband
-# would decimate the pulses less in all than _BASE_PLAN's (the product of the levels' pulse decimations: a level's
-# pulse filter longer than its axis), takes _BASE_PLAN.
-# The entries of the listed classes change only in a major release; a minor release may add a class
-# (docs/versioning.md). pmax=<number> pins the plan on every device (0.4 gives 0.5.0's images).
+# _COMMON_PLAN. Where a class's passband is wider than _BASE_PLAN, a former with an aperture weight (a mosaic's
+# patches), and one whose plan at that passband would decimate the pulses less in all than _BASE_PLAN's (the product
+# of the levels' pulse decimations: a level's pulse filter longer than its axis), takes _BASE_PLAN.
+# 1.0 keeps 0.5.0's plan on every class: a wider passband was faster on the record scenes at their grids but slower
+# on other spotlights and grids (docs/precision.md, the default plan). A 1.x minor release may change a class's entry
+# for speed where no record image loses more than 0.5 dB (docs/versioning.md). pmax=<number> pins the plan on every
+# device (0.4 gives 0.5.0's images).
 _DEFAULT_PLANS = {
-    'cpu-x86_64': 0.65,
-    'cpu-arm64': 0.6,
-    'cuda-8.0': 0.6,          # A100
-    'cuda-8.9': 0.6,          # L4
-    'cuda-9.0': 0.6,          # H100
-    'tpu-v5e': 0.7,
-    'tpu-v6e': 0.6,
+    'cpu-x86_64': 0.4,
+    'cpu-arm64': 0.4,
+    'cuda-8.0': 0.4,          # A100
+    'cuda-8.9': 0.4,          # L4
+    'cuda-9.0': 0.4,          # H100
+    'tpu-v5e': 0.4,
+    'tpu-v6e': 0.4,
 }
-_COMMON_PLAN = 0.6
+_COMMON_PLAN = 0.4
 _BASE_PLAN = 0.4              # 0.5.0's plan: aperture-weighted formers and the guard on the pulse decimation (above)
 _PLAN_ATTEN = 70.0            # dB: the attenuation of every plan ImageFormer takes (make_plan's default)
 

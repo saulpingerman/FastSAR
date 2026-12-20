@@ -174,7 +174,9 @@ def test_tpu_need_is_the_layout(small, monkeypatch):
     print('\nTPU memory model: the history part is the program\'s planes')
     bad = []
     monkeypatch.setenv('FFBP_FORCE_TPU_KERNELS', '1')
-    fj = fastsar.ImageFormer(*small.args, backend='jax')
+    # pmax 0.6: a plan whose first level has a padded range band (layout); at 0.4 this small scene's program holds the
+    # bare planes (no layout), which the need counts as they are
+    fj = fastsar.ImageFormer(*small.args, backend='jax', pmax=0.6)
     plan, K = fj._plan, fj._Kf
     for name, rule in (('dense', ffbp2.dense_pulse_filter), ('banded', lambda lv: False)):
         with monkeypatch.context() as mp:
@@ -222,7 +224,7 @@ def test_tpu_memory_limit(small, tpu_calls, monkeypatch):
     print('\nthe tpu backend refuses a history beyond the device limit when the former is built')
     bad = []
     # the tpu former's plan is the jax former's (the same tile and levels; no range gate off cuda) at one passband
-    # given to both (the default plans differ by device class since 1.0: a TPU v5e takes 0.7, jax the common 0.6)
+    # given to both (the default plans may differ by device class: a release may give the TPU v5e a plan of its own)
     fj = fastsar.ImageFormer(*small.args, backend='jax', pmax=0.6)
     need = fmem.tpu_need(fj._plan, fj._Kf, 1)['total']
     tpu_calls.clear()

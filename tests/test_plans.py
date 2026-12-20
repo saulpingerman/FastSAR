@@ -127,6 +127,17 @@ def test_the_table_lists_the_record_device_classes():
     assert ffbp2._BASE_PLAN == 0.4
 
 
+def test_1_0_keeps_0_5_plan_on_every_class(scene):
+    """1.0's table: every listed class and the common plan take 0.4, 0.5.0's plan (a wider passband was faster on the
+    record scenes at their grids but slower on other spotlights and grids), so 'auto' forms 0.5.0's images: the
+    default former's image equals pmax=0.4's bit for bit, its plan resolved from the table."""
+    assert all(v == ffbp2._BASE_PLAN == 0.4 for v in ffbp2._DEFAULT_PLANS.values()) and ffbp2._COMMON_PLAN == 0.4
+    d = fastsar.ImageFormer(*scene.args, **GRID, backend='cpu')
+    assert d.plan['source'] in ('table', 'common') and d.pmax == 0.4
+    p04 = fastsar.ImageFormer(*scene.args, **GRID, backend='cpu', pmax=0.4)
+    assert np.array_equal(bits(d(scene.S)), bits(p04(scene.S)))
+
+
 # ------------------------------------------------------------------------------------------------ resolution
 
 @pytest.mark.parametrize('cls', LISTED + ('cuda-12.0', 'tpu-v4', 'jax-gpu', 'jax-cpu', 'cpu-riscv64'))

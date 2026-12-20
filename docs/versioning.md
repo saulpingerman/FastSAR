@@ -48,11 +48,11 @@ behaviour available through an argument.
 
 ## The default plan
 
-Defaults freeze at 1.0, the factorized former's default plan per device class among them
-([precision.md](precision.md#the-default-plan)): the table's entries for the listed device classes change only in
-a major release, and so do the cases in which `'auto'` keeps 0.5.0's plan instead (a former with an aperture
-weight, a plan that would decimate the pulses less in all). A minor release may add a class (a device that took the
-common plan then takes its own), with a changelog line. `pmax=<number>` pins the plan on every device and version.
+Defaults freeze at 1.0, with one exception: the factorized former's default plan per device class
+([precision.md](precision.md#the-default-plan)), 0.4 on every class in 1.0. A 1.x minor release may change a device
+class's default plan for speed, or give a device that took the common plan a plan of its own, where the accuracy
+floor holds: no record image more than 0.5 dB less accurate than the previous release's. The change is announced in
+the changelog with the measured times and errors. `pmax=<number>` pins the plan on every device and version.
 
 ## Deprecation
 
