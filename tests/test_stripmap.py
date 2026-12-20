@@ -129,6 +129,140 @@ def test_backends_agree(alg, jax_cpu):
             assert v < -110, (alg, name, k, v)
 
 
+def _read_case(case, rng):
+    """Rows x [m, nx] and the read index i0 = stride j + e [m, nout] of a constructed structure, with the columns that
+    matter (valid): omega-k's small spread (e in {-1, 0}); RDA's large per-row shifts on a stride of two; reads that
+    wrap at both ends of short rows, more than a row's length; tiles of a squint's slope with columns that do not
+    matter (and read anywhere)."""
+    m = 48
+    if case == 'spread':
+        stride, nx, nout, T = 1, 257, 257, 257
+        e = np.where(np.arange(nout)[None, :] < rng.integers(0, nout, (m, 1)), 0, -1)
+        valid = np.ones((m, nout), bool)
+    elif case == 'shifts':
+        stride, nx, nout, T = 2, 320, 150, 150
+        e = 3 + rng.integers(0, 200, (m, 1)) + (np.arange(nout)[None, :] >= rng.integers(0, nout, (m, 1)))
+        valid = np.ones((m, nout), bool)
+    elif case == 'wrap':
+        stride, nx, nout, T = 1, 13, 13, 13
+        e = rng.integers(-40, 40, (m, 1)) + (np.arange(nout)[None, :] >= rng.integers(0, nout, (m, 1)))
+        valid = np.ones((m, nout), bool)
+    else:                                                    # 'tiles'
+        stride, nx, nout, T = 1, 1000, 1000, 128
+        e = np.floor(rng.uniform(0.02, 0.05, (m, 1)) * np.arange(nout)[None, :]).astype(np.int64) - 7
+        valid = rng.uniform(size=(m, nout)) > 0.2
+        e = np.where(valid, e, rng.integers(-10 ** 6, 10 ** 6, (m, nout)))
+    x = (rng.standard_normal((m, nx)) + 1j * rng.standard_normal((m, nx))).astype(np.complex64)
+    fr = rng.uniform(0, 1, (m, nout)).astype(np.float32)
+    return x, e.astype(np.int32), fr, valid, stride, T
+
+
+def _read_plan_exact(e, valid, T):
+    """Origins, spread D and shift range R (powers of two) of e on tiles of T columns, from e itself."""
+    m, nout = e.shape
+    nt = -(-nout // T)
+    big = np.iinfo(np.int64).max
+    E = np.pad(e.astype(np.int64), ((0, 0), (0, nt * T - nout)), mode='edge').reshape(m, nt, T)
+    V = np.pad(valid, ((0, 0), (0, nt * T - nout))).reshape(m, nt, T)
+    s = np.min(np.where(V, E, big), 2)
+    has = V.any(2)
+    org = np.where(has.any(0), np.min(np.where(has, s, big), 0), 0)
+    d = int(np.max(np.where(V, E - s[:, :, None], 0)))
+    r = int(np.max(np.where(has, s - org[None, :], 0)))
+    return org.astype(np.int32), 1 << d.bit_length(), 1 << r.bit_length()
+
+
+@pytest.mark.parametrize('case, shift', [('spread', 'barrel'), ('shifts', 'barrel'), ('shifts', 'slice'),
+                                         ('wrap', 'barrel'), ('tiles', 'barrel'), ('tiles', 'slice')])
+def test_window_read(case, shift):
+    """The JAX engine's windowed read (static slices of shifted windows, the TPU's) against its gathers on rows with
+    constructed index structures: the same sums on the columns that matter (more than 120 dB below the energy), and
+    the read's check reports a spread or a shift beyond the windows."""
+    import jax
+    import jax.numpy as jnp
+    from fastsar import _wk
+    gather, window, _ = _wk._jax_reads()
+    h, beta = 8, jnp.float32(17.6)
+    i0b = jnp.float32(np.i0(17.6))
+    x, e, fr, valid, stride, T = _read_case(case, np.random.default_rng(7))
+    i0 = stride * np.arange(e.shape[1], dtype=np.int32)[None, :] + e
+    org, D, R = _read_plan_exact(e, valid, T)
+    g = np.asarray(jax.jit(lambda *a: gather(*a, h, beta, i0b))(x, i0, fr))
+
+    def win(D, R, org):
+        f = jax.jit(lambda *a: window(*a, h, beta, i0b, stride=stride, T=T, D=D, R=R, shift=shift))
+        y, ok = f(x, e, fr, valid, org)
+        return np.asarray(y), bool(ok)
+    y, ok = win(D, R, org)
+    err = rel_db(y[valid], g[valid])
+    print(f'\n{case} ({shift}): T {T} D {D} R {R}: window against gathers {err:.1f} dB, max |diff| '
+          f'{np.abs(y - g)[valid].max():.2g}')
+    assert ok and err < -120, (case, err)
+    if D > 1:
+        assert not win(D // 2, R, org)[1]                    # a spread above the windows' D
+    if R > 1:
+        assert not win(D, R // 2, org)[1]                    # shifts beyond R
+    assert not win(D, R, org + 1)[1]                         # origins above the least read
+
+
+def _engine_paths(alg, x, p, kw, modes=('gather', 'window-only', 'window')):
+    from fastsar import _wk
+    out = {}
+    old = _wk.JAX_READ
+    try:
+        for mode in modes:
+            _wk.JAX_READ = mode
+            out[mode] = _run(alg, x, p, 'jax', kw)
+    finally:
+        _wk.JAX_READ = old
+    return out
+
+
+@pytest.mark.parametrize('alg', ['omegak', 'rda'])
+def test_jax_reads_agree(alg):
+    """The JAX engine (on JAX's default device) forms the same image with the windowed reads as with the gathers, to
+    more than 120 dB, on the airborne raw and the Capella-like cases; the host's plan takes the windows there."""
+    from fastsar import _wk
+    for name, x, p, kw in _cases():
+        blk = _wk.Block(v=p.v, r_ref=p.r0, sq=p.squint, La=p.La, jin0=0, nin=p.nr, c0=0, nc=p.nr)
+        n = _wk.fft_size(p, p.nr, alg, kw['compressed'])
+        v = _wk.vectors(p, blk, alg, p.na, n, compressed=kw['compressed'], rwin=kw.get('rwin'), src=alg == 'rda',
+                        umax=1.0, band=True)
+        plan = _wk._read_plan(p, v, alg, n, n if alg == 'omegak' else p.nr, 8)
+        assert plan is not None and plan['D'] <= 4, (alg, name)
+        imgs = _engine_paths(alg, x, p, kw)
+        out = {k: rel_db(imgs[k], imgs['gather']) for k in ('window-only', 'window')}
+        print(f'\n{alg} {name}: tiles of {plan["T"]}, spread {plan["D"]}; ' +
+              ', '.join(f'{k} against gathers {v:.1f} dB' for k, v in out.items()))
+        for k, v in out.items():
+            assert v < -120, (alg, name, k, v)
+
+
+def test_jax_reads_fallback(monkeypatch):
+    """Host bounds that miss the reads (origins three samples high): the windows' check fails, 'window' forms the
+    block again with the gathers (the gathers' image), and without that fallback the image is wrong. A spread above
+    DCAP leaves the plan to the gathers."""
+    from fastsar import _wk
+    name, x, p, kw = _cases()[1]
+    ref = _engine_paths('omegak', x, p, kw, ('gather',))['gather']
+    bounds = _wk._read_bounds
+
+    def high(*a, **k):
+        lo, hi, shi, ok = bounds(*a, **k)
+        return lo + 3, hi + 3, shi + 3, ok
+    monkeypatch.setattr(_wk, '_read_bounds', high)
+    imgs = _engine_paths('omegak', x, p, kw, ('window', 'window-only'))
+    e_fb, e_wrong = rel_db(imgs['window'], ref), rel_db(imgs['window-only'], ref)
+    print(f'\nwrong bounds: window (fallback) against gathers {e_fb:.1f} dB, window-only {e_wrong:.1f} dB')
+    assert e_fb < -120 and e_wrong > -60, (e_fb, e_wrong)
+    monkeypatch.setattr(_wk, '_read_bounds', bounds)
+    monkeypatch.setattr(_wk, 'DCAP', 1)
+    blk = _wk.Block(v=p.v, r_ref=p.r0, sq=p.squint, La=p.La, jin0=0, nin=p.nr, c0=0, nc=p.nr)
+    n = _wk.fft_size(p, p.nr, 'omegak', True)
+    v = _wk.vectors(p, blk, 'omegak', p.na, n, compressed=True, rwin=None, src=False, umax=1.0, band=True)
+    assert _wk._read_plan(p, v, 'omegak', n, n, 8) is None
+
+
 @pytest.mark.cuda
 @pytest.mark.parametrize('alg', ['omegak', 'rda'])
 def test_backends_cuda(alg):
