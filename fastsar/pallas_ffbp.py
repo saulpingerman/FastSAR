@@ -28,6 +28,30 @@ SEG_MAX = 32768          # band_blocks2: samples of a row that one grid step of 
                          # row (134,000 samples, an Umbra spotlight) is cut into segments whose products accumulate in the output
 
 
+def _row_spans(Fk):
+    """The first and last nonzero row of each column of Fk [K, Ko], and whether the column has any. A decimator's
+    margin outputs can lie wholly before the first input (or after the last): with a long margin D m, the first
+    columns of the matrix are all zero."""
+    nz = Fk != 0
+    return nz.argmax(0), Fk.shape[0] - 1 - nz[::-1].argmax(0), nz.any(0)
+
+
+def _left_pad(spans, D, kob, lane):
+    """The least left padding, a multiple of `lane`, at which every nonzero of the matrix lies at or after the start
+    of its output block's window: padded row b D kob for the outputs b kob .. (b + 1) kob - 1."""
+    first, _, has = spans
+    j = np.nonzero(has)[0]
+    need = int((D * kob * (j // kob) - first[j]).max()) if j.size else 0
+    return lane * int(math.ceil(max(0, need) / lane))
+
+
+def _span_end(spans, D, kob, pl_pad):
+    """One past the last padded row, counted from its block's window start, that a nonzero of the matrix occupies."""
+    _, last, has = spans
+    j = np.nonzero(has)[0]
+    return int((last[j] + pl_pad - D * kob * (j // kob)).max()) + 1 if j.size else 0
+
+
 def band_blocks(Fk, D, kob=256, lane=LANE, chunk_align=512):
     """Cut the decimation matrix Fk [K, Ko] (output j depends on inputs D j + r - pl, r < L) into blocks.
 
@@ -40,13 +64,17 @@ def band_blocks(Fk, D, kob=256, lane=LANE, chunk_align=512):
     L = int(nz[-1] - nz[0] + 1)
     # padded column index: kp = k + pl_pad; output j uses kp in [D j + off, D j + off + L) with off = first nz of column 0 + pl_pad
     first0 = int(np.nonzero(Fk[:, 0])[0][0]) if np.any(Fk[:, 0]) else 0
-    # choose pl_pad so that column 0's window starts at a non-negative padded index and is a multiple of the lane width
-    pl_pad = lane * int(math.ceil(max(0, L - first0) / lane))
+    # choose pl_pad so that column 0's window starts at a non-negative padded index and is a multiple of the lane width;
+    # where the first columns are all zero (pl >= L) that can fall short of the filter's margin pl, and the pad is then
+    # the one every column's own first row needs (see band_blocks2)
+    spans = _row_spans(Fk)
+    pl_pad = max(lane * int(math.ceil(max(0, L - first0) / lane)), _left_pad(spans, D, kob, lane))
     stride = D * kob
     nb = -(-Ko // kob)
     Ko_pad = nb * kob
     win = int(lane * math.ceil((stride + L + pl_pad) / lane))
-    Kpad = int(chunk_align * math.ceil((pl_pad + K + win) / chunk_align))
+    win = max(win, lane * int(math.ceil(_span_end(spans, D, kob, pl_pad) / lane)))
+    Kpad = int(chunk_align * math.ceil(max(pl_pad + K + win, (nb - 1) * stride + win) / chunk_align))
     Fpad = np.zeros((Kpad, Ko_pad), np.float64)
     Fpad[pl_pad:pl_pad + K, :Ko] = Fk
     blocks = np.zeros((nb, win, kob), np.float32)
@@ -177,21 +205,33 @@ def band_blocks2(Fk, D, kob=None, lane=LANE, chunk=128, kob_max=512):
     nz = np.nonzero(Fk[:, Ko // 2])[0]
     L = int(nz[-1] - nz[0] + 1)
     first0 = int(np.nonzero(Fk[:, 0])[0][0]) if np.any(Fk[:, 0]) else 0
-    pl_pad = lane * int(math.ceil(max(0, L - first0) / lane))
+    # Left padding: the filter length less column 0's first row, lane-aligned, or more where the matrix needs it. That
+    # rule assumes column 0 has a nonzero. When the decimator's margin D m exceeds its half length by more than about
+    # D / 2, the first columns are all zero, their filters' starts pl rows before the first input, and the rule's pad
+    # can fall short of pl (Iowa at passband 0.7: Dk 9, L 127, pl 131, a pad of 128): every column of a later block then
+    # starts before its window. _left_pad takes each column's own first row, and the pad is the larger of the two: the
+    # rule's wherever it held every nonzero, so those layouts (and their images) are unchanged.
+    spans = _row_spans(Fk)
+    pl_rule = lane * int(math.ceil(max(0, L - first0) / lane))
+
+    def left(kob):
+        return max(pl_rule, _left_pad(spans, D, kob, lane))
+
     if kob is None:
         kob = lane * int(math.ceil(Ko / lane))
         if kob > kob_max:
             kob = 256
     nb = -(-Ko // kob)
-    if nb == 1 and chunk * math.ceil((pl_pad + K) / chunk) * kob > WIN_MAX:
+    if nb == 1 and chunk * math.ceil((left(kob) + K) / chunk) * kob > WIN_MAX:
         # one block would cover the whole row: a range line of 134,000 samples (an Umbra spotlight) makes it 137 MB in
         # bfloat16, more than the v6e's 128 MB of vector memory; narrower output blocks bound the window to about two
         # strides (rows that fit in one block are unchanged)
         for kob in (256, lane):
             nb = -(-Ko // kob)
-            if nb > 1 and chunk * math.ceil((D * kob + L + pl_pad) / chunk) * kob <= WIN_MAX:
+            if nb > 1 and chunk * math.ceil((D * kob + L + left(kob)) / chunk) * kob <= WIN_MAX:
                 break
         nb = -(-Ko // kob)
+    pl_pad = left(kob)
     Ko_pad = nb * kob
     ns = 1
     if nb == 1:
@@ -207,8 +247,19 @@ def band_blocks2(Fk, D, kob=None, lane=LANE, chunk=128, kob_max=512):
         if stride % chunk:
             chunk = lane                                    # the chunks must not straddle the two column blocks
         win = int(chunk * math.ceil((stride + L + pl_pad) / chunk))
-        assert win <= 2 * stride, (win, stride, L, pl_pad)
-        Kpad = (nb + 1) * stride                            # one spare block so that the halo of the last block exists
+        # the rows the blocks' nonzeros span from their windows' starts: within the window above wherever the pad
+        # held them; where that window exceeds the kernel's two column blocks, the span itself, which is shorter by
+        # about pl + D
+        span = int(chunk * math.ceil(_span_end(spans, D, kob, pl_pad) / chunk))
+        if win > 2 * stride:
+            win = span
+        win = max(win, span)
+        if win > 2 * stride:
+            raise ValueError(f'the TPU level kernel reads two column blocks of {stride} samples per block of {kob} '
+                             f'outputs, and the range filters of a block (decimation by {D}, {L} taps) span {span} '
+                             f'samples, more than {2 * stride}; use a lower pmax or another backend')
+        # one spare block so that the halo of the last block exists
+        Kpad = stride * max(nb + 1, -(-(pl_pad + K) // stride))
     assert Kpad >= pl_pad + K, (Kpad, pl_pad, K)
     Fpad = np.zeros((Kpad, Ko_pad), np.float64)
     Fpad[pl_pad:pl_pad + K, :Ko] = Fk
