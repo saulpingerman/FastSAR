@@ -1038,8 +1038,8 @@ def write_sentinel1(path, col, pos, amp, lat, lon, height=0.0, heading=0.0, *, s
     follows the range decimation code (default 0: 112.6 MHz) and the chirp bandwidth is the collection's unless
     given; internal_delay (s) the instrument's internal delay, which delays the echoes and positions the chirp in the
     cal_packets calibration packets of each type written ahead of the echoes (io.read_sentinel1 estimates it from
-    them; in burst modes the echoes arrive sentinel1.echo_delay_correction earlier than that, for the mission the file
-    name starts with, as the instrument's do and the reader corrects); the data of each packet are the echo of the
+    them; the echoes arrive sentinel1.echo_delay_correction earlier than that, for the mission the file name starts
+    with, as the instrument's do and the reader corrects in every mode); the data of each packet are the echo of the
     pulse sent `rank` intervals earlier (default: as many as the near range spans), and the packet is stamped at the latch time before its own pulse. The radar looks right. troposphere: the echoes carry the standard atmosphere's delay, which the reader removes by default.
     Burst modes: bursts [(swath number, first pulse, pulses), ...] writes only those pulses, each run with its swath
     number and with the first `rank` packets of each run empty (their windows close before the run's first echo
@@ -1078,12 +1078,12 @@ def write_sentinel1(path, col, pos, amp, lat, lon, height=0.0, heading=0.0, *, s
     if swst_code < 0:
         raise ValueError('the near range is too short for this rank and PRI')
     tau0 = rank * pri + swst_code / s1.F_REF + s1.T_SUPPRESSED
-    # in burst modes the echoes' delay is the calibration packets' less the reader's correction, as found for the
-    # instrument (sentinel1.echo_delay_correction of the mission the file name starts with, which io.read_sentinel1
-    # adds back)
+    # the echoes' delay is the calibration packets' less the reader's correction, as found for the instrument
+    # (sentinel1.echo_delay_correction of the mission the file name starts with, which io.read_sentinel1 adds back in
+    # every mode; in burst modes only before 1.0)
     import os
     mission = os.path.basename(str(path)).split('-')[0].upper()
-    echo_delay = internal_delay - (s1.echo_delay_correction(mission) if bursts is not None else 0.0)
+    echo_delay = internal_delay - s1.echo_delay_correction(mission)
     n = int(np.ceil(2.0 * (r.max() + r_margin) / C * fs - (tau0 - echo_delay) * fs)) + L
     n += n % 2
     nq = n // 2
