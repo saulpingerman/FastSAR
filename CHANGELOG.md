@@ -234,6 +234,15 @@ unchanged.
   last rows; every plan the old layout held gets the same layout, so those images are unchanged. A filter too long
   for the kernel's two column blocks now raises a `ValueError` that says so (none of the plans `pmax` 0.3 to 0.85
   give does). `pmax=0.4`, the default up to 0.5.0, was not affected on the record collections.
+- Sentinel-1 stripmap (`read_sentinel1`, `form_cphd`): the reader takes ESA's SWST bias of the mission out of the
+  echoes' delays and adds the range calibration found against surveyed reflectors (`sentinel1.echo_delay_correction`)
+  in every mode, as it has done in IW and EW bursts since 0.4.0; up to 0.5.0 stripmap removed only the internal
+  delay. ESA's current processing takes the bias out of stripmap too. On an S2 datatake of 2019-03-23 (IPF 2.91),
+  0.5.0's image lay 1.44 m nearer than ESA's SLC in slant range on both patches checked, and 1.0's lies 0.09 m nearer.
+  Stripmap images move 1.09 m farther on Sentinel-1A (7.26 ns two way), so against SLCs that ESA made without the
+  bias, such as the 2014 San Francisco datatake's (IPF 2.36), they now lie +1.00 and +1.16 m from ESA's where 0.5.0's
+  lay -0.03 and -0.06 m. `range_calibration=False` gives 0.5.0's stripmap images. The look-alike writer
+  (`sim.write_sentinel1`) delays stripmap echoes the same way.
 - ALOS PALSAR level 1.0 (`read_palsar`, `form_scansar`, `form_cphd`): each line's first sample is placed by its data
   window position, which JAXA's signal data record gives in whole nanoseconds, plus the whole pulse intervals before
   it (`raw.palsar_first_range`). Up to 0.5.0 it was placed by the record's slant range to the first sample, which

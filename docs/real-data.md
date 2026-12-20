@@ -503,6 +503,16 @@ on ALPSRP170550680 (FBS, 2009-04-07), -0.26 m on ALPSRP183970680 (FBD, 2009-07-0
 reader gives the same +2.15 m on ALPSRP191700690, so the offset is not FastSAR's processing. PALSAR stripmap images
 are accurate along the track to about 2.5 m of the survey across the mission.
 
+The agreement with JAXA's level 1.1 SLCs depends on the scene's backscatter. In 1.0, the median block coherence
+over four 1024 by 1024 blocks is 0.951 (HH) and 0.894 (HV) on ALPSRP083320680 (FBD, 2007-08-18), 0.910 on
+ALPSRP191700690 (FBS, 2009-08-30), and 0.845 (HH) and 0.661 (HV) on ALPSRP255300680 (FBD, 2010-11-09). The last is a
+low-backscatter scene whose cross-polarized return is weak: the amplitudes' normalized cross-correlation is 0.39 to
+0.46 in HV. 0.5.0 gives 0.850 and 0.663 there. The 0.005 between the two in HH comes from where the image falls on
+JAXA's grid, not from its focus. 1.0 places the first sample 0.33 m farther than the whole meters the file states
+(the data window's position, `raw.palsar_first_range`), and with 0.5.0's first-sample range it gives 0.5.0's value
+in every block. Keeping the troposphere, which moves the image 4.9 m, raises the median to 0.854. A coherence
+against JAXA's product thus moves by about 0.005 with the image's placement on its grid.
+
 ### ALOS PALSAR ScanSAR
 
 A wide-swath product (WB1, WB2) holds the lines of all its beams in one image file, in the order they were
@@ -735,9 +745,9 @@ and their spectra combined with the replica's signs, tx, rx and ta less epdn and
 Sentinel-1C and 1D), correlates it once with the nominal chirp, and places the peak on a grid 8 times finer than the
 samples. On 16 IW and EW products of Sentinel-1A, 1C and 1D it gives ESA's annotated delay to 0.06 ns.
 `read_sentinel1(internal_delay=)` takes a value in seconds instead, 0 for none, or an ESA SLC annotation file for
-ESA's value. In IW and EW bursts the reader also takes out ESA's SWST bias of the mission and adds a range
-calibration found against surveyed corner reflectors (`sentinel1.echo_delay_correction`,
-[sentinel1.md](sentinel1.md)). The packets' position records agree with ESA's precise orbit to 1.5 m rms (2.5 m
+ESA's value. In every mode the reader also takes out ESA's SWST bias of the mission and adds a range calibration
+found against surveyed corner reflectors (`sentinel1.echo_delay_correction`, [sentinel1.md](sentinel1.md));
+stripmap takes them since 1.0, IW and EW bursts since 0.4.0. The packets' position records agree with ESA's precise orbit to 1.5 m rms (2.5 m
 at most) on the 2014 San Francisco stripmap datatake; `read_sentinel1(orbit=)` takes an ESA orbit file (AUX_POEORB
 or AUX_RESORB, `sentinel1.orbit_from_file`) or state vectors instead. The standard atmosphere's delay is removed by
 default (`troposphere=False` keeps it, as ESA's products do).
@@ -745,12 +755,17 @@ default (`troposphere=False` keeps it, as ESA's products do).
 Checked against ESA's SLC of the same datatake in the SLC's own coordinates (each SLC pixel's zero-Doppler time and
 slant range mapped to a ground point through ESA's annotation, our image formed on those points by exact
 backprojection, the two amplitude images cross-correlated): on two 1024 by 1024 patches at 23 and 25 degrees of
-incidence of the 2014 San Francisco datatake our image lies +0.18 and -0.11 m from ESA's in slant range and 1.5 m
-behind it along track with the packets' orbit, and -0.03 and -0.06 m in slant range and 1.3 and 1.4 m along track
-with ESA's precise orbit (0.5.0). The replica's internal-delay estimate gives ESA's annotated value on this datatake
-(433.2 against 433.16 ns); with the estimate of 0.3.1, 3.5 ns shorter, the image lay 0.46 and 0.64 m beyond ESA's,
-and nothing else in the reader moved it. The 1.5 m along the track is ESA's azimuth-time convention described
-above. ESA's GRD, compared the same way through its slant-to-ground polynomials, agrees to 2.0 m in slant range and
-6.7 m along track at its 10 m posting. That SLC's annotated state vectors lie 450 m from the precise orbit (50 ms
+incidence of the 2014 San Francisco datatake, 1.0's image lies +1.00 and +1.16 m from ESA's in slant range and 1.3
+and 1.4 m behind it along track with ESA's precise orbit. ESA made that SLC (IPF 2.36) without taking out the SWST
+bias. 0.5.0, which did not take the bias out of stripmap either, lay -0.03 and -0.06 m from it; 1.0 lies farther by
+the bias less the range calibration (7.26 ns, 1.09 m). ESA's later processing takes the bias out of stripmap as
+well. On an S2 datatake of 2019-03-23 off French Guiana (IPF 2.91), 1.0's image lies -0.09 m from ESA's SLC in slant
+range on both patches checked, where 0.5.0's lay -1.44 m. FastSAR's stripmap range thus follows ESA's current
+instrument timing, about 1.1 m from SLCs that ESA processed without the bias, such as 2014's. The replica's
+internal-delay estimate gives ESA's annotated value on both datatakes (433.2 against 433.16 ns, and 444.6 against
+444.57 ns). 0.3.1's estimate, 3.5 ns shorter, put the 2014 image 0.52 m farther, and nothing else in the reader
+moved it. The 1.3 to 1.5 m along the track is ESA's azimuth-time convention described above. ESA's GRD, compared
+the same way through its slant-to-ground polynomials, agreed with 0.5.0's image to 2.0 m in slant range and 6.7 m
+along track at its 10 m posting. That SLC's annotated state vectors lie 450 m from the precise orbit (50 ms
 along track); the comparison maps through the annotation and removes the annotated orbit's departure from the
 precise one, and a check that geocodes against such a product must do the same.

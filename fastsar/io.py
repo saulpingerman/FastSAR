@@ -2668,9 +2668,9 @@ def read_sentinel1(path, *, polarization=None, meta=False, height=None, band_mar
     fastsar.sentinel1.echo_delay_correction (less ESA's SWST bias of the mission, plus the offset found against
     surveyed corner reflectors) to the echoes' delays (the estimate is ESA's annotated delay to 0.06 ns, so both give
     the same image); False leaves the delay alone. Since 1.0 stripmap takes it as the bursts do: ESA's current
-    processing takes the SWST bias out in every mode (on a 2019 S2 SLC, FastSAR with it lies 0.02 m from ESA in
-    slant range), and 0.5.0's stripmap images lay about 1.1 m nearer than such SLCs, matching only those processed
-    without it (the 2014 one in docs/real-data.md).
+    processing takes the SWST bias out in every mode (on a 2019 S2 SLC FastSAR lies 0.09 m from ESA in slant range,
+    0.5.0 1.44 m), and stripmap images now lie about 1.1 m from SLCs processed without it (the 2014 one in
+    docs/real-data.md).
     aux_ins: ESA's AUX_INS product of the mission (a path, or sentinel1.read_aux_ins's dict): the receiver's gain variation over the
     sampling window is divided out of the raw samples as ESA's processor does (sentinel1.receiver_gain; half a dB
     across an IW subswath of Sentinel-1A). troposphere: 'model' (default) removes the standard atmosphere's delay

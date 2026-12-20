@@ -577,7 +577,8 @@ this release), and `'auto'` takes the GPU where CuPy has one and otherwise the C
   `sentinel1.sampling_frequency(range_decimation)` and `sentinel1.chirp(tx_start_frequency, tx_ramp_rate,
   tx_pulse_length, fs)`: the instrument's sampling rate and transmitted pulse.
   `sentinel1.replica_delay(pulses, combo, nominal, fs, up=8)`: the internal delay of a reconstructed replica.
-  `sentinel1.echo_delay_correction(mission)`: the delay `io.read_sentinel1` adds to the echoes of IW and EW bursts.
+  `sentinel1.echo_delay_correction(mission)`: the delay `io.read_sentinel1` adds to the echoes in every mode (stripmap
+  since 1.0).
 - Radiometry: `sentinel1.beta_constant(mission, mode)`, `beam_gain(aux_pp1, swath, polarisation)`,
   `elevation_nadir(mission, aux_pp1=None, mode='IW')`, `element_gain(psi, pattern=None)`, `range_gain(meta, points,
   aux_cal, aux_ins, polarisation, *, reference_range=800000.0, spreading=True, height=None, nadir=None)` and
