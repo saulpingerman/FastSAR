@@ -1,6 +1,6 @@
 """Test sessions (https://nox.thea.codes), run with uv: `uv tool install nox`, then
 
-    nox                     # tests on Python 3.10 to 3.14 and on the lowest versions pyproject.toml allows (CPU)
+    nox                     # tests on Python 3.11 to 3.14 and on the lowest versions pyproject.toml allows (CPU)
     nox -s tests-3.12       # one Python
     nox -s lowest           # numpy, scipy and jax at their lower bounds, on the oldest Python
     nox -s macos            # the CPU suite in groups of modules, one process each (the macOS CI job)
@@ -21,7 +21,7 @@ nox.needs_version = '>=2025.2.9'
 nox.options.default_venv_backend = 'uv'
 nox.options.sessions = ['tests', 'lowest']
 
-PYTHONS = ['3.10', '3.11', '3.12', '3.13', '3.14']
+PYTHONS = ['3.11', '3.12', '3.13', '3.14']
 PYPROJECT = nox.project.load_toml('pyproject.toml')
 TEST = nox.project.dependency_groups(PYPROJECT, 'test')
 PYTEST = ['pytest']

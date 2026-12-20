@@ -202,7 +202,7 @@ def test_polynomial_degree():
         assert d['deg'] >= deg and max(d['max_err_m']) * kr <= quick.POSITION_RAD
 
 
-def test_options(scene, monkeypatch):
+def test_options(scene):
     """The options are checked before any work; they apply to polar format's stages only; the history is left as
     it was; pfa_read='lanczos' on one tile is the default image bit for bit."""
     col, S, grid, ref = scene
@@ -217,10 +217,6 @@ def test_options(scene, monkeypatch):
     for kw in (dict(pfa_subimages=2), dict(pfa_read='kaiser')):
         with pytest.raises(ValueError, match='polar format'):
             fastsar.form_image(S, col.ant, col.fmin, col.df, **grid, algorithm='ffbp', backend='cpu', **kw)
-    with monkeypatch.context() as m:
-        m.setenv('FASTSAR_PFA_PROGRAM', 'jax')
-        with pytest.warns(fastsar.FastSARDeprecationWarning), pytest.raises(ValueError, match='stages'):
-            form(scene, backend='cpu', pfa_subimages=2)
     before = S.copy()
     a = form(scene, backend='cpu', pfa_subimages=(2, 3))
     assert np.array_equal(S, before)

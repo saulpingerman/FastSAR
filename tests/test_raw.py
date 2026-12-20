@@ -899,7 +899,7 @@ def radarsat(tmp_path_factory):
     tg = np.stack([gx.ravel()[:8], gy.ravel()[:8], np.zeros(8)], 1)
     amp = np.exp(1j * rng.uniform(0, 2 * np.pi, 8))
     d = str(tmp_path_factory.mktemp('radarsat'))
-    info = sim.write_radarsat1(d, col, tg, amp, lat0, lon0, h0, heading=heading, missing=(33,), agc=(8, (len(col.ant) // 2, 14)))
+    info = sim._write_radarsat1(d, col, tg, amp, lat0, lon0, h0, heading=heading, missing=(33,), agc=(8, (len(col.ant) // 2, 14)))
     return dict(dir=d, col=col, truth=io.ecf_to_geodetic(sim.to_ecf(tg, lat0, lon0, h0, heading)), info=info, tg=tg, amp=amp)
 
 
@@ -933,7 +933,7 @@ def test_propagate_orbit():
 
 def test_read_radarsat1(radarsat):
     info = radarsat['info']
-    col, meta = io.read_radarsat1(radarsat['dir'], meta=True, height=h0, doppler=None)
+    col, meta = io._read_radarsat1(radarsat['dir'], meta=True, height=h0, doppler=None)
     S = col['S']
     P = len(radarsat['col'].ant)
     assert S.shape[0] == P and info['lines'] == P - 1 and np.isfinite(S).all() and np.abs(S[33]).max() == 0
@@ -946,21 +946,21 @@ def test_read_radarsat1(radarsat):
     lev = np.abs(S).mean(1)
     step = P // 2
     ratio = lev[step:step + 20].mean() / lev[step - 20:step].mean()
-    _, m_raw = io.read_radarsat1(radarsat['dir'], meta=True, height=h0, doppler=None, agc=False, chirp='nominal')
+    _, m_raw = io._read_radarsat1(radarsat['dir'], meta=True, height=h0, doppler=None, agc=False, chirp='nominal')
     print(f'RADARSAT-1 look-alike: transmitter positions within {d:.3f} m, level across the attenuation step {ratio:.3f}, '
           f'chirp {meta["chirp_rate"] / 1e11:.4f}e11 Hz/s over {meta["pulse_length"] * 1e6:.2f} us')
     assert d < 0.05 and abs(ratio - 1.0) < 0.1 and any('nominal chirp' in n for n in m_raw['notes'])
     c2, m2 = io.read_collection(info['data'], meta=True, height=h0, pulses=(8, 108), doppler=None)
     assert c2['S'].shape[0] == 100 and m2['collector'] == 'RADARSAT-1'
-    _, m3 = io.read_radarsat1(radarsat['dir'], meta=True, height=h0)                  # the centroid by the echoes and the geometry
+    _, m3 = io._read_radarsat1(radarsat['dir'], meta=True, height=h0)                  # the centroid by the echoes and the geometry
     assert any('PRF ambiguity from the broadside geometry' in n for n in m3['notes'])
 
 
 def test_radarsat1_scansar_refused(tmp_path):
     col = sim.make_collect(res=20.0, scene=1200.0, r0=850e3, graze_deg=49.5, fc=5.3e9)
-    sim.write_radarsat1(str(tmp_path), col, np.zeros((1, 3)), np.ones(1), lat0, lon0, h0, beams=4, samples=3000)
+    sim._write_radarsat1(str(tmp_path), col, np.zeros((1, 3)), np.ones(1), lat0, lon0, h0, beams=4, samples=3000)
     with pytest.raises(ValueError, match='ScanSAR'):
-        io.read_radarsat1(str(tmp_path))
+        io._read_radarsat1(str(tmp_path))
 
 
 def test_form_radarsat1(radarsat):
@@ -1010,7 +1010,7 @@ def wide_swath(tmp_path_factory):
             sim.write_ers(d, col, tg, np.ones(3), lat0, lon0, h, prf=prf, **kw)
         else:
             path = d
-            sim.write_radarsat1(d, col, tg, np.ones(3), lat0, lon0, h, prf=prf, **kw)
+            sim._write_radarsat1(d, col, tg, np.ones(3), lat0, lon0, h, prf=prf, **kw)
         out[name] = dict(path=path, truth=sim.to_ecf(tg, lat0, lon0, h, hd), height=h)
     return out
 
@@ -1113,7 +1113,7 @@ def tropo_swath(tmp_path_factory):
             path = os.path.join(d, 'l0b.h5') if name == 'nisar' else d
             dict(nisar=sim.write_nisar, palsar=sim.write_palsar,
                  ers=lambda *a_, **k_: sim.write_ers(*a_, prf=prf, **k_),
-                 radarsat1=lambda *a_, **k_: sim.write_radarsat1(*a_, prf=prf, **k_))[name](
+                 radarsat1=lambda *a_, **k_: sim._write_radarsat1(*a_, prf=prf, **k_))[name](
                 path, col, tg, np.ones(3), lat0, lon0, h, heading=hd, troposphere=tropo)
             case['path' if tropo else 'path0'] = path
         out[name] = case

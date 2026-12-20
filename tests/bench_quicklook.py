@@ -3,7 +3,7 @@
     python tests/bench_quicklook.py scene_CPHD.cphd --out quicklook_l4.json
     python tests/bench_quicklook.py scene_CPHD.cphd --history panama.npz --out full_l4.json
     python tests/bench_quicklook.py scene_CPHD.cphd --backends cuda --sizes full,2048 --device-mb 14000 --out part.json
-    python tests/bench_quicklook.py scene_CPHD.cphd --history panama.npz --backends cpu,tpu --program --out v6e.json
+    python tests/bench_quicklook.py scene_CPHD.cphd --history panama.npz --backends cpu,tpu --out v6e.json
 
 For each backend (cpu, and cuda where CuPy has a GPU; --backends cpu,tpu on a TPU VM) and each size ('full', the
 whole tasked scene at the finest resolution the collection holds, first; then 4096, 2048 and 1024 pixels), with the
@@ -25,8 +25,7 @@ after the first call: the read time is not a cold one.
 --history: a prepared collection (.npz with S [pulses, samples], ant, fmin, df, nx, ny, spx, spy, e1, e2) whose
 full image form_image(algorithm='pfa') forms on each backend, from the history in memory to the complex image on
 the host, with the stages' times and, on a device, the image's error against the cpu backend's; it is measured
-before the file's sizes. --program: the JAX program of 0.3.0 (FASTSAR_PFA_PROGRAM=jax) on the same history, twice.
---device-mb holds the device paths to that many megabytes (FASTSAR_CUDA_BLOCK_MB, FASTSAR_JAX_BLOCK_MB), to see a
+before the file's sizes. --device-mb holds the device paths to that many megabytes (FASTSAR_CUDA_BLOCK_MB, FASTSAR_JAX_BLOCK_MB), to see a
 smaller device's blocks and what it keeps on the host.
 
 The JSON also holds what backend='auto' takes for each cut, the model's seconds for it (quick._seconds: host, warm
@@ -56,7 +55,6 @@ def main():
     ap.add_argument('--repeat', type=int, default=3)
     ap.add_argument('--history', default=None, help='a prepared collection (.npz) for form_image(algorithm=\'pfa\')')
     ap.add_argument('--device-mb', default=None, help='megabytes the device paths may take (FASTSAR_CUDA_BLOCK_MB, FASTSAR_JAX_BLOCK_MB)')
-    ap.add_argument('--program', action='store_true', help='with --history: also time the JAX program of 0.3.0')
     ap.add_argument('--fresh', type=int, default=0, help='new processes per backend and size, each timing its first quick look')
     a = ap.parse_args()
     if a.device_mb:
@@ -191,25 +189,6 @@ def main():
                 print(f'{backend} form_image: {row["failed"]}', flush=True)
             doc['results'].append(row)
             save()
-            if a.program and backend != 'cpu':
-                row = dict(mode='form_image', backend=backend, program='jax', history=list(S.shape), picture=[grid[0], grid[1]])
-                os.environ['FASTSAR_PFA_PROGRAM'] = 'jax'
-                try:
-                    ts = []
-                    for k in range(2):
-                        t = time.perf_counter()
-                        img = fastsar.form_image(S, ant, fmin, df, *grid, algorithm='pfa', backend=backend)
-                        ts.append(time.perf_counter() - t)
-                        del img
-                    row.update(first_call_seconds=round(ts[0], 3), seconds=round(ts[1], 3))
-                    print(f"{backend:5s} full image by the JAX program of 0.3.0: {ts[1]:.2f} s (first {ts[0]:.2f})", flush=True)
-                except Exception as e:
-                    row['failed'] = f'{type(e).__name__}: {str(e)[:300]}'
-                    print(f'{backend} JAX program: {row["failed"]}', flush=True)
-                finally:
-                    del os.environ['FASTSAR_PFA_PROGRAM']
-                doc['results'].append(row)
-                save()
         del S
     png = os.path.join(tempfile.mkdtemp(prefix='quicklook-bench-'), 'look.png')
     first = {b: True for b in backends}

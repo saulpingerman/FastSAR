@@ -103,8 +103,6 @@ class StripParams:
         return self.t0 + np.arange(self.nr) / self.fs
 
 
-@_warnings.positional_options('fc', 'B', 'Tp', 'fs', 'prf', 'v', 'r0', 'La', 'beamwidth_deg', 'squint_deg', 'swath',
-                              'na', 'pattern', 'extent')
 def make_params(*, fc=9.6e9, B=100e6, Tp=2e-6, fs=125e6, prf=650.0, v=200.0, r0=5e3, La=1.5, beamwidth_deg=None,
                 squint_deg=0.0, swath=200.0, na=1024, pattern='sinc2', extent=None):
     """Airborne X-band defaults: nominal resolution c/(2B) = 1.5 m in range and La/2 = 0.75 m in azimuth; the PRF
@@ -274,7 +272,6 @@ def _straight(data, p, algorithm, r_ref, kw):
     return img, r, x
 
 
-@_warnings.positional_options('compressed', 'rwin', 'awin', 'umax', 'r_ref', 'dtype', 'taps')
 def omegak(data, p, *, compressed=False, rwin=None, awin=None, umax=1.0, r_ref=None, dtype='float32', taps=16,
            backend='auto'):
     """Omega-k: 2-D FFT, matched filter and bulk compression at r_ref with the exact 2-D phase
@@ -289,7 +286,6 @@ def omegak(data, p, *, compressed=False, rwin=None, awin=None, umax=1.0, r_ref=N
     return _straight(data, p, 'omegak', r_ref, kw)
 
 
-@_warnings.positional_options('compressed', 'rwin', 'awin', 'umax', 'r_ref', 'src', 'dtype', 'taps')
 def rda(data, p, *, compressed=False, rwin=None, awin=None, umax=1.0, r_ref=None, src=True, dtype='float32', taps=16,
         backend='auto'):
     """Range-Doppler algorithm: 2-D FFT, matched filter, windows and stationary-phase amplitude (as in omega-k),
@@ -301,7 +297,6 @@ def rda(data, p, *, compressed=False, rwin=None, awin=None, umax=1.0, r_ref=None
     return _straight(data, p, 'rda', r_ref, kw)
 
 
-@_warnings.positional_options('compressed', 'rwin', 'awin', 'umax', 'up', 'taps')
 def backproject(data, p, x, r, *, compressed=False, rwin=None, awin=None, umax=1.0, up=16, taps=8):
     """Exact time-domain backprojection in float64 (numpy) at zero-Doppler points (x, r) (any equal shapes). Each
     pulse's range-compressed echo is upsampled by FFT zero padding (by `up`) and read with a Kaiser-windowed sinc,
@@ -392,7 +387,6 @@ def focus_orbit(data, p, ant, *, algorithm='omegak', compressed=False, rwin=None
                 aperture_s=plan['aperture_s'], track_residual_m=track.fit_residual_m, notes=plan['notes'])
 
 
-@_warnings.positional_options('compressed', 'rows', 'cols')
 def focus_stripmap(data, p, algorithm='omegak', *, compressed=False, rows=None, cols=None, **kw):
     """Focus raw echoes (or range-compressed ones, compressed=True) [na, nr] with 'omegak', 'rda' or 'bp'.
     -> (complex image [rows, columns], slant range of each column (m), along-track position of each row (m)).

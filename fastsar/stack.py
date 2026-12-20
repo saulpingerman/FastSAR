@@ -1996,7 +1996,8 @@ def process_stack(cphds, output=None, *, product='mean', grid=None, reference=0,
     from .api import _backend
     from .cphd import _form_cphd
     from . import products as _products
-    troposphere = _warnings.troposphere(troposphere, 'auto', 'process_stack')
+    from .io import _troposphere_arg
+    troposphere = _troposphere_arg(troposphere, 'process_stack')
     pairs = dict(coherence=coherence, change=change, interferogram=interferogram, coherent_sum=coherent_sum)
     if product != 'mean' and product not in pairs:
         raise ValueError("product must be 'mean', 'coherence', 'change', 'interferogram' or 'coherent_sum', "

@@ -781,7 +781,6 @@ def burst_id(t_mid, t_anx, relative_orbit, mode='IW'):
     return int(1 + np.floor((dt - BURST_ID_PRE[mode]) / BURST_CYCLE[mode]))
 
 
-@_warnings.positional_options('bandwidth', 'window', 'antenna_length', 'moving_receiver', 'doppler_shift')
 def tops_beam(meta, *, bandwidth=None, window=0.75, antenna_length=12.3, moving_receiver=True, doppler_shift=True):
     """fastsar.backproject's beam argument for a TOPS burst read by io.read_sentinel1(..., burst=k, meta=True): each
     pulse weighs a pixel by the pixel's place in the steered beam, the window spanning the band of look angles in
@@ -936,7 +935,6 @@ def receiver_gain(coefficients, swst, pulse_length, n, fs):
     return 10.0 ** ((trend + over) / 20.0)
 
 
-@_warnings.positional_options('reference_range', 'spreading', 'height', 'nadir')
 def range_gain(meta, points, aux_cal, aux_ins, polarisation, *, reference_range=800e3, spreading=True, height=None, nadir=None):
     """ESA's range-dependent gain correction at points [..., 3] (local frame) of a burst (Level 1 Detailed Algorithm
     Definition, 6.1.2, 9.5, 9.6): the reciprocal of the complex elevation antenna pattern with the square root taken

@@ -138,7 +138,7 @@ pixels, no window) with exact backprojection of the same history.
   Myra, North Dakota (UMBRA-04 and UMBRA-05) gave -24.9 and -24.4 dB there, a known issue of 0.3.0. They give
   -34.4 and -34.3 dB since 0.3.1, whose default polar format runs the quick look's stages, and two more Umbra
   spotlights give -34.8 and -35.8 dB. The cause was 0.3.0's polar-format program, which `FASTSAR_PFA_PROGRAM=jax`
-  still selects (it gives -24.86 dB on the UMBRA-04 collection, as in 0.3.0): its pulse resampling starts 8 pulses
+  selected through 0.5 (it gave -24.86 dB on the UMBRA-04 collection, as in 0.3.0; 1.0.0 removed it): its pulse resampling starts 8 pulses
   inside each end of the aperture, so it leaves out about 16 of the 5,764 pulses that exact backprojection sums
   (against exact backprojection of the aperture less 8 pulses at each end it lies at -33.2 dB). Collections with
   few pulses in the aperture showed it most. It is not the planar-wavefront defocus that `quicklook`'s

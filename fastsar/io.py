@@ -53,7 +53,7 @@ import numpy as np
 from . import _deps
 
 __all__ = ['read_cphd', 'read_collection', 'read_nisar', 'nisar_product', 'NISAR_RANGE_DELAY', 'read_palsar',
-           'palsar_bursts', 'read_ers', 'ERS_CHIRP_RATE', 'read_radarsat1', 'read_sentinel1', 'sentinel1_bursts',
+           'palsar_bursts', 'read_ers', 'ERS_CHIRP_RATE', 'read_sentinel1', 'sentinel1_bursts',
            'sentinel1_manifest', 'sentinel1_slc_delay', 'gps_seconds', 'read_sicd', 'SICDMetadata', 'sicd_points',
            'local_to_ecf', 'ecf_to_local', 'ecf_to_geodetic', 'geodetic_to_ecf', 'troposphere_delay', 'rereference',
            'range_window', 'band_on_grid', 'band_over_samples', 'capella_moving_beam_note']
@@ -970,8 +970,6 @@ def range_window(toa1, toa2, df, P):
                          'point, and form_cphd leaves an image empty beyond it')
 
 
-@_warnings.positional_options('channel', 'meta', 'regrid_tol', 'drop_flagged', 'troposphere', 'phase_sign',
-                              'ref_freq', 'pulses', 'samples')
 def read_cphd(cphd, sicd=None, *, channel=0, meta=False, regrid_tol=1e-3, drop_flagged=False, troposphere='auto', phase_sign=None,
               ref_freq=None, pulses=None, samples=None):
     """-> dict(S, ant, fmin, df[, nx, ny, spx, spy, e1, e2]) ready for form_image(**d), and with meta=True also a
@@ -1011,7 +1009,7 @@ def read_cphd(cphd, sicd=None, *, channel=0, meta=False, regrid_tol=1e-3, drop_f
     that do not fit the file, a compressed signal array, a time-of-arrival file of CPHD 0.3 or one whose vectors
     are sampled more coarsely than their band) raises a ValueError that starts with the file's path."""
     from ._xmlmeta import reading
-    troposphere = _warnings.troposphere(troposphere, 'auto', 'io.read_cphd', true_means='file')
+    troposphere = _troposphere_arg(troposphere, 'io.read_cphd')
     with reading(cphd, 'CPHD file', wrap=False):
         return _read_cphd(cphd, sicd, channel, meta, regrid_tol, drop_flagged, troposphere, phase_sign, ref_freq,
                           pulses, samples)
@@ -1563,9 +1561,10 @@ def _ceos_mission(path):
 def read_collection(path, **kw):
     """read_nisar for a NISAR L0B (HDF5, .h5) file, read_sentinel1 for a Sentinel-1 Level-0 product (a name starting
     with s1 that is raw or .SAFE); for a CEOS product (a zip, a directory, or a data file beside its leader) the
-    reader of the mission its leader names: read_ers (ERS-1, ERS-2), read_radarsat1 (RADARSAT-1), read_palsar (ALOS,
-    and any zip, directory or IMG-/LED- file otherwise); read_cphd for anything else. With the keyword arguments the
-    reader called accepts; the others are dropped, with a note in meta when they were set."""
+    reader of the mission its leader names: read_ers (ERS-1, ERS-2), read_palsar (ALOS, and any zip, directory or
+    IMG-/LED- file otherwise), and for RADARSAT-1 an internal reader outside the public API (experimental: never run
+    on a real file); read_cphd for anything else. With the keyword arguments the reader called accepts; the others
+    are dropped, with a note in meta when they were set."""
     import inspect
     import os
     s = str(path).lower()
@@ -1579,7 +1578,7 @@ def read_collection(path, **kw):
     elif mission.startswith('ERS'):
         reader, kind = read_ers, 'an ERS raw product'
     elif mission.startswith(('RSAT', 'RADARSAT')):
-        reader, kind = read_radarsat1, 'a RADARSAT-1 raw product'
+        reader, kind = _read_radarsat1, 'a RADARSAT-1 raw product'
     elif s.endswith('.zip') or os.path.isdir(path) or base.startswith(('img-', 'led-')):
         reader, kind = read_palsar, 'an ALOS PALSAR product'
     else:
@@ -1592,13 +1591,19 @@ def read_collection(path, **kw):
     return out
 
 
+def _troposphere_arg(value, where, allowed=('auto', 'file', 'model')):
+    """A caller's troposphere= checked: one of `allowed` or False. (None and True, which 0.5 still took with a
+    deprecation warning, were removed in 1.0.0.)"""
+    if value is False or (isinstance(value, str) and value in allowed):
+        return value
+    raise ValueError(f'{where}: troposphere must be ' + ', '.join(repr(a) for a in allowed) + f' or False, not {value!r}')
+
+
 def _tropo(troposphere, tx, rcv, srp, notes):
     """The two-way troposphere delay [P] (s) a raw reader subtracts from its echoes' delays: 'model' or 'auto' the
-    standard atmosphere of troposphere_delay at each pulse's reference point, False nothing (None, deprecated:
-    nothing). The reader subtracts it from every range bin of the pulse; a pixel elsewhere in the swath has a delay
+    standard atmosphere of troposphere_delay at each pulse's reference point, False nothing. The reader subtracts it from every range bin of the pulse; a pixel elsewhere in the swath has a delay
     of its own (larger at far range, where the line of sight is lower, and smaller on high ground), and the formers
     take each pixel's own in place of the reference point's from meta['troposphere'] (_troposphere_offset)."""
-    troposphere = _warnings.troposphere(troposphere, False, "a raw-data reader's")
     if troposphere == 'auto':
         troposphere = 'model'
     if troposphere is False:
@@ -1801,8 +1806,6 @@ def _orbit_given(orbit, epoch):
     return t, p, v, (str(parts[3]) if len(parts) == 4 else epoch), 'given', 'the orbit argument'
 
 
-@_warnings.positional_options('frequency', 'polarization', 'meta', 'height', 'band_margin', 'block', 'range_delay',
-                              'troposphere', 'orbit', 'reference_range')
 def read_nisar(path, *, frequency=None, polarization=None, meta=False, height=None, band_margin=1.0, block=1024, range_delay=None,
                troposphere='model', orbit=None, reference_range=None, doppler='auto'):
     """A NISAR L0B RRSD granule (HDF5) as read_cphd returns a CPHD: dict(S, ant, fmin, df) with the raw echoes of one
@@ -2143,8 +2146,6 @@ def _palsar_burst_list(scene):
     return out
 
 
-@_warnings.positional_options('polarization', 'meta', 'height', 'band_margin', 'block', 'troposphere',
-                              'reference_range', 'burst')
 def read_palsar(path, *, polarization=None, meta=False, height=None, band_margin=1.0, block=512, troposphere='model', reference_range=None,
                 burst=None):
     """An ALOS PALSAR level 1.0 product (raw signal data in CEOS format: a directory or zip holding the LED- leader
@@ -2319,8 +2320,6 @@ def _ers_gyroless(lead):
     return mission.startswith('ERS2') and day is not None and tuple(int(v) for v in day) >= (2000, 2, 11)
 
 
-@_warnings.positional_options('meta', 'height', 'band_margin', 'block', 'troposphere', 'reference_range', 'pulses',
-                              'range_delay', 'time_bias', 'doppler', 'orbit', 'chirp_rate')
 def read_ers(path, *, meta=False, height=None, band_margin=1.0, block=1024, troposphere='model', reference_range=None, pulses=None,
              range_delay=None, time_bias=0.0, doppler='auto', orbit=None, chirp_rate=None):
     """An ERS-1 or ERS-2 SAR raw product in CEOS format (the data file and its leader: ESA's DAT_01.001 and
@@ -2646,9 +2645,6 @@ def sentinel1_bursts(path, polarization=None):
     return out
 
 
-@_warnings.positional_options('polarization', 'meta', 'height', 'band_margin', 'block', 'pulses', 'swath',
-                              'internal_delay', 'troposphere', 'reference_range', 'orbit', 'burst',
-                              'range_calibration', 'aux_ins')
 def read_sentinel1(path, *, polarization=None, meta=False, height=None, band_margin=1.0, block=512, pulses=None, swath=None,
                    internal_delay=None, troposphere='model', reference_range=None, orbit=None, burst=None,
                    range_calibration=True, aux_ins=None):
@@ -2932,9 +2928,7 @@ def read_sentinel1(path, *, polarization=None, meta=False, height=None, band_mar
     return out
 
 
-@_warnings.positional_options('meta', 'height', 'band_margin', 'block', 'troposphere', 'reference_range', 'pulses',
-                              'range_delay', 'time_bias', 'doppler', 'orbit', 'chirp', 'agc', 'rank')
-def read_radarsat1(path, *, meta=False, height=None, band_margin=1.0, block=1024, troposphere='model', reference_range=None, pulses=None,
+def _read_radarsat1(path, *, meta=False, height=None, band_margin=1.0, block=1024, troposphere='model', reference_range=None, pulses=None,
                    range_delay=None, time_bias=0.0, doppler='auto', orbit=None, chirp='replica', agc=True, rank=None):
     """A RADARSAT-1 raw signal product in CEOS format (the data file and its leader: dat_01.001 and lea_01.001 of
     the Canadian processing facility's RAW product, or the .raw and .ldr files of a level 0 frame; a directory or
@@ -2974,7 +2968,7 @@ def read_radarsat1(path, *, meta=False, height=None, band_margin=1.0, block=1024
     starts, lengths, (year, doy), aux = raw.rsat_records(data)
     a = raw.rsat_aux(aux)
     if int(np.median(a['beams'])) > 1:
-        raise ValueError(f'{path}: a ScanSAR product ({int(np.median(a["beams"]))} beams in the auxiliary data); read_radarsat1 reads single-beam modes')
+        raise ValueError(f'{path}: a ScanSAR product ({int(np.median(a["beams"]))} beams in the auxiliary data); the RADARSAT-1 reader reads single-beam modes')
     use = a['imaging'].copy()
     if not use.any():
         raise ValueError(f'{path}: no line with the payload imaging')

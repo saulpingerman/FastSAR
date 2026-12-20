@@ -1,9 +1,9 @@
 # Versioning, deprecation and experimental features
 
-This policy takes force with FastSAR 1.0.0. FastSAR 0.5.0 is the candidate for 1.0's public API and already
-deprecates as the rule below does: every change it makes to a public name keeps the earlier call working, with a
-warning, through the rest of 0.x, and 1.0.0, the first major release, removes those shims. [Migrating from 0.4 to 0.5](migrating.md) lists
-them, with the line to write instead of each.
+This policy takes force with FastSAR 1.0.0. FastSAR 0.5.0 was the candidate for 1.0's public API and already
+deprecated as the rule below does: every change it made to a public name kept the earlier call working, with a
+warning, through the rest of 0.x, and 1.0.0, the first major release, removed those shims. [Migrating](migrating.md)
+lists them, with the line to write instead of each.
 
 ## Versions
 
@@ -49,7 +49,7 @@ behaviour available through an argument.
 
 Anything public that is to be removed or changed incompatibly is first deprecated in a minor release. It keeps
 working and warns with `fastsar.FastSARDeprecationWarning`, which names its replacement and the release that removes
-it, and it is listed under Deprecated in the changelog and in [api.md](api.md#deprecated). It warns through at least
+it, and it is listed under Deprecated in the changelog and in api.md. It warns through at least
 two minor releases (the one that deprecates it and the next) and is removed only in a major release after them.
 
 `FastSARDeprecationWarning` is a `DeprecationWarning` raised at the line of the caller's code. Python's default
@@ -69,12 +69,12 @@ mark each, with what limits it. Its first use in a process warns with `fastsar.E
 change or go in any minor release. A feature stops being experimental when it passes a release's checks on real
 files that its development did not use, including the comparison with the vendor's product; the changelog says so.
 
-In 0.5.0 the experimental features are reading ERS-1/2 raw data (`io.read_ers`), RADARSAT-1 raw data
-(`io.read_radarsat1`), time-of-arrival CPHD files and CPHD 0.3 files (`io.read_cphd` and everything that reads
-through it), Sentinel-1 EW bursts (`form_sentinel1`, `io.read_sentinel1`), Sentinel-1 wave-mode Level-0 data
-(`io.read_sentinel1`: ESA distributes no wave Level-0 product), and the `metal` backend of
-`ExactFormer`. `backend='auto'` never chooses Metal. RADARSAT-1 leaves the public API at 1.0.0 unless a real frame
-has been formed by then.
+In 1.0 the experimental features are reading ERS-1/2 raw data (`io.read_ers`), time-of-arrival CPHD files and CPHD
+0.3 files (`io.read_cphd` and everything that reads through it), Sentinel-1 EW bursts (`form_sentinel1`,
+`io.read_sentinel1`), Sentinel-1 wave-mode Level-0 data (`io.read_sentinel1`: ESA distributes no wave Level-0
+product), and the `metal` backend of `ExactFormer`. `backend='auto'` never chooses Metal. RADARSAT-1 raw data left
+the public API at 1.0.0, since no real frame had been formed: `io.read_collection` still reads it, with an
+internal reader and an `ExperimentalWarning`.
 
 Out of scope for 1.0, and refused with a `ValueError` that says so: Sentinel-1 bursts on the `jax` and `tpu`
 backends (`form_sentinel1`, `tops.BurstFormer`, `tops.slc_burst`; `'auto'` forms on the CPU of a TPU host). A burst

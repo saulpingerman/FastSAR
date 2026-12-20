@@ -379,7 +379,7 @@ threads and the memory FastSAR may use.
 | `FASTSAR_KERNELS` | unset: the native build where there is a compiler, else the prebuilt kernels | `native`: only the kernels compiled on this machine (a missing compiler or a failed build is an error: no fallback to the prebuilt kernels); `prebuilt`: only the kernels a platform wheel carries. See [CPU kernels](#cpu-kernels-native-and-prebuilt) |
 | `FASTSAR_CACHE_DIR` | `$XDG_CACHE_HOME/fastsar`, else `~/.cache/fastsar` | where natively compiled CPU kernels are cached (one shared object per source, compiler, flags and CPU) |
 | `XLA_PYTHON_CLIENT_PREALLOCATE` | set to `false` by `import fastsar` unless already set | JAX otherwise reserves 75% of a GPU's memory on first use, which the CUDA kernels and JAX programs then could not share; set it before the import to keep JAX's default |
-| `FASTSAR_CPU_FLAGS` (formerly `FFBP_CPU_FLAGS`, read with a deprecation warning until 1.0.0) | `-O3 -march=native`, with `-mprefer-vector-width=512` on x86-64 (`-O3 -mcpu=native` on macOS); the factorized kernel adds `-funroll-loops`; `backproject`: `-O3 -march=native` | compiler flags; `ExactFormer` always adds `-ffast-math`, at compile time only: the shared objects are linked without it, so loading them leaves the process's floating-point mode alone. Builds are cached per source, compiler, flags and CPU. The prebuilt kernels have fixed flags; with options here other than `-O` and `-m` ones they are not used |
+| `FASTSAR_CPU_FLAGS` (formerly `FFBP_CPU_FLAGS`, no longer read since 1.0.0) | `-O3 -march=native`, with `-mprefer-vector-width=512` on x86-64 (`-O3 -mcpu=native` on macOS); the factorized kernel adds `-funroll-loops`; `backproject`: `-O3 -march=native` | compiler flags; `ExactFormer` always adds `-ffast-math`, at compile time only: the shared objects are linked without it, so loading them leaves the process's floating-point mode alone. Builds are cached per source, compiler, flags and CPU. The prebuilt kernels have fixed flags; with options here other than `-O` and `-m` ones they are not used |
 | `FASTSAR_CPU_GROUP_GB` | a quarter of available memory | CPU first-level group budget (GB) |
 | `FASTSAR_CUDA_GROUP` | from free memory: 8 at full speed | CUDA first-level children per group |
 | `FASTSAR_TPU_GROUP` | from the device's memory: 4 at full speed | TPU first-level children per group |
@@ -415,10 +415,9 @@ as before), the cuda launch parameters `FASTSAR_CUDA_PB`, `FASTSAR_CUDA_JT`, `FA
 `FASTSAR_FIRP_SMEM`, `FASTSAR_FINAL_PPS`, `FASTSAR_FINAL_COLB`, `FASTSAR_TC_KERNEL`, `FASTSAR_TC_PPS`,
 `FASTSAR_TC_MW`, `FASTSAR_TC_SPEC`, `FASTSAR_TC_NH`, `FASTSAR_UNROLL`, `FASTSAR_POLY_SINCOS`,
 `FASTSAR_CUDA_RAWREG`, `FASTSAR_CUDA_DEBUG`, `FASTSAR_BEAM_GATE`, the kernel choices `FASTSAR_IO_KERNEL`,
-`FASTSAR_RESAMPLE_KERNEL`, `FASTSAR_REMAP_KERNEL`, `FASTSAR_PFA_GATHER`, `FASTSAR_PFA_CZT`, `FASTSAR_NITF_MMAP`,
+`FASTSAR_RESAMPLE_KERNEL`, `FASTSAR_REMAP_KERNEL`, `FASTSAR_NITF_MMAP`,
 `FASTSAR_PAR_POOL`, `FASTSAR_JAX_PROGRAMS`, `FASTSAR_JAX_PFA_BLOCK_MB`, `FASTSAR_QUICKLOOK_JAX` (`ffbp` forms the
 quick look by the factorized former on the jax and tpu backends), `FASTSAR_QUICKLOOK_DISPLAY`,
-`FASTSAR_PFA_PROGRAM` (`jax`, the polar-format program of 0.3.0, is deprecated and goes in 1.0.0),
 `FFBP_FORCE_TPU_KERNELS`, `FASTSAR_KERNEL_LEVEL` (one level of the prebuilt kernels: `v2`, `v3` or `v4` on x86-64,
 `neon` on Linux ARM, `apple` on macOS; an error if the processor lacks the level), the wheel builds'
 `FASTSAR_PREBUILT` and `FASTSAR_PREBUILT_OPENMP`, and `FASTSAR_TEST_MAX_GB` (the default of the tests'
@@ -695,7 +694,7 @@ GPU a little early. The start depends on the machine's disk and driver: the L4 i
 `form_image(algorithm='pfa')` on the `cpu` and `cuda` backends runs the same stages
 ([algorithms.md](algorithms.md#polar-format)). On full-resolution slant grids along the line of sight, with the
 history in memory, seconds to the complex image on the host for the stages on the CPU, on the GPU, and for 0.3.0's JAX
-program on the CPU (`FASTSAR_PFA_PROGRAM=jax`, deprecated), all second calls on the machine above:
+program on the CPU (`FASTSAR_PFA_PROGRAM=jax` through 0.5; removed in 1.0.0), all second calls on the machine above:
 
 | History and grid | Stages, CPU | Stages, GPU | JAX program |
 |---|---|---|---|

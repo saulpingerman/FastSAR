@@ -76,7 +76,6 @@ def _cut(P, c, d):
     return ((yr - yl) * d, 10 * np.log10(side.max() / P[c]), 10 * np.log10(side.sum() / P[lo:hi + 1].sum()), lo, hi)
 
 
-@_warnings.positional_options('half', 'up')
 def point_target(img, ij, d_az=1.0, d_rg=1.0, *, half=32, up=16):
     """Metrics of the point target whose peak is near pixel ij = (i, j). d_az, d_rg: pixel spacings (m).
     -> dict(i, j: fractional peak position in pixels; res_az, res_rg (m); pslr_az, pslr_rg, islr_az, islr_rg,

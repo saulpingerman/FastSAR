@@ -5,8 +5,8 @@ signature ([versioning.md](versioning.md) says what the promise covers). `tests/
 signature written here against the code. `...` marks parameters the docstrings describe. Options after `*` are
 keyword-only. Positions are in meters in `io.read_cphd`'s local frame
 ([real-data.md](real-data.md#reading-cphd)). Invalid inputs raise `ValueError` or `TypeError`. Features marked
-experimental warn on first use ([below](#experimental)), and the calls of 0.4 that 0.5.0 changed still work with a
-warning ([below](#deprecated)).
+experimental warn on first use ([below](#experimental)). The calls of 0.4 that 0.5.0 deprecated were removed in
+1.0.0 ([below](#removed-in-100)).
 
 ## `fastsar`
 
@@ -85,7 +85,7 @@ warning ([below](#deprecated)).
   `transform`, `crs` (the arguments of `products.write_geotiff`), `looks`, `beam`, `profiles` (each beam's fitted
   range profile, leveling and measured azimuth beam center), `bursts`, `notes`, `meta`, `timing` (seconds: `read`
   waiting for the reader, `grid`, `profiles`, `kernel`, `accumulate`, `combine`, `total`) and `backend`.
-  `seconds`, the same total, is deprecated. `backend`: `'cpu'`, `'cuda'`, `'jax'` (JAX on a GPU) or `'auto'` (the
+  `backend`: `'cpu'`, `'cuda'`, `'jax'` (JAX on a GPU) or `'auto'` (the
   GPU where CuPy has one, otherwise the CPU, a TPU host's included). `'tpu'`, and `'jax'` where JAX's device is a
   TPU, raise `ValueError` before reading: there is no ScanSAR kernel for the TPU in this release (planned for 1.1;
   [platforms.md](platforms.md)). A burst's range looks are formed in one pass with the receiver moved to each
@@ -155,13 +155,13 @@ warning ([below](#deprecated)).
   -48 dB; `k` or `(kx, ky)` that many tiles along `e1` and `e2` (1 to 16). `pfa_read`, the read of the corrected
   image at the scatterers' apparent positions: `'lanczos'` (6-tap Lanczos on a padding of 2, the default of a
   single picture), `'kaiser'` (8-tap Kaiser-windowed sinc on the same padding, the default with `pfa_subimages`),
-  or `(kernel, taps, padding)` with `'lanczos'` or `'kaiser'`, 4, 6 or 8 taps and a padding of 2, 3 or 4. Neither
-  works with `FASTSAR_PFA_PROGRAM=jax`. Since 1.0 the polar raster reaches past the band's edges and the
+  or `(kernel, taps, padding)` with `'lanczos'` or `'kaiser'`, 4, 6 or 8 taps and a padding of 2, 3 or 4. Since
+  1.0 the polar raster reaches past the band's edges and the
   displacement polynomial takes the degree its fit needs, with or without these options
   ([algorithms.md](algorithms.md#subimages-curvature-correction)).
 - `ImageFormer(ant, fmin, df, K, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), *, backend='auto',
   precision='float32', window=True, T='auto', levels=None, pmax=0.4, target_db=-40.0, aperture_weight=None,
-  ref=None, range_gate='auto', padded=None)`: plans and compiles once; `former(S)` forms each image.
+  ref=None, range_gate='auto')`: plans and compiles once; `former(S)` forms each image.
   Attributes `T`, `predicted_error_db`, `range_gate` (None, or what the
   gate kept), `fallback` (None, or a note: `backend='auto'` took the `cpu` backend where the `cuda` final stage
   cannot hold the plan, more than about 200 frequency samples per final tile; or a `float16` image overflowed the
@@ -170,8 +170,7 @@ warning ([below](#deprecated)).
   the samples, `False` never ([stack.md](stack.md#the-range-gate)); `form_image` takes it too. On the cuda backend
   the gate sizes its blocks to the device memory that is free and runs on the host where the device has no room
   for it; the gate's `note` says so. `aperture_weight(points, pulses) -> W [n, m]` weights pulses
-  per pixel, per final subaperture and tile. `padded` is deprecated: it serves `patches.form_mosaic` alone, whose
-  plans it needs. `memory()`: the bytes full speed needs and the
+  per pixel, per final subaperture and tile. `memory()`: the bytes full speed needs and the
   bytes free, as `dict(backend, needed, available, full_speed, parts)`. `stage(S)`: the checks, scaling and upload
   of `S` ahead of formation on the JAX and TPU backends; `former(former.stage(S))` equals `former(S)`.
 - `ExactFormer(ant, fmin, df, K, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), *, backend='auto',
@@ -220,7 +219,7 @@ Warning classes ([versioning.md](versioning.md#warnings)); filter by class, sinc
   worked around it; the result's notes keep the message.
 - `ExperimentalWarning`: the first use in a process of an experimental feature.
 - `FastSARDeprecationWarning`: a `DeprecationWarning`, not a `FastSARWarning`, raised at the caller's line for a
-  call that stops working in 1.0.0.
+  call that stops working in a later major release (1.0 deprecates none).
 
 ## `fastsar.io`
 
@@ -249,7 +248,8 @@ Warning classes ([versioning.md](versioning.md#warnings)); filter by class, sinc
   (`RefFreqIndex` set) is refused.
 - `read_collection(path, **kw)`: dispatches on the path: `.h5` to `read_nisar`, Sentinel-1 product names (`S1...`,
   raw or `.SAFE`) to `read_sentinel1`, a CEOS product (a directory, a zip, or a data file beside its leader) by the
-  mission its leader names to `read_ers`, `read_radarsat1` or `read_palsar`, anything else to `read_cphd`.
+  mission its leader names to `read_ers` or `read_palsar` (and a RADARSAT-1 product to an internal reader,
+  experimental and outside the public API: it has never run on a real file), anything else to `read_cphd`.
 - `read_nisar(path, *, frequency=None, polarization=None, meta=False, height=None, band_margin=1.0, block=1024,
   range_delay=None, troposphere='model', orbit=None, reference_range=None, doppler='auto')`: a
   NISAR L0B RRSD granule as `read_cphd` returns a CPHD (range compressed, frequency domain, a moving scene
@@ -278,15 +278,9 @@ Warning classes ([versioning.md](versioning.md#warnings)); filter by class, sinc
   center's Doppler frequency where it is more than half a PRF from zero (ERS-2 from February 2000, when it lost its
   gyroscopes: `doppler='auto'` warns on such data). `chirp_rate=` (Hz/s) sets the range replica's rate, by default
   `ERS_CHIRP_RATE` (4.18988e11) whatever the leader annotates.
-- `read_radarsat1(path, *, meta=False, height=None, band_margin=1.0, block=1024, troposphere='model',
-  reference_range=None, pulses=None, range_delay=None, time_bias=0.0, doppler='auto', orbit=None, chirp='replica',
-  agc=True, rank=None)` (experimental, not yet run on a real file; it leaves the public API at 1.0.0 unless one is
-  formed by then): a RADARSAT-1 raw signal product in CEOS format (`dat_01.001` and `lea_01.001`, or `.raw` and
-  `.ldr`) of a single-beam mode as `read_cphd` returns a CPHD; `chirp='nominal'` ignores the file's replicas,
-  `agc=False` leaves the receiver's attenuation in the samples.
 - `read_collection` dispatches a CEOS product (a directory, a zip, or a data file beside its leader) by the mission
-  its leader names: `read_ers`, `read_radarsat1` or `read_palsar`.
-- The raw readers (`read_nisar`, `read_palsar`, `read_ers`, `read_radarsat1`, `read_sentinel1`) take each pulse's
+  its leader names: `read_ers` or `read_palsar` (RADARSAT-1: the internal reader above).
+- The raw readers (`read_nisar`, `read_palsar`, `read_ers`, `read_sentinel1`) take each pulse's
   receiver position at the echo time of its reference point at mid swath; `meta['receive']` (`vel` [P, 3] in the
   local frame, `delay` [P] in s) lets `backproject(receive=)` move it to each pixel's own echo time, and
   `form_cphd` and `form_scansar` do so themselves (`patches.form_mosaic(receive=)` per patch). They remove the
@@ -641,9 +635,7 @@ or given on an orbit ([stripmap-burst.md](stripmap-burst.md)).
   `sim.write_sentinel1_tops(path, pos, amp, lat, lon, height=0.0, heading=0.0, *, ...)` (IW or EW bursts by swath
   number, with the steered beam), `sim.write_palsar_scansar(directory, pos, amp, lat, lon, ...)` (beams in bursts,
   each with its PRF, window and the lines at its start that echo the previous beam), `sim.write_ers(directory,
-  col, pos, amp, lat, lon, ..., flavor='esa', missing=(), swst_step=None)` and `sim.write_radarsat1(directory,
-  col, pos, amp, lat, lon, ..., beam=17, missing=(), agc=(8, None), start_step=None)` (auxiliary data, replicas,
-  attenuation steps, inertial state vectors).
+  col, pos, amp, lat, lon, ..., flavor='esa', missing=(), swst_step=None)`.
 - `sim.write_cphd(path, col, S, lat, lon, height=0.0, heading=0.0, *, ..., pt_ref=None, pn_ref=None, beam=None,
   ..., domain='FX', sample_format='CF8', sgn=-1, toa_samples=None, toa_osr=1.25)`: a
   simulated collection as a CPHD 1.0.1 file placed on the Earth, with the reference levels PTRef and PNRef and an
@@ -658,8 +650,8 @@ or given on an orbit ([stripmap-burst.md](stripmap-burst.md)).
 ## Environment variables
 
 [performance.md](performance.md#environment-variables) lists the stable variables, which the promise covers, and
-the internal ones, which may change in any release. `FASTSAR_CPU_FLAGS` replaces `FFBP_CPU_FLAGS`, which is read
-with a deprecation warning until 1.0.0.
+the internal ones, which may change in any release. (`FFBP_CPU_FLAGS`, the former name of `FASTSAR_CPU_FLAGS`, and
+`FASTSAR_PFA_PROGRAM` were removed in 1.0.0.)
 
 ## Experimental
 
@@ -667,7 +659,8 @@ These warn with `fastsar.ExperimentalWarning` on their first use in a process, a
 release ([versioning.md](versioning.md#experimental-features)):
 
 - `io.read_ers` (ERS-1/2 raw data): not compared with a processed product of ESA or ASF.
-- `io.read_radarsat1` (RADARSAT-1 raw data): not run on a real file.
+- RADARSAT-1 raw data, which `io.read_collection` (and so `form_cphd`) reads with an internal reader outside the
+  public API: not run on a real file.
 - Time-of-arrival CPHD files (`io.read_cphd` and everything that reads through it): checked against FastSAR's own
   writer only, since no public TOA file exists.
 - CPHD 0.3 files: checked on simulated files only.
@@ -677,25 +670,28 @@ release ([versioning.md](versioning.md#experimental-features)):
   been compared with ESA's WV SLC; the imagettes of the swath read come as one collection (`pulses=` picks one).
 - `ExactFormer(backend='metal')` (Apple GPUs): not run at every release; `'auto'` never chooses it.
 
-## Deprecated
+## Removed in 1.0.0
 
-Each works through 0.x with a `fastsar.FastSARDeprecationWarning` and stops working in 1.0.0
-([migrating.md](migrating.md) gives the line to write instead):
+0.5.0 deprecated these, and they worked through 0.x with a `fastsar.FastSARDeprecationWarning`; 1.0.0 removed them
+([migrating.md](migrating.md#from-05-to-10) gives the line to write instead):
 
-- Options given by position, deprecated in 0.5.0: those of `io.read_cphd` after `sicd`; of `io.read_nisar`,
-  `read_palsar`, `read_ers`, `read_radarsat1` and `read_sentinel1` after the path; of `autofocus.pga` after the
-  image and of `autofocus.autofocus` after `e2`; of `stripmap.make_params`, `omegak`, `rda`, `backproject` and
-  `focus_stripmap` (after `algorithm`); of `burst.make_bursts` after `mode`, `burst.backproject` and `focus_burst`
-  (after `algorithm`); of
+- Options given by position: those of `io.read_cphd` after `sicd`; of `io.read_nisar`, `read_palsar`, `read_ers`
+  and `read_sentinel1` after the path; of `autofocus.pga` after the image and of `autofocus.autofocus` after `e2`;
+  of `stripmap.make_params`, `omegak`, `rda`, `backproject` and `focus_stripmap` (after `algorithm`); of
+  `burst.make_bursts` after `mode`, `burst.backproject` and `focus_burst` (after `algorithm`); of
   `patches.backproject`, `form_stripmap` and `form_mosaic` (after `e2`); of `quality.point_target` after `d_rg`;
   of `products.geocode_image` after `data`; of `sim.make_collect` and of the `sim` writers after `heading`; of
   `remap.amplitude_to_density`; of `rgiqe.area_bounds` after `tasked_rniirs`; of `sentinel1.tops_beam` and of
-  `sentinel1.range_gain` after `polarisation`.
-- `troposphere=None`, in every function that takes `troposphere` (it meant `'auto'` in the CPHD functions and
-  `form_sentinel1`, no correction in the raw-data readers), and `troposphere=True` in `io.read_cphd` (`'file'`).
+  `sentinel1.range_gain` after `polarisation`. They raise `TypeError`.
+- `troposphere=None`, in every function that takes `troposphere`, and `troposphere=True` in `io.read_cphd`: they
+  raise `ValueError`.
 - The order (data, path) of `tops.write_ground` and `tops.write_slc`.
 - The key `seconds` of `form_scansar`'s result (`timing['total']`).
-- Keywords beyond the grid's in `products.project`.
-- `ImageFormer(padded=)`.
+- Keywords beyond the grid's in `products.project` (`TypeError`).
+- `ImageFormer(padded=)` (`TypeError`).
 - The environment variable `FFBP_CPU_FLAGS` (`FASTSAR_CPU_FLAGS`), and `FASTSAR_PFA_PROGRAM=jax`, the polar-format
-  program of 0.3.0.
+  program of 0.3.0, with its variables `FASTSAR_PFA_CZT` and `FASTSAR_PFA_GATHER`: no longer read.
+
+Also removed in 1.0.0, without a deprecation (the public API's rules for experimental features,
+[versioning.md](versioning.md#experimental-features)): `io.read_radarsat1` and `sim.write_radarsat1`, which never
+read a real RADARSAT-1 frame.

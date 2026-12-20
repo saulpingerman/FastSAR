@@ -90,6 +90,32 @@ was published on PyPI.
   0.06 m). `read_ers` and `read_radarsat1` take their centroid's fraction of the PRF from the same estimator
   (unchanged in value).
 
+### Removed
+
+Every call that 0.5.0 deprecated, as [versioning.md](docs/versioning.md) said 1.0.0 would; [migrating.md](docs/migrating.md#from-05-to-10)
+gives the line to write instead of each. Code that ran under 0.5 without a `FastSARDeprecationWarning` runs
+unchanged.
+
+- Options given by position to the functions whose options 0.5.0 made keyword-only (the readers after the path,
+  the simulators, `autofocus`, `stripmap`, `burst`, `patches`, `quality.point_target`, `products.geocode_image`,
+  `remap.amplitude_to_density`, `rgiqe.area_bounds`, `sentinel1.tops_beam` and `range_gain`): they raise
+  `TypeError`.
+- `troposphere=None` in every function that takes `troposphere`, and `troposphere=True` in `io.read_cphd`: they
+  raise `ValueError` (`'auto'`, `'file'`, `'model'` or `False`).
+- The (data, path) order of `tops.write_ground` and `tops.write_slc`; the path comes first.
+- The key `seconds` of `form_scansar`'s result (`timing['total']`).
+- Keywords beyond the grid's in `products.project` (`TypeError`).
+- `ImageFormer(padded=)`, which served `patches.form_mosaic` alone (`TypeError`).
+- The environment variable `FFBP_CPU_FLAGS` (`FASTSAR_CPU_FLAGS` replaced it in 0.5.0).
+- 0.3.0's polar-format program, `FASTSAR_PFA_PROGRAM=jax`, with its variables `FASTSAR_PFA_CZT` and
+  `FASTSAR_PFA_GATHER` and its C++ kernel (`pfa_cpu`; the wheels carry ten prebuilt kernels). Polar format forms by
+  its stages on every backend, as it has by default since 0.3.1; the variables are no longer read.
+- `io.read_radarsat1` and `sim.write_radarsat1` leave the public API: the reader has never run on a real RADARSAT-1
+  frame (none is open; 0.5.0 said it would leave at 1.0.0 unless one was formed). `io.read_collection`, and so
+  `form_cphd`, still reads a RADARSAT-1 raw product through it, as an experimental feature with an
+  `ExperimentalWarning`.
+- Python 3.10, whose end of life was October 2026: FastSAR needs Python 3.11 or later.
+
 ### Fixed
 
 - `quicklook(backend='auto')` chooses by cost. It takes the path that ends the quick look soonest, by a model of

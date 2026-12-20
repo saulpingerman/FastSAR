@@ -113,12 +113,11 @@ def test_four_levels_chosen(scene):
 def test_pfa_support(scene):
     """Polar format on the inscribed rectangle: a narrower raster than the union of the pulses' bands, and an
     image that still matches backprojection to the reference's level."""
-    import fastsar.pfa2 as pfa2
-    from fastsar.sim import Collect
+    from fastsar import quick
     c = scene.col
-    col = Collect(fmin=c.fmin, df=c.df, K=c.K, ant=c.ant, res=c.res)
-    gu = pfa2.geometry(col, GRID['nx'], GRID['ny'], GRID['spx'], GRID['spy'], e1=GRID['e1'], e2=GRID['e2'], guard=10.0)
-    gi = pfa2.geometry(col, GRID['nx'], GRID['ny'], GRID['spx'], GRID['spy'], e1=GRID['e1'], e2=GRID['e2'], guard=10.0, support='inscribed')
+    geo = lambda support: quick._geometry(c.ant, c.fmin, c.df, c.K, GRID['nx'], GRID['ny'], GRID['spx'], GRID['spy'],
+                                          np.array(GRID['e1']), np.array(GRID['e2']), True, support=support)
+    gu, gi = geo('union'), geo('inscribed')
     assert gi['nkr'] <= gu['nkr'] and gi['nka'] <= gu['nka'] and (gi['nkr'] < gu['nkr'] or gi['nka'] < gu['nka'])
     img = fastsar.form_image(scene.S, c.ant, c.fmin, c.df, **GRID, algorithm='pfa', pfa_guard=10.0, pfa_support='inscribed')
     ref = fastsar.form_image(scene.S, c.ant, c.fmin, c.df, **GRID, algorithm='pfa', pfa_guard=10.0)

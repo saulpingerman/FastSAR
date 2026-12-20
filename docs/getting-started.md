@@ -10,7 +10,7 @@ pip install "fastsar[geo]"           # geo: rasterio, for GeoTIFFs and DEMs
 python -m fastsar.doctor             # which backends are ready, and how to install what is missing
 ```
 
-FastSAR runs on Linux (x86-64 and 64-bit ARM) and on macOS with Apple silicon, Python 3.10 to 3.14
+FastSAR runs on Linux (x86-64 and 64-bit ARM) and on macOS with Apple silicon, Python 3.11 to 3.14
 ([platforms.md](platforms.md)). On Linux x86-64 the installation includes CuPy and the CUDA runtime, so a machine
 with an Nvidia driver uses its GPU without a system CUDA toolkit. Every call takes `backend=`: `'auto'` (the
 default) picks the device, and `fastsar.available_backends()` lists those that work here.
@@ -76,8 +76,8 @@ fastsar.process_cphd('umbra_CPHD.cphd', 'umbra_SIDD.nitf', product='sidd')
 img = fastsar.form_image(**fastsar.io.read_cphd('umbra_CPHD.cphd', sicd='umbra_SICD.nitf'))
 ```
 
-[real-data.md](real-data.md) covers each data type (Capella, ICEYE, NISAR, Sentinel-1, ALOS PALSAR, ERS,
-RADARSAT-1) and how well each was checked against the vendor's own products.
+[real-data.md](real-data.md) covers each data type (Capella, ICEYE, NISAR, Sentinel-1, ALOS PALSAR, ERS) and how
+well each was checked against the vendor's own products.
 
 ## 5. The examples
 

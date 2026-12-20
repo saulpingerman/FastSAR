@@ -957,8 +957,8 @@ def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams
     corners), crs, looks [rows, cols] float32 (the sum of the pattern weights of the looks), beam [rows, cols] int8
     (the beam with the largest weight, 0 none), profiles ({beam: dict(range, db, fit, offset)}), bursts (the entries
     formed, each with seconds and pixels), notes, meta (collector, scene, polarization, wavelength), timing (seconds:
-    read (waiting for the reader), grid, profiles, kernel, accumulate, combine, total), backend (the one that ran), and
-    seconds, the same total (deprecated: read timing['total'])."""
+    read (waiting for the reader), grid, profiles, kernel, accumulate, combine, total) and backend (the one that
+    ran)."""
     t_start = time.time()
     timing = dict(read=0.0, grid=0.0, profiles=0.0, kernel=0.0, accumulate=0.0, combine=0.0)
     backend = _scansar_backend(backend)
@@ -1387,11 +1387,11 @@ def _finish(data, looks, beam, profiles, flatten, notes, sx, sy, xmin, ymax, crs
         notes.append('beams flattened by fitted range profiles and leveled in their overlaps (empirical, not a calibration)')
     timing['combine'] = time.perf_counter() - t_comb
     timing['total'] = time.time() - t_start
-    return _warnings.DeprecatedKeys(dict(
+    return dict(
         data=data, transform=transform, crs=crs, looks=looks, beam=beam, profiles=profiles, bursts=done, notes=notes,
         meta=dict(collector=meta0.get('collector'), scene=meta0.get('core_name'), polarization=meta0.get('polarization'),
                   wavelength=lam, start=meta0.get('start'), antenna_length=La),
-        timing=timing, backend=backend, seconds=timing['total']), old=dict(seconds="out['timing']['total']"))
+        timing=timing, backend=backend)
 
 
 def _jax_jit():

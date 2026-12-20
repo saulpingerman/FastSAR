@@ -7,12 +7,12 @@ run at every release, experimental when it works but is not tested that way, and
 
 | Platform | Backends | Tested |
 |---|---|---|
-| Linux on x86-64 | `cpu` (wheels with kernels for x86-64-v2, v3 with AVX2 and v4 with AVX-512) | CI on every push, Python 3.10 to 3.14 and the lowest dependency versions; a c4d-highmem-16 at every release |
+| Linux on x86-64 | `cpu` (wheels with kernels for x86-64-v2, v3 with AVX2 and v4 with AVX-512) | CI on every push, Python 3.11 to 3.14 and the lowest dependency versions; a c4d-highmem-16 at every release |
 | Linux on x86-64 with an Nvidia GPU | `cuda` (CuPy with the CUDA 12 runtime, installed by default), `jax` (`jax[cuda12]`) | an L4, an A100 and an H100 at every release |
 | Cloud TPU v5e and v6e | `tpu`, `jax` (the `tpu` extra) | a v5e-1 and a v6e-1 at every release |
 | Linux on 64-bit ARM | `cpu` (NEON kernels; the compiler needs GCC 12 or later) | CI on every push (GitHub's ARM runner, 4 cores) |
 | macOS on Apple silicon | `cpu` | CI on every push from 0.5.0 (GitHub's macos-15 runner), split as described below |
-| Python 3.10 to 3.14 | all | CI on Linux for each version; 3.10 is dropped at 1.0.0 (its end of life was October 2026) |
+| Python 3.11 to 3.14 | all | CI on Linux for each version (3.10, whose end of life was October 2026, was dropped at 1.0.0) |
 
 The GPU backend needs an Nvidia driver for CUDA 12 or later; a CUDA 13 driver runs the CUDA 12 runtime that
 FastSAR installs. The wheels carry prebuilt CPU kernels, so no compiler is needed; where one is present the

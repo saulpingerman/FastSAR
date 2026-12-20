@@ -7,7 +7,7 @@
 // nearest row. With Q = 2048 the position is rounded by at most 1 / 4096 of a sample, a phase of 5e-4 rad at the
 // edge of the band the kernels are asked to read (-66 dB); the weights then cost nothing per tap, and the sums over
 // the taps are plain products that the compiler vectorizes. A tap outside the array counts as zero and the
-// remaining weights are normalised again, as pfa_cpu.cpp's kernels do.
+// remaining weights are normalised again.
 #include <cmath>
 #include <cstdint>
 #include <cstring>

@@ -95,11 +95,9 @@ def _aperture(ant):
     return ant[m], v / np.linalg.norm(v)
 
 
-@_warnings.ignore_extra_keywords
 def project(points, ant, nx, ny, spx, spy, e1, e2):
     """Fractional pixel coordinates (i, j) [..., 2] at which points [..., 3] appear in an image formed on the grid
-    (nx, ny, spx, spy, e1, e2); NaN where no plane point has the point's range and Doppler. (Further keywords, which
-    0.4 ignored, are dropped with a deprecation warning.)"""
+    (nx, ny, spx, spy, e1, e2); NaN where no plane point has the point's range and Doppler."""
     a, v = _aperture(ant)
     e1, e2 = np.asarray(e1, np.float64), np.asarray(e2, np.float64)
     x = np.asarray(points, np.float64)
@@ -454,7 +452,6 @@ def _utm(lat, lon):
     return f'EPSG:{(32600 if lat >= 0 else 32700) + int((lon + 180) // 6) % 60 + 1}'
 
 
-@_warnings.positional_options('spacing', 'crs', 'height', 'order')
 def geocode_image(out, data=None, *, spacing=None, crs=None, height=None, order=1):
     """Resample a form_cphd image, or data derived from it, onto a north-up map grid with terrain correction.
 

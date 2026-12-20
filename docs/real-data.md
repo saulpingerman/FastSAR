@@ -448,8 +448,8 @@ Doppler, now the one about the beam's center: a window of pulses about a target'
 already passed it, keeps only the part of its echoes inside that band, so a window for a target should hold its beam
 center (about 3,800 pulses before its zero Doppler at Rosamond in 2026).
 
-Each pixel's troposphere. The raw readers (`read_nisar`, `read_palsar`, `read_ers`, `read_radarsat1`,
-`read_sentinel1`) remove the standard atmosphere's delay (`troposphere='model'`) of each pulse's reference point,
+Each pixel's troposphere. The raw readers (`read_nisar`, `read_palsar`, `read_ers`, `read_sentinel1`, and the
+internal RADARSAT-1 reader) remove the standard atmosphere's delay (`troposphere='model'`) of each pulse's reference point,
 at mid swath and at the read's `height`, from every range bin of the pulse. A pixel at another range sees the
 atmosphere at another elevation, and one on higher ground has less of it above; up to 0.5.0 such pixels kept the
 difference. Since 1.0 the readers record the delay they removed (`meta['troposphere']`) and the formers take each
@@ -660,8 +660,10 @@ frames not yet seen. ERS data: ESA 1999 and 2011, ASF 2008 to 2011.
 
 ## RADARSAT-1 raw (CEOS)
 
-`io.read_radarsat1` reads the raw signal product of RADARSAT-1 (RADARSAT-1 Data Products Specifications,
-RSI-GS-026, section 4.2) for the single-beam modes. The leader of a raw product says little; each line carries
+Since 1.0.0 the RADARSAT-1 reader is internal and outside the public API, since it has never read a real frame:
+`io.read_collection` (and so `form_cphd`) reads a RADARSAT-1 raw product through it, with an `ExperimentalWarning`
+(it was `io.read_radarsat1` in 0.4 and 0.5). It reads the raw signal product of RADARSAT-1 (RADARSAT-1 Data
+Products Specifications, RSI-GS-026, section 4.2) for the single-beam modes. The leader of a raw product says little; each line carries
 50 bytes of auxiliary data after its prefix, and the reader takes the radar's state from them: the beam, the ADC
 rate (the master oscillator over 4, 7 or 10), the PRF and receive window codes in units of six sample periods, the
 time stamp, the receiver's attenuation and whether the line carries the pulse replica. Every eighth line does,

@@ -10,11 +10,11 @@ Documentation. Every public name is named in docs/api.md, every public function 
 signature api.md writes, `name(arguments)`, matches the code: the parameters it shows in their order and kind (before
 or after `*`), with their defaults, all of them where it shows no `...`.
 
-Shims. The calls of 0.4 that 0.5.0 changed keep working through 0.x with a FastSARDeprecationWarning at the caller's
-line: options given by position, troposphere=None and True, the Sentinel-1 writers' former argument order,
-form_scansar's 'seconds', products.project's ignored keywords, FFBP_CPU_FLAGS, FASTSAR_PFA_PROGRAM=jax and
-ImageFormer(padded=). Experimental features warn once per process with an ExperimentalWarning; Sentinel-1 refuses
-the jax and tpu backends with a ValueError that says why.
+Removals. The calls of 0.4 that 0.5.0 kept working with a FastSARDeprecationWarning (options given by position,
+troposphere=None and True, the Sentinel-1 writers' former argument order, form_scansar's 'seconds', products.project's
+ignored keywords, FFBP_CPU_FLAGS, FASTSAR_PFA_PROGRAM=jax and ImageFormer(padded=)) are gone in 1.0.0. Experimental
+features warn once per process with an ExperimentalWarning; Sentinel-1 refuses the jax and tpu backends with a
+ValueError that says why.
 """
 import ast
 import inspect
@@ -520,152 +520,98 @@ def test_warning_classes():
     assert fastsar.terrain.TerrainWarning is fastsar.TerrainWarning
 
 
-def test_positional_options_decorator():
-    """Every shimmed function maps positions to its keyword-only options in their order; values by position still
-    work, with a warning at the caller's line; too many, or one also given by keyword, raise TypeError."""
-    shimmed = [(n, o) for n, o in _callables() if hasattr(o, '_positional_options')]
-    assert len(shimmed) >= 30, len(shimmed)
-    for name, obj in shimmed:
-        ps = inspect.signature(obj).parameters
-        kwo = [p for p in ps if ps[p].kind is inspect.Parameter.KEYWORD_ONLY]
-        names = list(obj._positional_options)
-        assert names == kwo[:len(names)], (name, names, kwo)
+def test_options_by_position_are_gone():
+    """0.5.0's shim that took keyword-only options by position, with a warning, is gone in 1.0.0: such a call raises
+    TypeError."""
+    assert not [n for n, o in _callables() if hasattr(o, '_positional_options')]
     x = np.abs(np.random.default_rng(1).standard_normal((64, 64))).astype(np.float32)
     from fastsar import remap
-    with pytest.warns(Dep) as rec:
-        a = remap.amplitude_to_density(x, 25.0, 30.0)
-    msg = _one(rec)
-    assert 'remap.amplitude_to_density' in msg and 'dmin=' in msg and '1.0.0' in msg
-    assert np.array_equal(a, remap.amplitude_to_density(x, dmin=25.0, mmult=30.0))
+    with pytest.raises(TypeError):
+        remap.amplitude_to_density(x, 25.0, 30.0)
     with warnings.catch_warnings():
         warnings.simplefilter('error', Dep)
-        remap.amplitude_to_density(x, dmin=25.0)                         # no warning by keyword
-        with pytest.raises(TypeError, match='multiple values'):
-            with warnings.catch_warnings():
-                warnings.simplefilter('ignore', Dep)
-                remap.amplitude_to_density(x, 25.0, dmin=25.0)
-        with pytest.raises(TypeError, match='positional arguments'):
-            remap.amplitude_to_density(x, 1, 2, 3, 4, 5)
-    with pytest.warns(Dep):
-        c = sim.make_collect(0.5, 60.0, 5e3)
-    assert c.res == 0.5 and np.array_equal(c.ant, sim.make_collect(res=0.5, scene=60.0, r0=5e3).ant)
+        remap.amplitude_to_density(x, dmin=25.0, mmult=30.0)
+    with pytest.raises(TypeError):
+        sim.make_collect(0.5, 60.0, 5e3)
 
 
-def test_project_extra_keywords():
+def test_project_takes_only_its_parameters():
     from fastsar import products
     col = sim.make_collect(res=0.5, scene=60.0, r0=5e3)
     grid = dict(nx=64, ny=64, spx=0.5, spy=0.5, e1=(0.0, 1.0, 0.0), e2=(1.0, 0.0, 0.0))
     pt = np.array([[3.0, -4.0, 0.0]])
-    with pytest.warns(Dep) as rec:
-        a = products.project(pt, col.ant, height=0.0, **grid)
-    assert 'height' in _one(rec)
-    np.testing.assert_array_equal(a, products.project(pt, col.ant, **grid))
+    with pytest.raises(TypeError, match='height'):
+        products.project(pt, col.ant, height=0.0, **grid)
     img = np.ones((64, 64))
-    with warnings.catch_warnings():
-        warnings.simplefilter('error', Dep)                              # geocode passes only the grid's keys
-        products.geocode(img, dict(grid, height=0.0), col.ant, pt)
+    products.geocode(img, dict(grid, height=0.0), col.ant, pt)          # geocode passes only the grid's keys
 
 
 def test_troposphere_values(ran):
+    """troposphere=None and read_cphd's troposphere=True, which 0.5.0 mapped with a warning, raise ValueError."""
     _, got, p = ran
-    with pytest.warns(Dep) as rec:
-        a = io.read_cphd(p['spot1'], troposphere=None)
-    assert "troposphere='auto'" in _one(rec)
-    np.testing.assert_array_equal(a['S'], got['io.read_cphd']['S'])
-    with pytest.warns(Dep) as rec:
-        _, m = io.read_cphd(p['spot1'], troposphere=True, meta=True)
-    assert "troposphere='file'" in _one(rec)
-    with warnings.catch_warnings():
-        warnings.simplefilter('error', Dep)
-        _, m2 = io.read_cphd(p['spot1'], troposphere='file', meta=True)
-    assert m['notes'] == m2['notes']
-    with pytest.raises(ValueError, match="'auto', 'file', 'model' or False"):
-        io.read_cphd(p['spot1'], troposphere='yes')
-    # a raw-data reader: None meant no correction
-    with pytest.warns(Dep) as rec:
-        _, m = io.read_palsar(p['scansar'], burst=0, meta=True, troposphere=None)
-    assert 'troposphere=False' in _one(rec) and not any('troposphere' in n for n in m['notes'])
+    for bad in (None, True, 'yes'):
+        with pytest.raises(ValueError, match="'auto', 'file', 'model' or False"):
+            io.read_cphd(p['spot1'], troposphere=bad)
+    _, m2 = io.read_cphd(p['spot1'], troposphere='file', meta=True)
+    with pytest.raises(ValueError, match='states no delay'):
+        io.read_palsar(p['scansar'], burst=0, meta=True, troposphere=None)
     _, m = io.read_palsar(p['scansar'], burst=0, meta=True, troposphere='auto')
     assert any('modeled troposphere' in n for n in m['notes'])
     with pytest.raises(ValueError, match='states no delay'):
         io.read_palsar(p['scansar'], burst=0, troposphere='file')
     for f in (lambda: fastsar.form_cphd(p['spot1'], backend='cpu', troposphere=None),
-              lambda: fastsar.form_sentinel1(p['s1'], grid='slc', backend='cpu', troposphere=None)):
-        with pytest.warns(Dep) as rec:
+              lambda: fastsar.process_cphd(p['spot1'], 'unused.nitf', backend='cpu', troposphere=None),
+              lambda: fastsar.form_sentinel1(p['s1'], grid='slc', backend='cpu', troposphere=None),
+              lambda: fastsar.form_sentinel1(p['s1'], troposphere='file')):
+        with pytest.raises(ValueError, match='troposphere'):
             f()
-        assert "troposphere='auto'" in _one(rec)
-    with pytest.raises(ValueError, match='troposphere'):
-        fastsar.form_sentinel1(p['s1'], troposphere='file')
 
 
 def test_sentinel1_writers_path_first(ran, tmp_path):
+    """The writers take the path first; 0.5.0's swap of a call with the data first is gone."""
     from fastsar import tops
     ground = ran[1]['form_sentinel1 ground']
-    with warnings.catch_warnings():
-        warnings.simplefilter('error', Dep)
-        a = tops.write_ground(str(tmp_path / 'g1'), ground)
-    with pytest.warns(Dep) as rec:
-        a2 = tops.write_ground(ground, tmp_path / 'g2')
-    assert 'write_ground(path, data)' in _one(rec)
-    assert [os.path.basename(f).replace('g2', 'g1') for f in a2] == [os.path.basename(f) for f in a]
-    assert os.path.getsize(a2[0]) == os.path.getsize(a[0])
-    # write_slc (whose SICD takes a while to write): swapped before it reads the result, which here has no image
-    with warnings.catch_warnings():
-        warnings.simplefilter('error', Dep)
-        with pytest.raises(KeyError, match='image'):
-            tops.write_slc(str(tmp_path / 's'), {})
-    with pytest.warns(Dep):
-        with pytest.raises(KeyError, match='image'):
-            tops.write_slc({}, str(tmp_path / 's'))
+    a = tops.write_ground(str(tmp_path / 'g1'), ground)
+    assert a and os.path.getsize(a[0]) > 0
+    with pytest.raises((TypeError, AttributeError)):
+        tops.write_ground(ground, tmp_path / 'g2')
+    with pytest.raises(KeyError, match='image'):
+        tops.write_slc(str(tmp_path / 's'), {})
 
 
-def test_scansar_seconds(ran):
+def test_scansar_result_keys(ran):
     out = ran[1]['form_scansar']
-    assert 'seconds' in out and out['timing']['total'] > 0
-    with warnings.catch_warnings():
-        warnings.simplefilter('error', Dep)
-        dict(out), list(out.items()), json.dumps({k: v for k, v in out.items() if k == 'timing'})
-    with pytest.warns(Dep) as rec:
-        s = out['seconds']
-    assert "out['timing']['total']" in _one(rec) and s == out['timing']['total']
-    with pytest.warns(Dep):
-        assert out.get('seconds') == s
+    assert 'seconds' not in out and out['timing']['total'] > 0 and type(out) is dict
 
 
 def test_cpu_flags_variable(monkeypatch):
+    """FASTSAR_CPU_FLAGS sets the kernels' flags; its former name FFBP_CPU_FLAGS is no longer read."""
     from fastsar import _build
-    monkeypatch.setattr(_build, '_FLAGS_WARNED', [])
     monkeypatch.delenv('FASTSAR_CPU_FLAGS', raising=False)
     monkeypatch.setenv('FFBP_CPU_FLAGS', '-O2 -march=native')
-    with pytest.warns(Dep) as rec:
-        assert _build.cpu_flags_env() == '-O2 -march=native'
-    assert 'FASTSAR_CPU_FLAGS' in _one(rec)
-    assert _build.default_flags() == ['-O2', '-march=native']
-    monkeypatch.setenv('FASTSAR_CPU_FLAGS', '-O1')
-    with warnings.catch_warnings():
-        warnings.simplefilter('error', Dep)
-        assert _build.cpu_flags_env() == '-O1'
+    assert _build.cpu_flags_env() is None
+    monkeypatch.setenv('FASTSAR_CPU_FLAGS', '-O2 -march=native')
+    assert _build.cpu_flags_env() == '-O2 -march=native' and _build.default_flags() == ['-O2', '-march=native']
 
 
 def test_pfa_program_variable(monkeypatch):
+    """FASTSAR_PFA_PROGRAM, whose 'jax' chose 0.3.0's polar-format program, is no longer read: the stages form."""
     from fastsar import api
     monkeypatch.setenv('FASTSAR_PFA_PROGRAM', 'jax')
-    with pytest.warns(Dep) as rec:
-        api._pfa_stages('cpu', 'union')
-    assert 'FASTSAR_PFA_PROGRAM=jax' in _one(rec)
-    monkeypatch.setenv('FASTSAR_PFA_PROGRAM', 'stages')
     with warnings.catch_warnings():
         warnings.simplefilter('error', Dep)
-        api._pfa_stages('cpu', 'union')
+        assert api._pfa_stages('cpu', 'union') == 'cpu'
+    assert not hasattr(api, '_pfa') and not hasattr(fastsar.pfa2, 'make_pfa')
 
 
 def test_image_former_padded():
+    """padded= is the mosaic former's own keyword; ImageFormer no longer takes it."""
     col = sim.make_collect(res=1.0, scene=40.0, r0=5e3)
     args = (col.ant, col.fmin, col.df, col.K, 32, 32, 1.0, 1.0)
-    with pytest.warns(Dep) as rec:
-        with pytest.raises(ValueError, match='padded'):
-            fastsar.ImageFormer(*args, backend='cpu', padded=(0, 10, (2, 2)))
-    assert 'patches.form_mosaic' in _one(rec)
+    with pytest.raises(TypeError, match='padded'):
+        fastsar.ImageFormer(*args, backend='cpu', padded=(0, 10, (2, 2)))
+    with pytest.raises(ValueError, match='padded'):
+        fastsar.api._MosaicFormer(*args, backend='cpu', padded=(0, 10, (2, 2)))
 
 
 # ------------------------------------------------------------------------- experimental, Sentinel-1 backends
@@ -689,7 +635,7 @@ def _experimental(fn, feature):
 def test_experimental_raw(fresh, tmp_path):
     pos = np.array([[-100.0, 50.0, 0.0], [300.0, -200.0, 0.0]])
     for name, graze, write, read in (('ers', 67.0, sim.write_ers, io.read_ers),
-                                     ('radarsat1', 49.5, sim.write_radarsat1, io.read_radarsat1)):
+                                     ('radarsat1', 49.5, sim._write_radarsat1, io._read_radarsat1)):
         col = sim.make_collect(res=10.0, scene=2400.0, r0=850e3, graze_deg=graze, fc=5.3e9)
         d = str(tmp_path / name)
         os.makedirs(d)

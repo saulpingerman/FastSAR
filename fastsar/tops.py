@@ -796,11 +796,10 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
     and seconds), notes).
     swaths: subswath names (default all); bursts: (name, index) pairs (default every complete burst).
     troposphere: 'auto' (default) removes a standard atmosphere's delay on the ground grid and none on the SLC grid
-    (ESA's SLCs keep it); 'model' removes it on both, False on neither. (None, which meant 'auto', is deprecated.)
+    (ESA's SLCs keep it); 'model' removes it on both, False on neither.
     backend: 'cpu', 'cuda' or 'auto' (the GPU where CuPy has one, else the CPU). The jax and tpu backends have no
     burst former in this release (planned for 1.1) and are refused with a ValueError; on a TPU VM use 'cpu'."""
     backend = _burst_backend(backend, 'form_sentinel1')
-    troposphere = _warnings.troposphere(troposphere, 'auto', 'form_sentinel1')
     if troposphere not in ('auto', 'model', False):
         raise ValueError(f"troposphere must be 'auto', 'model' or False for Sentinel-1 (Level-0 states no delay of its "
                          f"own), not {troposphere!r}")
@@ -1129,14 +1128,13 @@ def _ground_bandwidth(metas, center, e1, e2, height=0.0):
     return (B / vg, 2.0 * Br / C * abs(float(u @ e2)))
 
 
-@_warnings.path_first
 def write_ground(path, out, *, formats=('sicd',), geotiff_spacing=None, crs=None):
     """Write form_sentinel1's ground product `out` (grid 'ground', keep_image=True): 'sicd' a SICD of the complex image on
     its plane (fastsar.products.write_sicd: Grid.Type PLANE; one center of aperture time for the image, so SICD's
     range-Doppler projection is exact on the plane and approximate off it), 'geotiff' the amplitude resampled to a
     north-up map (products.geocode_image; crs default the scene's UTM zone), and always a JSON sidecar (path +
     '.json') with the bursts, the tiles' burst choice, the corrections and the notes. path without extension; it
-    comes first, as in the other writers (write_ground(out, path), the order before 0.5.0, is deprecated).
+    comes first, as in the other writers.
     -> list of the files written."""
     import json
     import os
@@ -1304,10 +1302,9 @@ def slc_sicd(result):
     return sm, img.T, dict(time_coa_s=e_t, doppler_hz=e_f, drsf=e_d)
 
 
-@_warnings.path_first
 def write_slc(path, result, *, formats=('sicd',), meta=None, height=0.0):
-    """Write one burst of form_sentinel1(grid='slc') (`result`, an element of its list) to `path` without extension
-    (write_slc(result, path), the order before 0.5.0, is deprecated). 'sicd': path + '.nitf', a SICD on the
+    """Write one burst of form_sentinel1(grid='slc') (`result`, an element of its list) to `path` without extension.
+    'sicd': path + '.nitf', a SICD on the
     burst's grid of slant range by zero-Doppler time (slc_sicd; RGZERO with the INCA parameters and the TOPS Doppler
     centroid as DeltaKCOAPoly). 'geotiff': path + '.tif', the complex image (complex64, lines down the rows, samples
     across) with ground control points at the grid's points every 64 lines and 256 samples; needs rasterio. Always a

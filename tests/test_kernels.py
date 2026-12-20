@@ -45,18 +45,16 @@ def test_source_hash_ignores_tuning_flags_only():
 
 def _call_sites(monkeypatch):
     """(name, source, flags) of every shared_object call of the package, each module made to ask again."""
-    from fastsar import _wk, bp, exact, ffbp_cpu, io, pfa2, quick, resample, scansar, sentinel1
+    from fastsar import _wk, bp, exact, ffbp_cpu, io, quick, resample, scansar, sentinel1
     seen = []
 
     def record(name, src, flags):
         seen.append((name, src, list(flags)))
         raise RuntimeError('recorded')
     monkeypatch.setattr(_build, 'shared_object', record)
-    monkeypatch.delenv('FFBP_CPU_FLAGS', raising=False)
     monkeypatch.delenv('FASTSAR_CPU_FLAGS', raising=False)
     for mod, var, empty, load in ((ffbp_cpu, '_lib', None, ffbp_cpu.lib), (exact, '_cpu_lib', None, exact._cpu),
                                   (bp, '_cpu_lib', None, bp._cpu), (bp, '_cpu_block_lib', None, bp._cpu_blocks),
-                                  (pfa2, '_CPU_LIB', None, pfa2._cpu_gather_lib),
                                   (resample, '_LIB', type(resample._LIB)(), resample._lib),
                                   (_wk, '_LIB', [], _wk._lib),
                                   (io, '_LIB', type(io._LIB)(), io._lib), (sentinel1, '_lib', None, sentinel1._decoder),

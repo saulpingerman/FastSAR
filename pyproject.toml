@@ -10,7 +10,7 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{name = "Paul Singerman"}]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 # CuPy with the CUDA runtime libraries is installed wherever its wheels run an Nvidia GPU out of the box (as the
 # deep-learning frameworks do)
 dependencies = ["numpy>=2.2.6", "scipy>=1.15.3", "jax>=0.6.2",
@@ -23,7 +23,6 @@ classifiers = [
     "Operating System :: MacOS",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -51,10 +50,10 @@ tpu = ["jax[tpu]>=0.6.2"]
 geo = ["rasterio>=1.4.4"]
 raw = ["h5py>=3.10"]
 # the same packages as the test dependency group, for installers without PEP 735 groups
-test = ["pytest>=8", "pytest-timeout", "pytest-xdist", "sarpy>=1.3.64", "sarkit; python_version >= '3.11'", "rasterio>=1.4.4", "finufft", "h5py>=3.10"]
+test = ["pytest>=8", "pytest-timeout", "pytest-xdist", "sarpy>=1.3.64", "sarkit", "rasterio>=1.4.4", "finufft", "h5py>=3.10"]
 
 [dependency-groups]
-test = ["pytest>=8", "pytest-timeout", "pytest-xdist", "sarpy>=1.3.64", "sarkit; python_version >= '3.11'", "rasterio>=1.4.4", "finufft", "h5py>=3.10"]
+test = ["pytest>=8", "pytest-timeout", "pytest-xdist", "sarpy>=1.3.64", "sarkit", "rasterio>=1.4.4", "finufft", "h5py>=3.10"]
 dev = [{include-group = "test"}, "nox>=2025.2.9"]
 
 [tool.setuptools]

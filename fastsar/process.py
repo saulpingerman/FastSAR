@@ -167,7 +167,8 @@ def process_cphd(cphd, output=None, *, product='sicd', area='tasked', plane=None
     from .api import _backend
     from .cphd import _form_cphd
     auto = backend == 'auto'
-    troposphere = _warnings.troposphere(troposphere, 'auto', 'process_cphd')
+    from .io import _troposphere_arg
+    troposphere = _troposphere_arg(troposphere, 'process_cphd')
     backend = _backend(backend)
     _choice('product', product, ('sicd', 'sidd'))
     _choice('plane', plane, (None, 'slant', 'ground'))

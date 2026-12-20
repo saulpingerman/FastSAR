@@ -1448,7 +1448,6 @@ def area_mask(rad, points, kind, bandwidth_area, samples, tasked=None, tasked_rn
     return mask, info
 
 
-@_warnings.positional_options('step', 'limit')
 def area_bounds(rad, kind, center, e1, e2, bandwidth_area, samples, tasked=None, tasked_rniirs=None, *, step=50.0,
                 limit=30e3, ambiguities=True, black_sigma0_db=-10.0):
     """Bounding rectangle (lo1, hi1, lo2, hi2), in meters from `center` along the horizontal unit vectors e1 and e2

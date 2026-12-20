@@ -1,11 +1,11 @@
 # FastSAR
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/saulpingerman/FastSAR/blob/main/LICENSE)
-[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://github.com/saulpingerman/FastSAR/blob/main/pyproject.toml)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://github.com/saulpingerman/FastSAR/blob/main/pyproject.toml)
 
 FastSAR forms synthetic aperture radar (SAR) images on x86 and ARM CPUs, Nvidia GPUs and Google Cloud TPUs from
 Python. It reads CPHD files (versions 1.0 and 1.1 in the frequency and time-of-arrival domains, 0.3 in the
-frequency domain) and NISAR, Sentinel-1, ALOS PALSAR, ERS and RADARSAT-1 raw data, forms spotlight,
+frequency domain) and NISAR, Sentinel-1, ALOS PALSAR and ERS raw data, forms spotlight,
 stripmap and sliding spotlight images by factorized backprojection and Sentinel-1 IW and EW and ALOS PALSAR
 ScanSAR scenes burst by burst by exact backprojection, and provides autofocus, terrain-informed
 focusing, radiometric calibration, products of several collections of one scene, interferometry, geolocation,
@@ -40,7 +40,7 @@ lines are the Pareto fronts of regimes 1 and 2, the dash-dot line that of exact 
 
 ## Install
 
-Linux on x86-64 or 64-bit ARM and macOS on Apple silicon, Python 3.10 to 3.14
+Linux on x86-64 or 64-bit ARM and macOS on Apple silicon, Python 3.11 to 3.14
 ([platforms](https://github.com/saulpingerman/FastSAR/blob/main/docs/platforms.md): what is supported,
 experimental and out). The wheels for these platforms
 carry the CPU kernels prebuilt, so the CPU backend needs no compiler: on x86-64 at three instruction-set levels
@@ -164,7 +164,6 @@ docs, on small simulated files.
 | ALOS PALSAR level 1.0 | stripmap (FBS, FBD) | `io.read_palsar`: an FBD and an FBS scene checked against JAXA's level 1.1 SLCs (coherence 0.89 to 0.95, HH and HV, within 1.2 m in slant range) and Rosamond's corner reflectors (within 0.2 m along the track; slant range as JAXA's, the FBS mode 5 m short before the ionosphere) |
 | ALOS PALSAR level 1.0 | ScanSAR (WB1, WB2) | `form_scansar` (CPU, GPU, JAX): bursts by exact backprojection on a map grid; three WB1 scenes (two held out) checked against JAXA's level 1.5 images, the terrain and Rosamond's corner reflectors: within 10 m of the reflectors, the across-track part being the L-band ionosphere FastSAR does not model; two WB2 scenes within 30 m of the terrain (JAXA's WB2 level 1.5 images lie 390 to 560 m off) ([accuracy](https://github.com/saulpingerman/FastSAR/blob/main/docs/real-data.md#alos-palsar-scansar)) |
 | ERS-1/2 raw (CEOS) | stripmap | `io.read_ers`; experimental: seven held-out ASF frames of 2008 to 2011 (all over Alaska; ASF's ERS archive is mostly Alaska) read and lie 10 to 30 m from the terrain along the track; they found two changes in 0.4.1 (the chirp rate; a warning that ERS-2 data from February 2000 on needs its Doppler centroid with its ambiguity, `doppler=`), not yet confirmed on fresh frames; the Canadian station's layout, fixed in 0.4.0, not yet confirmed either and needs a precise orbit (`orbit=`) |
-| RADARSAT-1 raw (CEOS) | standard, fine, wide beams | `io.read_radarsat1`; experimental: not yet run on a real file (written from the format documents, tested on look-alikes; no raw frame is public without an account at Canada's EODMS or a request to ASF); ScanSAR refused |
 | TOA-domain CPHD (1.0, 1.1) | those of the FX form | experimental: each vector transformed to the frequency domain on reading (`fastsar.toa`); checked against FastSAR's own writer only; no public TOA file exists |
 | CPHD 0.3 | those of the FX form, frequency domain | experimental: read on simulated files only; no real 0.3 file has been available |
 | Simulated echoes | stripmap, ScanSAR, TOPS, any track | `fastsar.stripmap`, `burst`, `patches` |
@@ -186,7 +185,8 @@ slant range ([stripmap-burst.md](https://github.com/saulpingerman/FastSAR/blob/m
 [docs/README.md](https://github.com/saulpingerman/FastSAR/blob/main/docs/README.md) lists every page; start with the [processing chain](https://github.com/saulpingerman/FastSAR/blob/main/docs/processing-chain.md).
 [Versioning](https://github.com/saulpingerman/FastSAR/blob/main/docs/versioning.md) says what the public API is, what a
 release may change, how deprecations work and what "experimental" means; [migrating](https://github.com/saulpingerman/FastSAR/blob/main/docs/migrating.md)
-lists the changes of 0.5.0 and the line to write instead of each. The
+lists the changes of 0.5.0 and of 1.0.0 (which removes 0.5.0's deprecated calls) and the line to write instead of
+each. The
 [changelog](https://github.com/saulpingerman/FastSAR/blob/main/CHANGELOG.md) states what each release changes and
 its known issues. One limit stands: the `tpu` backend holds the whole phase history in device memory, about 22 GB of
 float32 planes on a v6e and 9 GB on a v5e, and raises `MemoryError` beyond that, where the `cuda`, `jax` and `cpu`

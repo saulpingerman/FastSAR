@@ -535,8 +535,7 @@ def _collection(cphd, size=2048, resolution=None, extent=None, channel=0, reader
         raise ValueError(f'reader_options: {", ".join(bad)} not among troposphere, phase_sign, ref_freq, '
                          'drop_flagged, regrid_tol (io.read_cphd)')
     if 'troposphere' in opts:
-        opts['troposphere'] = _warnings.troposphere(opts['troposphere'], 'auto', "quicklook's reader_options",
-                                                    true_means='file')
+        opts['troposphere'] = io._troposphere_arg(opts['troposphere'], "quicklook's reader_options")
     timing, notes = {}, []
     t0 = time.perf_counter()
     with reading(cphd, 'CPHD file', wrap=False):

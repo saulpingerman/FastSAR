@@ -21,24 +21,10 @@ import sys
 MACHINES = ('x86_64', 'AMD64', 'aarch64', 'arm64')
 
 
-_FLAGS_WARNED = []
-
-
 def cpu_flags_env():
-    """$FASTSAR_CPU_FLAGS, the compiler flags in place of the defaults, or None. Its former name FFBP_CPU_FLAGS is
-    read when only it is set, with a deprecation warning (once per process)."""
-    v = os.environ.get('FASTSAR_CPU_FLAGS')
-    if v is None and os.environ.get('FFBP_CPU_FLAGS') is not None:
-        v = os.environ['FFBP_CPU_FLAGS']
-        if not _FLAGS_WARNED:
-            _FLAGS_WARNED.append(True)
-            try:
-                from ._warnings import deprecated
-            except ImportError:                 # loaded by its path (setup.py's prebuilt kernels)
-                pass
-            else:
-                deprecated('the environment variable FFBP_CPU_FLAGS: set FASTSAR_CPU_FLAGS')
-    return v
+    """$FASTSAR_CPU_FLAGS, the compiler flags in place of the defaults, or None. (Its former name FFBP_CPU_FLAGS was
+    removed in 1.0.0.)"""
+    return os.environ.get('FASTSAR_CPU_FLAGS')
 
 
 def default_flags():
@@ -236,7 +222,6 @@ KERNELS = (('ffbp_cpu', 'ffbp_cpu.cpp', ('-funroll-loops', '-std=c++17'), True, 
            ('bp_cpu_blocks', 'bp.py:_CPU_BLOCK_SRC', ('-fno-math-errno', '-fno-trapping-math'), False,
             'Sentinel-1 burst backprojection'),
            ('scansar_cpu', 'scansar.py:_CPU_SRC', ('-fno-math-errno', '-fno-trapping-math'), False, 'ScanSAR bursts'),
-           ('pfa_cpu', 'pfa_cpu.cpp', ('-std=c++17',), True, 'polar format'),
            ('quicklook_cpu', 'quicklook_cpu.cpp', ('-std=c++17', '-fopenmp-simd'), True, 'quick look'),
            ('resample_cpu', 'resample_cpu.cpp', ('-std=c++17',), True, 'resampling'),
            ('stripmap_cpu', 'stripmap_cpu.cpp', ('-std=c++17',), True, 'omega-k and RDA'),

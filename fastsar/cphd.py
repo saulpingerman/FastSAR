@@ -198,7 +198,7 @@ def form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spac
         file gives per pulse (none where it gives none, but a standard atmosphere's for an ICEYE file, which gives
         none while ICEYE's images include it) and a standard atmosphere's for raw data; 'file' the file's
         (with a note where it gives none); 'model' a standard atmosphere's (io.troposphere_delay), for files that
-        give none (ICEYE); False none. (None, which meant 'auto', is deprecated.)
+        give none (ICEYE); False none.
     reader_options: a dict of further keyword arguments for the reader of this file type (io.read_collection), such as
         pulses=(first, last) or polarization for the raw-data readers, or ref_freq for a CPHD 0.3 file with
         RefFreqIndex set (io.read_cphd).
@@ -264,7 +264,6 @@ def _form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spa
             raise ValueError(f'{n} must be one or two positive lengths in meters, got {v!r}')
     if extent is not None and np.size(extent) != 2:
         raise ValueError(f'extent must be (along track, across track) in meters, got {extent!r}')
-    troposphere = _warnings.troposphere(troposphere, 'auto', 'form_cphd')
     if troposphere not in ('auto', 'file', 'model', False):
         raise ValueError(f"troposphere must be 'auto', 'file', 'model' or False, not {troposphere!r}")
     # 'auto': each reader's own: the file's delay (CPHD), the standard atmosphere's (raw data)

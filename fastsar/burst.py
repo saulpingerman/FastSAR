@@ -85,7 +85,6 @@ class BurstParams(sm.StripParams):
         return replace(sm.StripParams(**{f.name: getattr(self, f.name) for f in fields(sm.StripParams)}), **kw)
 
 
-@_warnings.positional_options('nburst', 'n', 'gap', 'kpsi', 'alpha', 'subswaths', 'el_width')
 def make_bursts(mode='tops', *, nburst=1, n=None, gap=None, kpsi=None, alpha=0.25, subswaths=None, el_width=None,
                 **kw):
     """Bursts on one pulse train at the PRF; pulse n//2 of burst 0 leaves at eta = 0. Bursts cycle through the
@@ -141,7 +140,6 @@ def simulate(bp, targets, amp=None):
     return out
 
 
-@_warnings.positional_options('compressed', 'rwin', 'awin', 'umax', 'up', 'taps')
 def backproject(data, bp, x, r, *, compressed=False, rwin=None, awin=None, umax=1.0, up=16, taps=8):
     """float64 time-domain backprojection of one burst at zero-Doppler points (x, r): stripmap.backproject with the
     weight W_a(u_p/umax), |u_p| <= umax, taken relative to the beam of each pulse."""
@@ -185,7 +183,6 @@ def upsampling(bp):
     return int(np.ceil(span / bp.prf + 1))
 
 
-@_warnings.positional_options('compressed', 'rwin', 'awin', 'umax', 'r_ref', 'dtype', 'taps', 'up', 'margin')
 def focus_burst(raw, bp, algorithm='omegak', *, compressed=False, rwin=None, awin=None, umax=1.0, r_ref=None,
                 dtype='float32', taps=16, up=None, margin=32, backend='auto'):
     """Focus one burst [na, nr] (raw, or range compressed with compressed=True) with 'omegak' or 'rda'.

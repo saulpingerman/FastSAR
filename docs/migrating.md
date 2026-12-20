@@ -1,4 +1,44 @@
-# Migrating from 0.4 to 0.5
+# Migrating
+
+## From 0.5 to 1.0
+
+1.0.0 removes every call that 0.5.0 deprecated. Code that runs under 0.5 without a `fastsar.FastSARDeprecationWarning`
+runs on 1.0 unchanged; to find what still needs a change, run it once under 0.5 with the warning turned into an
+error:
+
+```bash
+python -W error::DeprecationWarning your_script.py
+```
+
+| 0.5 (deprecated) | 1.0 |
+|---|---|
+| options passed by position: `io.read_cphd(path, None, 'VV', True)` | by keyword: `io.read_cphd(path, channel='VV', meta=True)`; by position they raise `TypeError` |
+| `troposphere=None` | `'auto'` in `form_cphd`, `process_cphd`, `process_stack`, `io.read_cphd`, `quicklook`'s `reader_options` and `form_sentinel1`; `False` in the raw-data readers. `None` raises `ValueError` |
+| `io.read_cphd(path, troposphere=True)` | `troposphere='file'` (`True` raises `ValueError`) |
+| `tops.write_ground(out, 'scene')`, `tops.write_slc(slc, 'burst0')` | the path first: `tops.write_ground('scene', out)`, `tops.write_slc('burst0', slc)` |
+| `form_scansar(...)['seconds']` | `['timing']['total']` |
+| extra keywords to `products.project` | left out (they raise `TypeError`) |
+| `ImageFormer(..., padded=...)` | nothing: it served `patches.form_mosaic` alone |
+| `FFBP_CPU_FLAGS=...` | `FASTSAR_CPU_FLAGS=...` (the old name is no longer read) |
+| `FASTSAR_PFA_PROGRAM=jax` (0.3.0's polar format program), `FASTSAR_PFA_CZT`, `FASTSAR_PFA_GATHER` | nothing: polar format forms by its stages on every backend, and the variables are no longer read |
+| `io.read_radarsat1(path)`, `sim.write_radarsat1(...)` (experimental) | `io.read_collection(path)` still reads a RADARSAT-1 product, with an internal reader outside the public API (experimental: never run on a real frame) |
+
+Python 3.11 or later: 1.0.0 drops Python 3.10.
+
+Behavior that changes without a change of call (the [changelog](https://github.com/saulpingerman/FastSAR/blob/main/CHANGELOG.md)
+gives the measurements):
+
+- `form_image(..., algorithm='pfa')`'s image: its raster reaches past the band's edges and its displacement
+  polynomial takes the degree its fit needs; `pfa_subimages=` corrects the wavefront curvature.
+- `io.read_nisar` places each pulse's reference point at the beam's center (`doppler='auto'`); `doppler=None` keeps
+  0.5's zero Doppler.
+- The raw readers' troposphere delay is taken at each pixel by `backproject(troposphere=meta['troposphere'])`,
+  `form_cphd` and `form_sentinel1`.
+- `stripmap.omegak`, `rda`, `focus_stripmap` and `burst.focus_burst` take `backend='auto'` (a GPU or a TPU where
+  there is one) and run wholly on the device.
+- `quicklook(backend='auto')` and polar format's `'auto'` choose the device by a cost model.
+
+## From 0.4 to 0.5
 
 0.5.0 settles the API that 1.0.0 freezes ([versioning.md](versioning.md)). Code written for 0.4 keeps working in
 0.5: every call that changed still runs, with a `fastsar.FastSARDeprecationWarning` at your line that names the
@@ -11,7 +51,7 @@ python -W error::DeprecationWarning your_script.py
 
 or, in a test suite, `warnings.simplefilter('error', fastsar.FastSARDeprecationWarning)`.
 
-## Calls
+### Calls
 
 | 0.4 | 0.5 |
 |---|---|
@@ -25,7 +65,7 @@ or, in a test suite, `warnings.simplefilter('error', fastsar.FastSARDeprecationW
 | `FFBP_CPU_FLAGS=...` | `FASTSAR_CPU_FLAGS=...` |
 | `FASTSAR_PFA_PROGRAM=jax` (0.3.0's polar format program) | nothing: the program goes in 1.0.0 |
 
-## Warnings
+### Warnings
 
 FastSAR's warnings now have classes. Filter them by class instead of by their text, which may change in any
 release: `warnings.simplefilter('ignore', fastsar.DataWarning)` in place of
@@ -40,7 +80,7 @@ release: `warnings.simplefilter('ignore', fastsar.DataWarning)` in place of
 | `fastsar.ExperimentalWarning` | the first use in a process of an experimental feature |
 | `fastsar.FastSARDeprecationWarning` | a call that stops working in 1.0.0 |
 
-## Behavior
+### Behavior
 
 - Experimental features warn once per process with `ExperimentalWarning`: the ERS and RADARSAT-1 raw readers,
   time-of-arrival CPHD files, CPHD 0.3, Sentinel-1 EW and the Metal backend. They work as in 0.4; the warning says
@@ -58,7 +98,7 @@ release: `warnings.simplefilter('ignore', fastsar.DataWarning)` in place of
 - Names outside a module's `__all__` are internal. Modules that had no `__all__` (io, sim, sentinel1, tops,
   products and five others) now have one; the rest of their names may change in any release.
 
-## Platforms
+### Platforms
 
 Python 3.14 is supported and tested. Python 3.10 still is, for the last time: 1.0.0 needs 3.11 or later. CI now
 also runs the CPU suite on macOS with Apple silicon. [platforms.md](platforms.md) lists what is supported,

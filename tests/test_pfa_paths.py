@@ -1,19 +1,11 @@
-"""Polar format on a simulated scene. The JAX program of 0.3.0 (FASTSAR_PFA_PROGRAM=jax): the kernel gather of the
-final resampling (C++ on the CPU, CUDA on a GPU) against the JAX gather, and the direct Kaiser-sinc resampling
-(FASTSAR_PFA_CZT=0) against the chirp-z transforms. The stages that form on every backend against that program and
-against exact backprojection; the stages on a JAX device against the C++ stages, with the device's memory held
-small; what keeps a scatterer outside the grid out of the image. ExactFormer's float16 profiles against its float32
-ones on cuda."""
-import os
-
+"""Polar format on a simulated scene: the stages that form on every backend against exact backprojection; the stages
+on a JAX device against the C++ stages, with the device's memory held small; what keeps a scatterer outside the grid
+out of the image. ExactFormer's float16 profiles against its float32 ones on cuda."""
 import numpy as np
 import pytest
 
 import fastsar
 from fastsar import sim
-
-# FASTSAR_PFA_PROGRAM=jax, which these tests cover until 1.0.0 removes it, is deprecated
-pytestmark = pytest.mark.filterwarnings('ignore::fastsar.FastSARDeprecationWarning')
 
 GRID = dict(nx=128, ny=128, spx=0.5, spy=0.5, e1=(0.0, 1.0, 0.0), e2=(1.0, 0.0, 0.0))
 
@@ -32,43 +24,6 @@ def scene():
     return col, S
 
 
-def _pfa(scene, grid=GRID, guard=10.0, **env):
-    """form_image's polar format by the JAX program, under the environment given."""
-    col, S = scene
-    env = dict(env, FASTSAR_PFA_PROGRAM='jax')
-    old = {k: os.environ.get(k) for k in env}
-    try:
-        for k, v in env.items():
-            os.environ[k] = v
-        fastsar.api._PFA_PROGRAMS.clear()
-        return fastsar.form_image(S, col.ant, col.fmin, col.df, **grid, algorithm='pfa', pfa_guard=guard)
-    finally:
-        for k, v in old.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
-        fastsar.api._PFA_PROGRAMS.clear()
-
-
-def test_kernel_gather_matches_jax(scene):
-    """The C++ or CUDA gather (whichever the default backend uses) against the JAX gather: the same arithmetic."""
-    a = _pfa(scene, FASTSAR_PFA_GATHER='1', FASTSAR_PFA_CZT='1')
-    b = _pfa(scene, FASTSAR_PFA_GATHER='0', FASTSAR_PFA_CZT='1')
-    e = rel_db(a, b)
-    print(f'kernel gather vs jax gather: {e:.1f} dB')
-    assert e < -100, e
-
-
-def test_direct_resampling_matches_czt(scene):
-    """Direct resampling against the chirp-z transforms: a band-limited interpolation of the same spectra."""
-    a = _pfa(scene, FASTSAR_PFA_CZT='0', FASTSAR_PFA_GATHER='1')
-    b = _pfa(scene, FASTSAR_PFA_CZT='1', FASTSAR_PFA_GATHER='1')
-    e = rel_db(a, b)
-    print(f'direct resampling vs chirp-z: {e:.1f} dB')
-    assert e < -40, e
-
-
 def _slant_grid(col, nx=120, ny=100, sp=0.48):
     P = col.Np
     a = col.ant[P // 2]
@@ -79,13 +34,10 @@ def _slant_grid(col, nx=120, ny=100, sp=0.48):
 
 
 @pytest.mark.parametrize('grid', ['slant', 'ground', 'odd'])
-def test_stages_against_the_program_and_exact_backprojection(grid):
-    """The cpu backend forms by the stages of fastsar.quick, FASTSAR_PFA_PROGRAM=jax by the JAX program. On a
-    2,000-pulse aperture, whose ends the program's pulse resampling shortens by 1.6%, the two images agree to
-    -30 dB on a slant-plane grid along the line of sight, at one scale (the program's); against exact
-    backprojection the stages are the closer. On a ground grid, where a meter of range is not a meter along the
-    range axis, the program's image carries a phase that backprojection's does not: the amplitudes agree and the
-    stages have backprojection's phase. An odd pixel count forms as an even one does."""
+def test_stages_against_exact_backprojection(grid):
+    """The cpu backend forms by the stages of fastsar.quick. On a 2,000-pulse aperture the image agrees with exact
+    backprojection to -35 dB on a slant-plane grid along the line of sight and on a ground grid, where a meter of
+    range is not a meter along the range axis. An odd pixel count forms as an even one does."""
     rng = np.random.default_rng(5)
     col = sim.make_collect(res=0.5, scene=560.0, r0=200e3)
     g = dict(slant=_slant_grid(col), ground=dict(GRID, nx=120, ny=100, spy=0.55), odd=_slant_grid(col, 121, 99))[grid]
@@ -93,48 +45,26 @@ def test_stages_against_the_program_and_exact_backprojection(grid):
     tg = rng.uniform(-24, 24, (30, 1)) * e1 + rng.uniform(-20, 20, (30, 1)) * e2
     S = sim.simulate_brute(col, tg, rng.standard_normal(30) + 1j * rng.standard_normal(30)).astype(np.complex64)
     new = fastsar.form_image(S, col.ant, col.fmin, col.df, **g, algorithm='pfa', pfa_guard=40.0, backend='cpu')
-    old = _pfa((col, S), grid=g, guard=40.0)
     ex = fastsar.ExactFormer(col.ant, col.fmin, col.df, col.K, **g, backend='cpu', window=True)(S)
-    gain = np.vdot(new.ravel(), old.ravel()) / np.vdot(new.ravel(), new.ravel())
-    e_new, e_old, e_pair = rel_db(new, ex), rel_db(old, ex), rel_db(new, old)
-    a_pair = rel_db(np.abs(new).astype(np.complex64), np.abs(old).astype(np.complex64))
-    print(f'{grid}: stages against the program {e_pair:.1f} dB (amplitudes {a_pair:.1f} dB, gain {abs(gain):.4f}); against '
-          f'exact backprojection: stages {e_new:.1f} dB, program {e_old:.1f} dB')
-    assert new.shape == old.shape == (g['nx'], g['ny']) and new.dtype == np.complex64
-    assert e_new < -35 and e_new < e_old + 1 and a_pair < -28
-    if grid != 'ground':
-        assert e_pair < -30 and abs(gain) == pytest.approx(1.0, abs=0.02) and abs(np.angle(gain)) < 0.01
+    e_new = rel_db(new, ex)
+    print(f'{grid}: stages against exact backprojection {e_new:.1f} dB')
+    assert new.shape == (g['nx'], g['ny']) and new.dtype == np.complex64
+    assert e_new < -35
 
 
-def test_program_choice(scene, monkeypatch, request):
-    """form_image(algorithm='pfa') forms by the stages on every backend; FASTSAR_PFA_PROGRAM=jax takes the JAX
-    program of 0.3.0 on every backend."""
+def test_stages_on_every_backend(scene, request):
+    """form_image(algorithm='pfa') forms by the stages on every backend: the jax image is the cpu image's."""
     request.getfixturevalue('jax_cpu')
     from fastsar import api
     for b in ('cpu', 'jax'):
         assert api._pfa_stages(b, 'union') == b and api._pfa_stages(b, 'inscribed') == b
-    monkeypatch.setenv('FASTSAR_PFA_PROGRAM', 'stages')
-    assert api._pfa_stages('jax', 'union') == 'jax' and api._pfa_stages('cpu', 'union') == 'cpu'
-    monkeypatch.setenv('FASTSAR_PFA_PROGRAM', 'jax')
-    assert api._pfa_stages('cpu', 'union') is None and api._pfa_stages('jax', 'union') is None
     col, S = scene
-    called = []
-    real = api._pfa
-    monkeypatch.setattr(api, '_pfa', lambda *a, **k: called.append(1) or real(*a, **k))
-    old = fastsar.form_image(S, col.ant, col.fmin, col.df, **GRID, algorithm='pfa', pfa_guard=10.0, backend='jax')
-    assert len(called) == 1 and np.array_equal(old, _pfa(scene))          # the released program, value for value
-    monkeypatch.delenv('FASTSAR_PFA_PROGRAM')
-    del called[:]
     new = fastsar.form_image(S, col.ant, col.fmin, col.df, **GRID, algorithm='pfa', pfa_guard=10.0, backend='jax')
-    assert not called and new.shape == old.shape and new.dtype == np.complex64 and new.flags.c_contiguous
-    e = rel_db(np.abs(new).astype(np.complex64), np.abs(old).astype(np.complex64))
-    print(f'the stages on jax against the program, amplitudes (a ground grid): {e:.1f} dB')
-    assert e < -20 and not np.array_equal(new, old)                       # the stages: the program's picture
+    assert new.shape == (GRID['nx'], GRID['ny']) and new.dtype == np.complex64 and new.flags.c_contiguous
     cpu = fastsar.form_image(S, col.ant, col.fmin, col.df, **GRID, algorithm='pfa', pfa_guard=10.0, backend='cpu')
     assert rel_db(new, cpu) < -65
-    monkeypatch.setenv('FASTSAR_PFA_PROGRAM', 'fast')
-    with pytest.raises(ValueError, match='FASTSAR_PFA_PROGRAM'):
-        api._pfa_stages('cpu', 'union')
+    with pytest.raises(ValueError, match='support'):
+        api._pfa_stages('cpu', 'circumscribed')
 
 
 def test_auto_takes_the_host_on_a_tpu_host(scene, monkeypatch, request):

@@ -33,9 +33,7 @@ outside it (half the range bandwidth in the ground plane of a squinted orbital s
 pfa_guard: polar format's stages (the default on every backend) keep wrap-around out of the image with two gates of
 their own, in range and in azimuth, whose edges lie the larger of 8 pixels and 3% of the half extent beyond the
 picture and its displacement; pfa_guard sets the image's scale there (the size of the azimuth transform it gave the
-JAX program) and nothing else. For the JAX program of 0.3.0 (FASTSAR_PFA_PROGRAM=jax) it is the margin (m) around
-the scene kept free of wrap-around: 300 m suits orbital scenes of a few kilometers and must be smaller for small
-simulated scenes.
+JAX program of 0.3.0, removed in 1.0.0) and nothing else.
 
 pfa_subimages: polar format with its wavefront curvature corrected (fastsar._subimage): None (default) forms the
 picture about the scene reference point, as before; 'auto' forms it in the fewest tiles that hold the residual
@@ -414,31 +412,21 @@ class ImageFormer:
     the plan's tables in the GPU's shared memory (more than about 200 frequency samples per final tile: a short cut
     of a wide-band collection, whose plan decimates the samples little); the former is then built on the cpu
     backend at float32, and former.fallback says so (None otherwise). backend='cuda' refuses such a plan with a
-    ValueError that names the other backends.
-    padded (deprecated outside FastSAR: internal to patches.form_mosaic, whose plans it needs; it leaves the
-    signature in 1.0.0): (first, count, pulse) when ant is an aperture of `count` pulses from pulse `first` with zero pulses
-    added around it (a mosaic pads a JAX or TPU patch to a pulse count that patches share a compiled program at) and
-    aperture_weight is to cut that aperture where the former of the aperture alone cuts it: a weight with a step (a
-    rectangle over a pixel's band) is applied per final subaperture, so two formers agree on it only if their
-    subapertures are the same pulses. pulse: the pulse decimations and passbands of the aperture's own plan
-    (ffbp2.pulse_plan; make_plan's pulse=), with `first` a multiple of the product of the decimations; the weight is
-    then averaged over the aperture's pulses alone, and the jax and tpu backends apply it in the form of the cpu and
-    cuda final stages, (w0 + gx dx)(1 + gy / w0 dy), in one final stage (without padded: w0 + gx dx + gy dy, three)."""
+    ValueError that names the other backends."""
 
-    _mosaic = False             # _MosaicFormer: padded= from patches.form_mosaic
+    _padded = None              # _MosaicFormer's padded= (patches.form_mosaic)
 
     def __init__(self, ant, fmin, df, K, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), *, backend='auto',
                  precision='float32', window=True, T='auto', levels=None, pmax=0.4, target_db=-40.0, aperture_weight=None,
-                 ref=None, range_gate='auto', padded=None):
+                 ref=None, range_gate='auto'):
         from . import ffbp2
-        if padded is not None and not self._mosaic:
-            _warnings.deprecated('ImageFormer(padded=): it is internal to patches.form_mosaic, whose plans it needs')
+        padded = self._padded
         self.ant = _check_positions(ant)
         self.P, self.K = self.ant.shape[0], int(K)
         # what a float32 former of the same grid is built from, where a float16 image overflows (_float32)
         self._rebuild = ((ant, fmin, df, K, nx, ny, spx, spy, e1, e2),
                          dict(window=window, pmax=pmax, target_db=target_db, aperture_weight=aperture_weight, ref=ref,
-                              range_gate=range_gate, padded=padded))
+                              range_gate=range_gate, **({} if padded is None else dict(padded=padded))))
         self._f32 = None
         if self.K < 2:
             raise ValueError(f'K must be at least 2 frequency samples, got {K}')
@@ -734,7 +722,7 @@ class ImageFormer:
         """A float32 former of the same backend, grid, tiles and levels (built once)."""
         if self._f32 is None:
             a, kw = self._rebuild
-            self._f32 = ImageFormer(*a, backend=self.backend, precision='float32', T=self.T, levels=self.levels, **kw)
+            self._f32 = type(self)(*a, backend=self.backend, precision='float32', T=self.T, levels=self.levels, **kw)
         return self._f32
 
     def _form_image(self, S):
@@ -1113,8 +1101,19 @@ class ImageFormer:
 
 
 class _MosaicFormer(ImageFormer):
-    """ImageFormer for the patches of patches.form_mosaic, which pass padded=."""
-    _mosaic = True
+    """ImageFormer for the patches of patches.form_mosaic, which pass padded=, its plans' own keyword.
+    padded: (first, count, pulse) when ant is an aperture of `count` pulses from pulse `first` with zero pulses
+    added around it (a mosaic pads a JAX or TPU patch to a pulse count that patches share a compiled program at) and
+    aperture_weight is to cut that aperture where the former of the aperture alone cuts it: a weight with a step (a
+    rectangle over a pixel's band) is applied per final subaperture, so two formers agree on it only if their
+    subapertures are the same pulses. pulse: the pulse decimations and passbands of the aperture's own plan
+    (ffbp2.pulse_plan; make_plan's pulse=), with `first` a multiple of the product of the decimations; the weight is
+    then averaged over the aperture's pulses alone, and the jax and tpu backends apply it in the form of the cpu and
+    cuda final stages, (w0 + gx dx)(1 + gy / w0 dy), in one final stage (without padded: w0 + gx dx + gy dy, three)."""
+
+    def __init__(self, *args, padded=None, **kw):
+        self._padded = padded
+        super().__init__(*args, **kw)
 
 
 def form_image(S, ant, fmin, df, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), *, algorithm='ffbp',
@@ -1141,10 +1140,10 @@ def form_image(S, ant, fmin, df, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
         pfa_subimages = _subimage.tiles_arg(pfa_subimages)
         if pfa_read is not None:
             quick._read(pfa_read)                     # checked before any work
-    # the formers scan S for NaN and inf themselves; polar format is checked here (its stages on their own threads)
+    # the formers and polar format's stages scan S for NaN and inf themselves (the stages on their own threads)
     S = np.asarray(S)
     how = _pfa_stages(backend, pfa_support, S.size) if algorithm == 'pfa' else None
-    S = _check_history(S, len(_check_positions(ant)), finite=algorithm == 'pfa' and how is None)
+    S = _check_history(S, len(_check_positions(ant)), finite=False)
     if algorithm == 'bp':
         from .exact import ExactFormer
         return ExactFormer(ant, fmin, df, S.shape[1], nx, ny, spx, spy, e1, e2, backend=backend, window=window,
@@ -1159,44 +1158,25 @@ def form_image(S, ant, fmin, df, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
                 raise ValueError(f'ref must hold one range per pulse ({P}), got shape {np.shape(ref)}')
             S = rereference(S, float(fmin), float(df), np.asarray(ref, np.float64) - np.linalg.norm(col.ant, axis=1))
         e1, e2 = np.asarray(e1, np.float64), np.asarray(e2, np.float64)
-        if how is not None:
-            return _pfa_staged(S, col, nx, ny, spx, spy, e1, e2, pfa_guard, window, pfa_support, how, pfa_subimages,
-                               pfa_read)
-        if pfa_subimages is not None or pfa_read is not None:
-            raise ValueError('pfa_subimages and pfa_read need the stages of polar format; FASTSAR_PFA_PROGRAM=jax '
-                             'selects the program of 0.3.0, which has neither')
-        return _pfa(S, col, nx, ny, spx, spy, e1, e2, pfa_guard, window, pfa_support)
+        return _pfa_staged(S, col, nx, ny, spx, spy, e1, e2, pfa_guard, window, pfa_support, how, pfa_subimages,
+                           pfa_read)
     return ImageFormer(ant, fmin, df, S.shape[1], nx, ny, spx, spy, e1, e2, backend=backend, precision=precision,
                        window=window, T=T, levels=levels, pmax=pmax, target_db=target_db, ref=ref,
                        range_gate=range_gate)(S)
 
 
-_PFA_PROGRAMS = {}
-_PFA_LOCK = threading.Lock()
-
-
 def _pfa_stages(backend, support, samples=None):
-    """Which polar format forms on `backend`: 'cpu', 'cuda', 'jax' or 'tpu' for the stages of fastsar.quick (C++ on
-    the host's cores, CuPy on a GPU, fastsar.quick_jax on a JAX device or a TPU), or None for the JAX program of
-    fastsar.pfa2, the polar format of 0.3.0, which FASTSAR_PFA_PROGRAM=jax keeps on every backend
-    (FASTSAR_PFA_PROGRAM=stages, the default, is accepted). 'auto' is resolved by the history's size, `samples`
-    (pulses times frequency samples; _pfa_auto)."""
-    v = os.environ.get('FASTSAR_PFA_PROGRAM', '').strip().lower() or 'auto'
-    if v not in ('auto', 'jax', 'stages'):
-        raise ValueError(f"FASTSAR_PFA_PROGRAM must be 'jax', 'stages' or 'auto', got {v!r}")
-    if v == 'jax':
-        _warnings.deprecated('FASTSAR_PFA_PROGRAM=jax (the polar format program of 0.3.0): unset it for the stages '
-                             'every backend runs')
+    """Where polar format forms on `backend`: 'cpu', 'cuda', 'jax' or 'tpu', the stages of fastsar.quick (C++ on the
+    host's cores, CuPy on a GPU, fastsar.quick_jax on a JAX device or a TPU). 'auto' is resolved by the history's
+    size, `samples` (pulses times frequency samples; _pfa_auto)."""
     if support not in ('union', 'inscribed'):
         raise ValueError(f"support must be 'union' or 'inscribed', not {support!r}")
-    if backend == 'auto' and v != 'jax':
+    if backend == 'auto':
         if samples is None:
             raise ValueError("backend='auto' for polar format needs the history's size")
         b = _pfa_auto(samples)
         return _backend(b) if b in ('jax', 'tpu') else b         # (the jax and tpu backends settle JAX's cache)
     b = _backend(backend)
-    if v == 'jax':
-        return None
     return b if b in ('cuda', 'jax', 'tpu') else 'cpu'
 
 
@@ -1328,79 +1308,3 @@ def _pfa_ambiguity(col, K, nx, ny, spx, spy, e1, e2, subimages):
                    'pulse spacing, at the top of the band); one polar-format picture wraps its azimuth edges onto each '
                    "other there. Use pfa_subimages ('auto', or tiles whose windows are narrower than that extent), a "
                    "smaller grid, or algorithm='ffbp'", _warnings.DataWarning)
-
-
-def _pfa(S, col, nx, ny, spx, spy, e1, e2, guard=300.0, window=True, support='union'):
-    """Polar format with its final resampling (removes the planar-wavefront displacement), pulse resampling in
-    gather form. The frequency samples are weighted by f_c / f_k so that polar format applies the same spectral
-    weighting as backprojection (the polar Jacobian). The compiled program and its geometry arrays are kept per
-    collection geometry (the last four), so repeated images of one geometry compile once; the window, the weighting
-    and the scaling run on the device. The device is JAX's default device as it stands (pfa2._device), and the
-    program, its kernels (C++ on a CPU device, CUDA on a GPU) and the upload follow it: a process that made its CPU
-    the default after JAX started on a GPU forms on the CPU."""
-    import hashlib, sys
-    from . import pfa2
-    import jax
-    import jax.numpy as jnp
-    P, K = S.shape
-    dev = pfa2._device()
-    gpu = dev.platform == 'gpu'
-    key = (P, K, float(col.fmin), float(col.df), nx, ny, float(spx), float(spy), tuple(e1), tuple(e2), float(guard), bool(window), support,
-           hashlib.sha1(np.ascontiguousarray(col.ant).tobytes()).hexdigest(), dev)
-    with _PFA_LOCK:
-        prog = _PFA_PROGRAMS.get(key)
-    if prog is None:
-        geo = pfa2.geometry(col, nx, ny, spx, spy, e1=e1, e2=e2, guard=guard, support=support)
-        dist = pfa2.distortion(col, nx, ny, spx, spy, e1, e2)
-        fn = pfa2.make_pfa(geo, nx, ny, spx, spy, 'taps', None, jax.lax.Precision.HIGHEST, dist=dist, device=dev)
-        arrs = pfa2.arrays(geo, P, 'taps', device=dev)
-        f_k = col.fmin + np.arange(K) * col.df
-        wp, wk = _window(P, K) if window else (np.ones(P), np.ones(K))
-        wkf = jax.device_put((wk * (col.fmin + (K // 2) * col.df) / f_k).astype(np.float32), dev)
-        wpd = jax.device_put(np.asarray(wp, np.float32), dev)
-
-        @jax.jit
-        def prep(Sd):
-            x = Sd * wpd[:, None] * wkf[None, :]
-            scale = jnp.max(jnp.abs(x))
-            scale = jnp.where(scale > 0, scale, 1.0)          # an all-zero history gives a zero image, not 0/0
-            return jnp.real(x) / scale, jnp.imag(x) / scale, scale
-
-        prog = (fn, arrs, prep)
-        with _PFA_LOCK:
-            if len(_PFA_PROGRAMS) >= 4:
-                _PFA_PROGRAMS.pop(next(iter(_PFA_PROGRAMS)))
-            _PFA_PROGRAMS[key] = prog
-    fn, (W, alpha, eps_r, shift, eps_a), prep = prog
-    if 'cupy' in sys.modules and gpu:
-        _mem.cuda_release()                   # blocks and FFT plans CuPy cached are not JAX's to use
-    S = np.asarray(S, np.complex64)
-    if gpu:
-        import cupy as cp                                                # upload in row blocks through two pinned
-        hist = cp.empty(S.shape, cp.complex64)                           # staging buffers (several times faster than
-        rows = max(1, (256 << 20) // max(S.shape[1] * 8, 1))             # JAX's copy from pageable memory, and
-        bufs = [_mem._pinned(rows * S.shape[1] * 8) for _ in range(2)]   # without a second host copy of the history)
-        stream = cp.cuda.Stream(non_blocking=True)
-        events = [None, None]
-        for i, p0 in enumerate(range(0, S.shape[0], rows)):
-            p1 = min(S.shape[0], p0 + rows); b = i % 2
-            if events[b] is not None:
-                events[b].synchronize()
-            hb = np.frombuffer(bufs[b], np.complex64, rows * S.shape[1]).reshape(rows, S.shape[1])[:p1 - p0]
-            np.copyto(hb, S[p0:p1])
-            hist[p0:p1].set(hb, stream=stream)
-            events[b] = cp.cuda.Event(); events[b].record(stream)
-        stream.synchronize()
-        del bufs
-        cp.cuda.Device().synchronize()                                   # CuPy's work done before JAX reads it
-        Sd = jax.dlpack.from_dlpack(hist)
-    else:
-        Sd = jax.device_put(S, dev)
-    re, im, scale = prep(Sd)
-    out = fn(re, im, W, alpha, eps_r, shift, eps_a, scale)               # scaled on the device
-    if type(out).__module__.startswith('cupy'):                          # the CUDA gather wrote a CuPy image
-        return _to_host(out)                                             # through pinned memory, as ImageFormer returns
-    if any(d.platform == 'gpu' for d in getattr(out, 'devices', lambda: ())()):    # by the image's own device: a
-        import cupy as cp                                                        # process that moved JAX to its CPU
-        return _to_host(cp.from_dlpack(out.block_until_ready()))                 # still reports the GPU as default
-    return np.asarray(out)

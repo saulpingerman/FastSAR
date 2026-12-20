@@ -52,7 +52,7 @@ records; `FASTSAR_CPHD03_FILE`, a CPHD 0.3 file) and are skipped elsewhere.
 `uv sync --group dev`):
 
 ```bash
-nox                  # tests on Python 3.10 to 3.14, and lowest: numpy, scipy and jax at their lower bounds
+nox                  # tests on Python 3.11 to 3.14, and lowest: numpy, scipy and jax at their lower bounds
 nox -s tests-3.12    # one Python
 nox -s macos         # the suite in groups of modules, one process each, as the macOS CI job runs it
 nox -s cuda          # on a machine with an Nvidia GPU: installs the cuda extra, runs with --require cuda

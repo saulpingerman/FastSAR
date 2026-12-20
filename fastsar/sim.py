@@ -15,7 +15,7 @@ from . import _warnings
 
 __all__ = ['Collect', 'make_collect', 'simulate', 'simulate_brute', 'add_noise', 'enu_axes', 'to_ecf', 'from_ecf',
            'beam_gain', 'write_cphd', 'write_nisar', 'write_palsar', 'write_palsar_scansar', 'write_ers',
-           'write_radarsat1', 'write_sentinel1', 'write_sentinel1_tops']
+           'write_sentinel1', 'write_sentinel1_tops']
 
 C = 299792458.0
 
@@ -49,7 +49,6 @@ def _even(n):
     return n + (n % 2)
 
 
-@_warnings.positional_options('res', 'scene', 'r0', 'graze_deg', 'fc', 'margin', 'offset')
 def make_collect(*, res=0.3, scene=150.0, r0=10e3, graze_deg=30.0, fc=9.6e9,
                  margin=1.25, offset=(0.0, 0.0, 0.0)):
     """Broadside linear-track spotlight collect looking along +x.
@@ -203,8 +202,6 @@ def beam_gain(col, pos, beam):
     return 10.0 ** (0.1 * g) * (np.linalg.norm(ant, axis=1)[:, None] / r) ** 2
 
 
-@_warnings.positional_options('speed', 'srp', 'scene', 'pol', 'start', 'tropo', 'pt_ref', 'pn_ref', 'beam',
-                              'boresight', 'domain', 'sample_format', 'sgn', 'toa_samples', 'toa_osr')
 def write_cphd(path, col, S, lat, lon, height=0.0, heading=0.0, *, speed=200.0, srp=None, scene=None, pol='VV',
                start='2026-01-01T00:00:00.000000Z', tropo=0.0, pt_ref=None, pn_ref=None, beam=None,
                boresight=(0.0, 0.0), domain='FX', sample_format='CF8', sgn=-1, toa_samples=None, toa_osr=1.25):
@@ -380,8 +377,6 @@ def raw_echoes(col, pos, amp, fs, chirp, r_near, n, lat, lon, height=0.0, headin
     return out
 
 
-@_warnings.positional_options('speed', 'bandwidth', 'fs', 'chirp_duration', 'r_margin', 'pol', 'frequency', 'epoch',
-                              'range_delay', 'dither', 'troposphere')
 def write_nisar(path, col, pos, amp, lat, lon, height=0.0, heading=0.0, *, speed=7500.0, bandwidth=None, fs=None,
                 chirp_duration=10e-6, r_margin=200.0, pol='HH', frequency='A', epoch='2026-01-01T00:00:00', range_delay=None,
                 dither=0.0, troposphere=True, beam=None):
@@ -482,8 +477,6 @@ def write_nisar(path, col, pos, amp, lat, lon, height=0.0, heading=0.0, *, speed
     return dict(fs=fs, chirp=chirp, r_near=r_near, n=n, tx=ant, times=t)
 
 
-@_warnings.positional_options('speed', 'bandwidth', 'fs', 'chirp_duration', 'r_margin', 'pol', 'scene_id',
-                              'troposphere')
 def write_palsar(directory, col, pos, amp, lat, lon, height=0.0, heading=0.0, *, speed=7500.0, bandwidth=None, fs=None,
                  chirp_duration=27e-6, r_margin=200.0, pol='HH', scene_id='SIMULATED', troposphere=True):
     """Write an ALOS PALSAR level 1.0 look-alike (CEOS: LED- leader and IMG- image files in the directory) of
@@ -578,9 +571,6 @@ def write_palsar(directory, col, pos, amp, lat, lon, height=0.0, heading=0.0, *,
     return dict(fs=fs, chirp=chirp, r_near=r_near, n=n, tx=ant, times=t, sv_time=ts)
 
 
-@_warnings.positional_options('beams', 'cycles', 'speed', 'altitude', 'ground_range', 'bandwidth', 'fs',
-                              'chirp_duration', 'wavelength', 'antenna_length', 'pol', 'scene_id', 'troposphere',
-                              'junk')
 def write_palsar_scansar(directory, pos, amp, lat, lon, height=0.0, heading=0.0, *, beams=None, cycles=12, speed=7500.0,
                          altitude=100e3, ground_range=100e3, bandwidth=14e6, fs=16e6, chirp_duration=27e-6, wavelength=0.2360571,
                          antenna_length=8.9, pol='HH', scene_id='SIMSCANSAR', troposphere=True, junk=True):
@@ -762,8 +752,6 @@ def _ceos_d(v, w=22):
     return f'{v / 10.0 ** e:.15f}D{e:+03d}'.rjust(w)
 
 
-@_warnings.positional_options('flavor', 'prf', 'missing', 'swst_step', 'r_margin', 'troposphere', 'name',
-                              'clock_code', 'corrupt', 'day')
 def write_ers(directory, col, pos, amp, lat, lon, height=0.0, heading=0.0, *, flavor='esa', prf=1679.9, missing=(), swst_step=None,
               r_margin=1500.0, troposphere=True, name=None, clock_code=1228527366, corrupt=(), day=None):
     """Write an ERS-1/2 SAR raw (CEOS) look-alike of scatterers pos [N, 3] (simulator frame) under the track of the
@@ -922,16 +910,14 @@ def write_ers(directory, col, pos, amp, lat, lon, height=0.0, heading=0.0, *, fl
                 leader=os.path.join(directory, led_name))
 
 
-@_warnings.positional_options('beam', 'prf', 'samples', 'missing', 'agc', 'start_step', 'beams', 'r_margin',
-                              'troposphere', 'replica_first', 'dense_orbit')
-def write_radarsat1(directory, col, pos, amp, lat, lon, height=0.0, heading=0.0, *, beam=17, prf=1257.0, samples=6000, missing=(),
+def _write_radarsat1(directory, col, pos, amp, lat, lon, height=0.0, heading=0.0, *, beam=17, prf=1257.0, samples=6000, missing=(),
                     agc=(8, None), start_step=None, beams=1, r_margin=1500.0, troposphere=True, replica_first=6, dense_orbit=True):
     """Write a RADARSAT-1 raw signal product look-alike (CEOS, as the Canadian processing facility's RAW product:
     dat_01.001 and lea_01.001 in the directory) of scatterers pos [N, 3] (simulator frame) under the track of the
     collection col, flown at the PRF nearest `prf` that the PRF code can hold. beam: the beam code (17: F2; 16 to 20
     the fine beams at 32.3 MHz with the 30.3 MHz pulse; 1 and 2 at 18.5 MHz; 3 to 10 at 12.9 MHz); the pulse is
     the nominal one (42 us, sweeping downward). Each signal record holds the 192-byte header and prefix, the 50
-    bytes of auxiliary data io.read_radarsat1 decodes (payload status, beam sequence, number of beams, ADC rate,
+    bytes of auxiliary data io._read_radarsat1 decodes (payload status, beam sequence, number of beams, ADC rate,
     PRF, window start and duration codes, time stamp, replica flag, receiver attenuation), on every eighth line
     from replica_first the pulse replica (44.559 us of samples), and the echo as 4-bit two's complement I and Q
     bytes; the records with a replica are longer. agc: (attenuation in dB, None) or (dB, (pulse index, dB after
@@ -1041,9 +1027,6 @@ def write_radarsat1(directory, col, pos, amp, lat, lon, height=0.0, heading=0.0,
                 rate=rate, attenuation=att)
 
 
-@_warnings.positional_options('speed', 'bandwidth', 'range_decimation', 'chirp_duration', 'r_margin', 'rank', 'pol',
-                              'swath', 'gps_start', 'internal_delay', 'cal_packets', 'troposphere', 'bursts', 'aba',
-                              'gain')
 def write_sentinel1(path, col, pos, amp, lat, lon, height=0.0, heading=0.0, *, speed=7500.0, bandwidth=None, range_decimation=0,
                     chirp_duration=20e-6, r_margin=200.0, rank=None, pol='HH', swath=1, gps_start=1.4e9, internal_delay=433e-9,
                     cal_packets=4, troposphere=True, bursts=None, aba=None, gain=None):
@@ -1168,8 +1151,6 @@ def write_sentinel1(path, col, pos, amp, lat, lon, height=0.0, heading=0.0, *, s
     return dict(fs=fs, chirp=chirp, n=n, tx=ant, times=t - rank * pri, tau0=tau0, rank=rank, pri=pri)
 
 
-@_warnings.positional_options('r0', 'graze_deg', 'speed', 'prf', 'bandwidth', 'bursts', 'gap', 'steering_rate_deg',
-                              'antenna_length')
 def write_sentinel1_tops(path, pos, amp, lat, lon, height=0.0, heading=0.0, *, r0=850e3, graze_deg=48.0, speed=7500.0, prf=1450.0,
                          bandwidth=40e6, bursts=((11, 400),), gap=0, steering_rate_deg=1.0, antenna_length=12.3, **kw):
     """An IW (TOPS) Level-0 look-alike of scatterers pos [N, 3] (simulator frame): a straight track at `speed` m/s
