@@ -264,23 +264,27 @@ def _resolve_plan(backend, pmax='auto', weighted=False):
 
 
 def _guarded_plan(plan, wide, base):
-    """The short-aperture guard: (plan record, levels) for a plan record of the table or the common plan whose plan
-    `wide` leaves a level's pulses undecimated (make_plan's D = 1 where that level's pulse filter, longer at a wider
-    passband, exceeds its axis) where the plan `base` at 0.5.0's passband decimates them: 0.5.0's plan then, with
-    source 'guard' and the levels so lost; (plan, []) otherwise. On a short aperture (a 2,048-pulse cut of the
-    Panama collection) such a plan was slower than 0.5.0's on every device timed."""
+    """The short-aperture guard: (plan record, products) for a plan record of the table or the common plan whose plan
+    `wide` decimates the pulses less in all than the plan `base` at 0.5.0's passband, the product of its levels'
+    pulse decimations (the input pulses one final subaperture spans) being below base's. That happens on a short
+    aperture, where a level's pulse filter, longer at a wider passband, exceeds its axis and make_plan leaves that
+    level undecimated (D = 1). 0.5.0's plan then, with source 'guard' and the two products (wide's, base's); (plan,
+    None) otherwise. On a 2,048-pulse cut of the Panama collection (50 at 0.7 against 0.4's 224) the wide plan was
+    slower than 0.5.0's on every device timed; where a level falls back to 1 but the wide plan still decimates more
+    in all (6,000 pulses gated by the cuda former: 200, 1, 3 against 133, 2, 1) it formed in the same time, and is
+    kept."""
     from . import ffbp2
-    lost = [k for k, (a, b) in enumerate(zip(wide['levels'], base['levels'])) if a['Dp'] == 1 < b['Dp']]
-    if not lost:
-        return plan, []
-    return dict(plan, pmax=float(ffbp2._BASE_PLAN), source='guard'), lost
+    pw, pb = ffbp2.pulse_plan(wide)[1], ffbp2.pulse_plan(base)[1]
+    if pw >= pb:
+        return plan, None
+    return dict(plan, pmax=float(ffbp2._BASE_PLAN), source='guard'), (int(pw), int(pb))
 
 
 _PLAN_WHY = dict(table='the default of this device class',
                  common='the common default, for a device class without an entry of its own',
                  weighted="0.5.0's plan, the default with an aperture weight",
-                 guard="0.5.0's plan, the default where the device's passband would leave a level's pulses "
-                       'undecimated (a short aperture)',
+                 guard="0.5.0's plan, the default where the device's passband would decimate the pulses less in all "
+                       '(a short aperture)',
                  explicit='pmax given')
 
 
@@ -297,15 +301,16 @@ def _plan_where(cls):
     return cls
 
 
-def _plan_note(plan, what='plan', declined=None, lost=()):
+def _plan_note(plan, what='plan', declined=None, prods=None):
     """A plan of _resolve_plan in words, e.g. 'plan: passband 0.6, 70 dB filters (cuda, compute capability 8.9; the
-    default of this device class)'; `what` names it ('plan of every patch': a mosaic's). declined, lost: the
-    guard's (the device's passband it did not take, the levels that would have lost their pulse decimation)."""
+    default of this device class)'; `what` names it ('plan of every patch': a mosaic's). declined, prods: the
+    guard's (the device's passband it did not take; the products of the pulse decimations at that passband and at
+    0.4, _guarded_plan)."""
     why = _PLAN_WHY[plan['source']]
-    if plan['source'] == 'guard' and declined is not None:
-        why = (f"0.5.0's plan: at this device's passband, {declined:g}, the pulse filter of level "
-               f"{', '.join(str(k + 1) for k in lost)} would be longer than its axis and leave its pulses "
-               'undecimated (a short aperture)')
+    if plan['source'] == 'guard' and declined is not None and prods is not None:
+        why = (f"0.5.0's plan: at this device's passband, {declined:g}, the levels' pulse decimations would "
+               f"multiply to {prods[0]} against 0.4's {prods[1]}, a level's pulse filter being longer than its axis "
+               '(a short aperture)')
     return f"{what}: passband {plan['pmax']:g}, {plan['atten']:g} dB filters ({_plan_where(plan['device_class'])}; {why})"
 
 
@@ -594,9 +599,10 @@ class ImageFormer:
     (_device_class; the cpu backend's where backend='auto' takes the cpu as above), or the common default for a
     device class without an entry of its own (ffbp2._DEFAULT_PLANS, ffbp2._COMMON_PLAN); but 0.5.0's plan, 0.4, with
     an aperture_weight (applied per final subaperture, whose span in pulses a wider passband lengthens: on a 2025
-    Capella stripmap 0.6 lost 1.5 dB against 0.4, 0.7 4.7 dB), and where the device's passband would leave a level's
-    pulses undecimated that 0.4 decimates (a level's pulse filter longer than its axis: a short aperture, which such a
-    plan forms more slowly). A number between 0 and 1: that passband on every device (0.4 gives 0.5.0's images).
+    Capella stripmap 0.6 lost 1.5 dB against 0.4, 0.7 4.7 dB), and where the device's passband would decimate the
+    pulses less in all than 0.4 (the product of the levels' pulse decimations below 0.4's: a short aperture, where a
+    level's pulse filter is longer than its axis and leaves that level undecimated, which such a plan forms more
+    slowly). A number between 0 and 1: that passband on every device (0.4 gives 0.5.0's images).
     former.pmax: the passband taken; former.plan: dict(pmax, atten, device_class, source: 'table', 'common',
     'weighted', 'guard' or 'explicit'); former.plan_note: the plan in words."""
 
@@ -673,14 +679,13 @@ class ImageFormer:
 
         def guarded(col, nlev):
             # the plan taken, or 0.5.0's where a passband of the table (or the common plan) wider than 0.5.0's would
-            # leave a level's pulses undecimated that 0.5.0's plan decimates (_guarded_plan): decided on this plan
+            # decimate the pulses less in all than 0.5.0's plan (_guarded_plan): decided on this plan
             plan, nlev = planned(col, nlev)
-            if (self.plan['source'] in ('table', 'common') and self.pmax > ffbp2._BASE_PLAN
-                    and any(lv['Dp'] == 1 for lv in plan['levels'])):
+            if self.plan['source'] in ('table', 'common') and self.pmax > ffbp2._BASE_PLAN:
                 base, nb = planned(col, nlev, ffbp2._BASE_PLAN)
-                rec, lost = _guarded_plan(self.plan, plan, base)
-                if lost:
-                    self._set_plan(rec, declined=self.pmax, lost=lost)
+                rec, prods = _guarded_plan(self.plan, plan, base)
+                if prods is not None:
+                    self._set_plan(rec, declined=self.pmax, prods=prods)
                     return base, nb
             return plan, nlev
         plan, nlev = guarded(col, nlev)
@@ -789,12 +794,12 @@ class ImageFormer:
         weight (_resolve_plan)."""
         self._set_plan(_resolve_plan(self.backend, pmax, weighted=self._weighted))
 
-    def _set_plan(self, plan, declined=None, lost=()):
-        """former.plan, .pmax, .plan_note (declined, lost: the guard's, _plan_note), and the passband of the float32
+    def _set_plan(self, plan, declined=None, prods=None):
+        """former.plan, .pmax, .plan_note (declined, prods: the guard's, _plan_note), and the passband of the float32
         former a float16 overflow builds (_float32), which so takes this plan."""
         self.plan = plan
         self.pmax = plan['pmax']
-        self.plan_note = _plan_note(plan, declined=declined, lost=lost)
+        self.plan_note = _plan_note(plan, declined=declined, prods=prods)
         self._rebuild[1]['pmax'] = self.pmax
 
     def stage(self, S):

@@ -109,7 +109,8 @@ was published on PyPI.
   weight (a mosaic's patches: stripmaps and moving beams) keeps 0.4, since its final stage takes the weight as a
   mean over each final subaperture's pulses and a wider passband lengthens that span (the 2025 Capella stripmap of
   the record collections lost 1.5 dB at 0.6); so does a short aperture, where the wider plan would leave a level's
-  pulses undecimated and form more slowly. A number keeps its meaning on every device and in every case, so
+  pulses undecimated and decimate the pulses less in all (the product of the levels' decimations), and so form more
+  slowly. A number keeps its meaning on every device and in every case, so
   `pmax=0.4` gives 0.5.0's images. The former states the plan it took (`former.pmax`, `former.plan`,
   `former.plan_note`), and
   `form_cphd` and `process_cphd` add it to their notes; where `backend='auto'` falls back from a GPU to the `cpu`
