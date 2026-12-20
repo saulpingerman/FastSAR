@@ -646,12 +646,14 @@ once for good, which the driver keeps in `~/.nv/ComputeCache`
 pays 25 to 160 ms for each when it first needs it, about 1.5 s in all, and later processes find them there.
 
 `backend='auto'` takes the path that ends the quick look soonest, by a model of each path's seconds from the
-work of the cut (the `quick.AUTO_HOST_*` and `quick.AUTO_CUDA_*` constants). The model counts the cut's pulses by its
+work of the cut (the `quick.AUTO_HOST_*` and `quick.AUTO_CUDA_*` constants, or on an A100, H100 or L4 the constants
+measured on that GPU's cloud machine, `quick.AUTO_BY_GPU`, below). The model counts the cut's pulses by its
 samples, and for a time-of-arrival file also the samples of the cut's whole vectors, which its read converts and
 transforms however little of the band the cut keeps. A process that has not started the GPU also pays the
-device's start. That is 0.37 s beyond a first look on the host where CuPy is not yet imported (its import 0.10 s,
-the driver 0.06 s, the context 0.11 s, the kernels and the cuFFT library 0.02 s, the first pinned buffers and
-reads), and 0.27 s where it is. Once the quick look's CUDA stages have run, the start is paid.
+device's start. On the workstation below that is 0.37 s beyond a first look on the host where CuPy is not yet
+imported (its import 0.10 s, the driver 0.06 s, the context 0.11 s, the kernels and the cuFFT library 0.02 s, the
+first pinned buffers and reads), and 0.27 s where it is. Once the quick look's CUDA stages have run, the start is
+paid.
 
 The model was fitted on a workstation (an RTX PRO 6000 Blackwell beside 8 threads of a Threadripper PRO 7965WX,
 files in the page cache). The data were fresh processes of three calls each, on cuts of 1.1e5 to 4.5e8 samples of
@@ -684,10 +686,39 @@ process's looks on the host below 1e8 samples until the GPU had started. This wa
 host of an L4 instance, 1,024-pixel quick looks of 10,000-pulse cuts of two Capella spotlights rewritten as TOA took
 0.24 to 0.26 s against 0.09 s on the GPU, at the second call as at the first.
 
-The host's side of the model assumes 8 threads, as measured. Fewer threads are slower (as the workers to the power
--0.6, measured between 4 and 8). The model is not extrapolated to more threads, so on a larger host it takes the
-GPU a little early. The start depends on the machine's disk and driver: the L4 instance's first looks implied
-0.38 to 0.53 s.
+The same cuts were measured in the same way on the cloud machines of the release records, and there the
+workstation's constants took the slower path in 5 of 162 cases. A cloud machine's host is not the workstation's. The
+H100 machine (a3-highgpu-1g) has 26 vCPUs, which the workstation's model counts as 8, so it sent the first look of
+a 2,048-pixel TOA cut to the GPU: 0.73 s against 0.59 s on the host. The L4 machine (g2-standard-4) has a host
+about 4 times slower a thread than the model's, and 4 of its 41 cases stayed on the host where the GPU was faster
+by 0.07 to 0.71 s. Each of these GPUs now has the constants fitted on its own machine, as the workstation's were.
+The class comes from the GPU model the NVIDIA driver names in `/proc/driver/nvidia/gpus/*/information`, read once
+a process without importing CuPy. A machine without that file, with another GPU, or with GPUs of two classes keeps
+the workstation's. Per class, the host's and the GPU's base, then nanoseconds per sample of the cut and per sample of
+the whole TOA vectors, and the start without and with CuPy imported:
+
+| Class (machine of the fit) | Threads of the fit (most) | Host | GPU | Start |
+|---|---|---|---|---|
+| any other (the workstation) | 8 (8) | 0.046 s, 8.4, 1.46 | 0.030 s, 0.35, 0.31 | 0.37, 0.27 s |
+| A100 (a2-ultragpu-1g) | 12 (12) | 0.048 s, 19.1, 2.64 | 0.047 s, 0.55, 0.59 | 0.67, 0.48 s |
+| H100 (a3-highgpu-1g) | 26 (26) | 0.050 s, 6.5, 0.99 | 0.029 s, 0.29, 0.27 | 0.46, 0.34 s |
+| L4 (g2-standard-4 and g2-standard-32) | 4 (32) | 0.054 s, 53.1, 5.86 | 0.051 s, 1.31, 0.72 | 0.65, 0.31 s |
+
+With its own constants each machine took the faster path in every case: the workstation 42 of 42, the A100's 41 of
+41, the H100's 40 of 40, and the L4's 41 of 41 at 4 vCPUs and 40 of 40 at 32. The A100 machine and the L4's of 32
+vCPUs were right with the workstation's constants too. The H100 class covers the PCIe and NVL cards, which were
+not measured; the H100 machine's choices stay the same with its GPU's terms up to 2.5 times those fitted, since the
+host's terms are far larger.
+
+The host's terms scale from the threads of the fit to the quick look's workers w: the cut's samples as
+(threads / w)^p, the whole TOA vectors as (threads / w)^q, with w taken as the most threads measured on the class
+above that. The model is not extrapolated to more threads, so on a larger host it takes the GPU a little early. On
+the workstation p = q = 0.6, measured between 4 and 8 threads. The L4's host terms were fitted on its machines of 4
+and 32 vCPUs at once: p = 0.86 for the stages and q = 0.53 for the read of the whole vectors, which gains less from
+more cores. Scaled as at 4 vCPUs, the host of 32 would have looked about 6 times too slow, and the model would have
+sent 6 of its 40 cases to the GPU where the host was faster. The A100 and H100 machines were measured at one count
+of threads each; below it their hosts take the L4 machines' powers. The start depends on the machine's host, disk
+and driver: 0.37 to 0.67 s on these machines.
 
 `looks` costs its count: n by n looks read n by n times the samples and form as many images.
 

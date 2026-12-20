@@ -29,11 +29,12 @@ before the file's sizes. --device-mb holds the device paths to that many megabyt
 smaller device's blocks and what it keeps on the host.
 
 The JSON also holds what backend='auto' takes for each cut, the model's seconds for it (quick._seconds: host, warm
-GPU, the GPU's start) and the model's constants (quick.AUTO_HOST_*, AUTO_CUDA_*, AUTO_TPU_SAMPLES), so the model can
-be checked against the two backends' times by the cut's work. --fresh N: then, for each backend and size, N new
-processes that each import fastsar and make one quick look to the PNG (`fresh`: the seconds of that look, which on
-cuda include importing CuPy, making the context and loading the kernels; and of the import): the first look of a
-process, which quick.AUTO_CUDA_START is for.
+GPU, the GPU's start), the machine's class and the constants the model uses on it (`auto_class`, `auto_constants`:
+quick.AUTO_BY_GPU's entry for the GPU, or the AUTO_ constants) and every AUTO_ constant with the table (`auto`), so
+the model can be checked against the two backends' times by the cut's work. --fresh N: then, for each backend and
+size, N new processes that each import fastsar and make one quick look to the PNG (`fresh`: the seconds of that look,
+which on cuda include importing CuPy, making the context and loading the kernels; and of the import): the first look
+of a process, which the constants' CUDA_START is for.
 """
 import argparse
 import json
@@ -75,6 +76,7 @@ def main():
     doc = dict(script='bench_quicklook', cphd=os.path.basename(a.cphd), fastsar=fastsar.__version__, python=sys.version.split()[0],
                machine=platform.machine(), cpus=os.cpu_count(), threads=quick._workers(), repeat=a.repeat,
                auto={k: getattr(quick, k) for k in dir(quick) if k.startswith('AUTO_')},
+               auto_class=quick._auto_constants()[0], auto_constants=quick._auto_constants()[1],
                results=[])
     on_jax = [b for b in backends if b in ('jax', 'tpu')]
     if on_jax:

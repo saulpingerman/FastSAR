@@ -1183,8 +1183,8 @@ def _pfa_stages(backend, support, samples=None):
 def _pfa_auto(samples):
     """backend='auto' for polar format: the backend that forms an image from a history of `samples` samples soonest,
     by the model of quick._auto, which was fitted to these stages (form_image's polar format and the quick look run
-    the same ones; quick.py states the measurements by its AUTO_ constants). The history is in memory here, not in a
-    file: the model, fitted to quick looks of files, stands in for this case unmeasured.
+    the same ones; quick.py states the measurements by its AUTO_ constants and AUTO_BY_GPU). The history is in
+    memory here, not in a file: the model, fitted to quick looks of files, stands in for this case unmeasured.
 
     A GPU (where CuPy has one) where the model's host time exceeds the started GPU's (every size measured), and in a
     process whose CUDA stages have not run where it also repays the device's start (CuPy's import, the context and

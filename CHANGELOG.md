@@ -127,7 +127,11 @@ unchanged.
   the GPU had not started. On the measured cuts, the model took the faster path in all 42 cases against 36 for the
   rule of 0.5.0, whose worst miss cost 0.36 s. `form_image(algorithm='pfa', backend='auto')` uses the same
   model. `quick.AUTO_CUDA_SAMPLES` and `quick.AUTO_CUDA_FIRST_SAMPLES` are gone; `quick.AUTO_HOST_*` and
-  `quick.AUTO_CUDA_*` hold the model.
+  `quick.AUTO_CUDA_*` hold the model. On an A100, H100 or L4 the model takes the constants fitted on that GPU's
+  cloud machine (`quick.AUTO_BY_GPU`, by the GPU model the NVIDIA driver names, found without importing CuPy), with
+  the host's terms scaled to the quick look's threads up to the most measured on the class (the L4's on machines of
+  4 and 32 vCPUs). The workstation's constants took the slower path in 1 of 40 cases on an H100 instance and 4 of 41
+  on an L4 instance; each machine's own took the faster path in every case.
 - `precision='float16'` no longer checks each image for non-finite pixels on the host. The cuda former's own
   check on the device stands, and the jax and tpu backends check their image's parts on the device before they
   come to the host. The float32 fallback works as before, and the images are bit for bit those of 0.5.0. On the

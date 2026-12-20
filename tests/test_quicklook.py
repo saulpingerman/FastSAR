@@ -1058,6 +1058,7 @@ def test_auto_backend_by_the_cost_of_the_cut(spot, monkeypatch):
     monkeypatch.delenv('TPU_LIBRARY_PATH', raising=False)
     monkeypatch.setattr(api, 'available_backends', lambda: pytest.fail('the device probe ran'))
     monkeypatch.setattr(quick, '_NO_GPU', [])
+    monkeypatch.setattr(quick, '_GPU_CLASS', ['default'])          # the AUTO_ constants on any machine
     asked = []
     rt = types.SimpleNamespace(getDeviceCount=lambda: asked.append(1) or 1)
     monkeypatch.setitem(sys.modules, 'cupy', types.SimpleNamespace(cuda=types.SimpleNamespace(runtime=rt)))
@@ -1100,6 +1101,273 @@ def test_auto_backend_by_the_cost_of_the_cut(spot, monkeypatch):
     assert out['backend'] == 'cpu'
     with pytest.raises(ValueError):
         fastsar.quicklook(spot['path'], size=64, backend='gpu')
+
+
+class _CuPy:
+    """A stand-in for CuPy with one device, found and imported through sys.meta_path as an installed CuPy is (a
+    process that takes the GPU imports it); `imports` counts its imports."""
+    def __init__(self):
+        self.imports = 0
+
+    def find_spec(self, name, path=None, target=None):
+        import importlib.util
+        return importlib.util.spec_from_loader(name, self) if name == 'cupy' else None
+
+    def create_module(self, spec):
+        return None
+
+    def exec_module(self, module):
+        import types
+        self.imports += 1
+        module.cuda = types.SimpleNamespace(runtime=types.SimpleNamespace(getDeviceCount=lambda: 1))
+
+
+def test_auto_constants_by_the_gpu_model(tmp_path, monkeypatch):
+    """K11: the model's constants are those of the GPU's class (quick.AUTO_BY_GPU), from the model the NVIDIA driver
+    names in /proc/driver/nvidia/gpus/*/information, found once in a process without importing CuPy; the AUTO_
+    constants (read at the call) where there is no such file, a GPU of another model, or GPUs of two classes."""
+    import sys
+    machines = []
+
+    def machine(*models):
+        root = tmp_path / f'gpus{len(machines)}'
+        root.mkdir()
+        for i, m in enumerate(models):
+            (root / f'0000:{i + 1:02x}:00.0').mkdir()
+            (root / f'0000:{i + 1:02x}:00.0' / 'information').write_text(
+                ('' if m is None else f'Model: \t\t {m}\n') + 'IRQ:   \t\t 254\nBus Type: \t PCIe\n')
+        machines.append(root)
+        monkeypatch.setattr(quick, '_GPU_INFO', str(root))
+        monkeypatch.setattr(quick, '_GPU_CLASS', [])
+        return quick._auto_constants()[0]
+
+    for models, want in [(('NVIDIA A100-SXM4-80GB',), 'A100'), (('NVIDIA A100-SXM4-40GB',), 'A100'),
+                         (('NVIDIA A100 80GB PCIe',), 'A100'), (('NVIDIA A100-PCIE-40GB',), 'A100'),
+                         (('NVIDIA H100 80GB HBM3',), 'H100'), (('NVIDIA H100 PCIe',), 'H100'),
+                         (('NVIDIA H100 NVL',), 'H100'), (('NVIDIA L4',), 'L4'), (('NVIDIA L4',) * 8, 'L4'),
+                         (('NVIDIA L40S',), 'default'), (('NVIDIA L40',), 'default'),
+                         (('NVIDIA RTX A1000',), 'default'),
+                         (('NVIDIA GH200 480GB',), 'default'), (('Tesla T4',), 'default'),
+                         (('NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition',), 'default'),
+                         (('NVIDIA A100-SXM4-80GB', 'NVIDIA L4'), 'default'), (('NVIDIA L4', None), 'default'),
+                         ((None,), 'default'), ((), 'default')]:
+        assert machine(*models) == want, models
+    monkeypatch.setattr(quick, '_GPU_INFO', str(tmp_path / 'no_driver'))
+    monkeypatch.setattr(quick, '_GPU_CLASS', [])
+    assert quick._gpu_class() == 'default'
+    # each class's constants are its entry; the default's are the AUTO_ constants at the call
+    assert machine('NVIDIA H100 80GB HBM3') == 'H100' and quick._auto_constants()[1] == quick.AUTO_BY_GPU['H100']
+    monkeypatch.setattr(quick, 'AUTO_HOST_BASE', 0.5)
+    assert quick._auto_constants()[1]['HOST_BASE'] == quick.AUTO_BY_GPU['H100']['HOST_BASE']
+    monkeypatch.setattr(quick, '_GPU_CLASS', ['default'])
+    k = quick._auto_constants()[1]
+    assert k['HOST_BASE'] == 0.5 and all(k[key] == getattr(quick, 'AUTO_' + key) for key in quick._AUTO_KEYS)
+    assert all(set(v) == set(quick._AUTO_KEYS) and v['THREADS_MAX'] >= v['THREADS'] for v in quick.AUTO_BY_GPU.values())
+    # read once a process: a later change of the file is not seen
+    assert machine('NVIDIA L4') == 'L4'
+    (machines[-1] / '0000:01:00.0' / 'information').write_text('Model: \t\t NVIDIA H100 PCIe\n')
+    assert quick._gpu_class() == 'L4'
+    # finding the class and the model's seconds import nothing: CuPy is imported only for a look the GPU takes
+    stand_in = _CuPy()
+    real = sys.modules.pop('cupy', None)
+    sys.meta_path.insert(0, stand_in)
+    try:
+        monkeypatch.setattr(quick, '_GPU_CLASS', [])
+        monkeypatch.setattr(quick, '_CUDA', {})
+        monkeypatch.setattr(quick, '_NO_GPU', [])
+        monkeypatch.setattr(quick, '_tpu_host', lambda: False)
+        assert quick._gpu_class() == 'H100' and quick._seconds(10 ** 6)[2] == quick.AUTO_BY_GPU['H100']['CUDA_START']
+        assert quick._auto(10 ** 6) == 'cpu' and stand_in.imports == 0 and 'cupy' not in sys.modules
+        assert quick._auto(10 ** 10) == 'cuda' and stand_in.imports == 1
+    finally:
+        sys.meta_path.remove(stand_in)
+        sys.modules.pop('cupy', None)
+        if real is not None:
+            sys.modules['cupy'] = real
+
+
+def test_auto_host_scales_with_the_threads(monkeypatch):
+    """K11: the host's terms go from the fit's threads (THREADS) to the quick look's workers w as (THREADS / w) to
+    the power THREAD_EXPONENT for the cut's samples and THREAD_EXPONENT_TOA for the whole TOA vectors, w taken as
+    THREADS_MAX above it: no extrapolation beyond the threads measured on the class; the GPU's terms and the bases
+    do not scale. The AUTO_ constants keep the workstation's rule (8 threads, the power 0.6, at most 8); the L4's
+    reach the 32 vCPUs measured, where its host's terms are those fitted on the 32-vCPU machine within 10%."""
+    monkeypatch.setattr(quick, '_CUDA', {})
+    n, v = 10 ** 8, 3 * 10 ** 8
+    assert (quick.AUTO_THREADS, quick.AUTO_THREADS_MAX, quick.AUTO_THREAD_EXPONENT,
+            quick.AUTO_THREAD_EXPONENT_TOA) == (8, 8, 0.6, 0.6)
+    for cls in ['default'] + sorted(quick.AUTO_BY_GPU):
+        monkeypatch.setattr(quick, '_GPU_CLASS', [cls])
+        k = quick._auto_constants()[1]
+        hosts = {}
+        for w in sorted({1, 2, 3, 4, 8, 12, 16, 26, 32, 64, 208, k['THREADS'], k['THREADS_MAX']}):
+            monkeypatch.setattr(quick, '_workers', lambda w=w: w)
+            host, gpu, _ = quick._seconds(n, v)
+            hosts[w] = host
+            r = k['THREADS'] / min(w, k['THREADS_MAX'])
+            assert host == pytest.approx(k['HOST_BASE'] + k['HOST_SAMPLE'] * n * r ** k['THREAD_EXPONENT']
+                                         + k['HOST_TOA'] * v * r ** k['THREAD_EXPONENT_TOA'], rel=1e-12)
+            fx = k['HOST_BASE'] + k['HOST_SAMPLE'] * n * r ** k['THREAD_EXPONENT']
+            assert quick._seconds(n)[0] == pytest.approx(fx, rel=1e-12)
+            assert gpu == k['CUDA_BASE'] + k['CUDA_SAMPLE'] * n + k['CUDA_TOA'] * v
+        assert hosts[k['THREADS']] == pytest.approx(k['HOST_BASE'] + k['HOST_SAMPLE'] * n + k['HOST_TOA'] * v,
+                                                    rel=1e-12)
+        ws = sorted(hosts)
+        assert all(hosts[a] >= hosts[b] for a, b in zip(ws, ws[1:]))          # more threads are never slower
+        assert all(hosts[w] == hosts[k['THREADS_MAX']] for w in ws if w > k['THREADS_MAX'])
+        if cls == 'default':                                                  # the workstation's rule of K11
+            assert all(hosts[w] == pytest.approx(quick.AUTO_HOST_BASE + (quick.AUTO_HOST_SAMPLE * n
+                                                 + quick.AUTO_HOST_TOA * v) * (8.0 / min(w, 8)) ** 0.6, rel=1e-12)
+                       for w in ws)
+    # the L4 class at 32 threads against g2-standard-32's own least squares (8.97 and 1.90 ns at 32 vCPUs)
+    monkeypatch.setattr(quick, '_GPU_CLASS', ['L4'])
+    monkeypatch.setattr(quick, '_workers', lambda: 32)
+    k = quick.AUTO_BY_GPU['L4']
+    assert (quick._seconds(n)[0] - k['HOST_BASE']) / n == pytest.approx(8.97e-9, rel=0.1)
+    assert (quick._seconds(0, v)[0] - k['HOST_BASE']) / v == pytest.approx(1.90e-9, rel=0.1)
+
+
+# K11's measurements on each machine whose constants the model holds (sar-accel-study: results/fix100_perf for the
+# workstation, results/int100/gate for the cloud machines; three looks in each fresh process, two or three processes
+# a cut and mode): the cut, its samples (pulses by samples), the samples of its whole TOA vectors, and seconds, the
+# medians over the processes: the host's first look and its later ones, the GPU's first look and its later ones, and
+# the GPU's first look in a process that imported CuPy before it.
+K11_MACHINES = [
+    ('workstation', 'default', 8, '''
+        fx 128       109698         0 0.155 0.033 0.421 0.032 0.316
+        fx 256       439005         0 0.145 0.061 0.412 0.027 0.314
+        fx 512      1752208         0 0.134 0.037 0.417 0.023 0.315
+        fx 1024     7005159         0 0.203 0.108 0.484 0.034 0.360
+        fx 2048    28005400         0 0.397 0.309 0.510 0.040 0.439
+        fx 4096    72818991         0 0.813 0.665 0.540 0.066 0.453
+        fxo 4096  112309575         0 1.043 0.957 0.567 0.081 0.471
+        fxo 8192  449226992         0 4.042 3.839 0.685 0.181 0.569
+        toa 128      109698  14179050 0.235 0.120 0.477 0.039 0.380
+        toa 256      439005  28321650 0.206 0.082 0.515 0.031 0.410
+        toa 512     1752208  56570400 0.259 0.135 0.536 0.044 0.437
+        toa 1024    7005159 113031450 0.372 0.270 0.547 0.062 0.433
+        toa 2048   28005400 225990000 0.703 0.593 0.616 0.113 0.489
+        toa 4096   72818991 364244850 1.279 1.206 0.668 0.168 0.561
+    '''),
+    ('a2-ultragpu-1g', 'A100', 12, '''
+        fx 128       109698         0 0.295 0.072 0.862 0.049 0.706
+        fx 256       439005         0 0.288 0.061 0.859 0.040 0.687
+        fx 512      1752208         0 0.307 0.077 0.842 0.038 0.706
+        fx 1024     7005159         0 0.408 0.176 0.906 0.042 0.722
+        fx 2048    28005400         0 0.824 0.584 0.971 0.063 0.799
+        fx 4096    72818991         0 1.642 1.395 1.009 0.111 0.842
+        fxo 4096  112309575         0 2.357 2.098 1.042 0.112 0.855
+        fxo 8192  449226992         0 9.174 8.660 1.182 0.292 1.032
+        toa 128      109698  14179050 0.352 0.126 1.195 0.065 0.756
+        toa 256      439005  28321650 0.366 0.153 1.018 0.062 0.821
+        toa 512     1752208  56570400 0.475 0.254 1.039 0.077 0.817
+        toa 1024    7005159 113031450 0.729 0.491 1.062 0.115 0.875
+        toa 2048   28005400 225990000 1.436 1.190 1.192 0.200 0.955
+        toa 4096   72818991 364244850 2.596 2.385 1.329 0.302 1.047
+    '''),
+    ('a3-highgpu-1g', 'H100', 26, '''
+        fx 128       109698         0 0.189 0.050 0.562 0.031 0.448
+        fx 256       439005         0 0.172 0.037 0.551 0.026 0.453
+        fx 512      1752208         0 0.180 0.046 0.562 0.023 0.460
+        fx 1024     7005159         0 0.225 0.084 0.578 0.026 0.485
+        fx 2048    28005400         0 0.385 0.237 0.629 0.035 0.531
+        fx 4096    72818991         0 0.679 0.533 0.644 0.059 0.556
+        fxo 4096  112309575         0 0.953 0.783 0.661 0.063 0.560
+        fxo 8192  449226992         0 3.087 2.966 0.757 0.156 0.640
+        toa 128      109698  14179050 0.220 0.077 0.811 0.040 0.513
+        toa 256      439005  28321650 0.209 0.082 0.649 0.035 0.525
+        toa 512     1752208  56570400 0.246 0.119 0.652 0.042 0.540
+        toa 1024    7005159 113031450 0.340 0.213 0.682 0.059 0.556
+        toa 2048   28005400 225990000 0.587 0.463 0.734 0.097 0.587
+        toa 4096   72818991 364244850 1.024 0.875 0.796 0.148 0.632
+    '''),
+    ('g2-standard-4', 'L4', 4, '''
+        fx 128       109698         0 0.289 0.066 0.770 0.051 0.585
+        fx 256       439005         0 0.292 0.064 0.749 0.038 0.569
+        fx 512      1752208         0 0.378 0.118 0.775 0.039 0.593
+        fx 1024     7005159         0 0.692 0.414 0.830 0.048 0.620
+        fx 2048    28005400         0 1.699 1.407 0.990 0.088 0.705
+        fx 4096    72818991         0 4.324 4.232 1.114 0.160 0.778
+        fxo 4096  112309575         0 6.589 5.541 1.003 0.216 0.829
+        fxo 8192  449226992         0 24.070 23.989 1.421 0.634 1.256
+        toa 128      109698  14179050 0.398 0.182 1.166 0.072 0.678
+        toa 256      439005  28321650 0.492 0.263 0.983 0.070 0.710
+        toa 512     1752208  56570400 0.860 0.513 1.003 0.092 0.736
+        toa 1024    7005159 113031450 1.449 1.138 1.388 0.142 0.767
+        toa 2048   28005400 225990000 3.430 2.910 2.031 0.260 0.874
+        toa 4096   72818991 364244850 6.612 6.003 2.200 0.401 1.022
+    '''),
+    ('g2-standard-32', 'L4', 32, '''
+        fx 128       109698         0 0.280 0.068 0.670 0.046 0.519
+        fx 256       439005         0 0.255 0.053 0.666 0.036 0.510
+        fx 512      1752208         0 0.269 0.066 0.681 0.046 0.520
+        fx 1024     7005159         0 0.328 0.118 0.726 0.042 0.563
+        fx 2048    28005400         0 0.558 0.326 0.808 0.075 0.651
+        fx 4096    72818991         0 0.923 0.710 0.866 0.135 0.713
+        fxo 4096  112309575         0 1.270 1.061 0.941 0.210 0.781
+        fxo 8192  449226992         0 4.307 4.101 1.345 0.620 1.190
+        toa 128      109698  14179050 0.320 0.103 0.822 0.061 0.602
+        toa 256      439005  28321650 0.312 0.123 0.783 0.059 0.630
+        toa 512     1752208  56570400 0.385 0.200 0.801 0.083 0.643
+        toa 1024    7005159 113031450 0.563 0.368 0.833 0.123 0.681
+        toa 2048   28005400 225990000 0.970 0.770 0.949 0.213 0.781
+        toa 4096   72818991 364244850 1.595 1.386 1.061 0.328 0.905
+    '''),
+]
+
+
+def _k11_cases(rows, cls, threads, monkeypatch):
+    """quick._auto's choices for a machine's measured cuts with the constants of `cls` at `threads` workers, against
+    the faster measured path: (cases counted, misses). Q1 a process's first look, Q2 its first look with CuPy
+    imported, Q3 the third look of the repeated cut (each look by itself: the started GPU where the first look took
+    it, else again the GPU with its start). A case counts where the two paths differ by more than 10% and 0.02 s."""
+    import sys
+    monkeypatch.setattr(quick, '_GPU_CLASS', [cls])
+    monkeypatch.setattr(quick, '_workers', lambda: threads)
+    monkeypatch.setattr(quick, '_tpu_host', lambda: False)
+    monkeypatch.setattr(quick, '_NO_GPU', [])
+    stand_in = _CuPy()
+    real = sys.modules.pop('cupy', None)
+    sys.meta_path.insert(0, stand_in)
+
+    def takes(n, v, state):
+        sys.modules.pop('cupy', None)
+        if state != 'cold':
+            __import__('cupy')
+        monkeypatch.setattr(quick, '_CUDA', {'cols': None} if state == 'warm' else {})
+        return quick._auto(n, None, v) == 'cuda'
+
+    counted, missed = 0, []
+    try:
+        for row in rows.strip().splitlines():
+            label, size, n, v, h1, hl, g1, gl, gp = row.split()
+            n, v, (h1, hl, g1, gl, gp) = int(n), int(v), map(float, (h1, hl, g1, gl, gp))
+            q1 = takes(n, v, 'cold')
+            for q, took, h, d in (('Q1', q1, h1, g1), ('Q2', takes(n, v, 'imported'), h1, gp),
+                                  ('Q3', takes(n, v, 'warm' if q1 else 'cold'), hl, gl if q1 else g1)):
+                if abs(h - d) > 0.1 * min(h, d) and abs(h - d) > 0.02:
+                    counted += 1
+                    if took != (d < h):
+                        missed.append(f"{q} {label} {size}: took the {'GPU' if took else 'host'} "
+                                      f"(host {h} s, GPU {d} s)")
+    finally:
+        sys.meta_path.remove(stand_in)
+        sys.modules.pop('cupy', None)
+        if real is not None:
+            sys.modules['cupy'] = real
+    return counted, missed
+
+
+@pytest.mark.parametrize('name, cls, threads, rows', K11_MACHINES, ids=[m[0] for m in K11_MACHINES])
+def test_auto_takes_the_faster_path_on_each_measured_machine(name, cls, threads, rows, monkeypatch):
+    """K11: on each machine measured, its class's constants at its threads make quick._auto take the faster
+    measured path in every case where the paths differ (_k11_cases): the L4 class on its machines of 4 and 32
+    vCPUs. The workstation's constants missed on the H100's host of 26 threads and the L4's slower host (printed)."""
+    counted, missed = _k11_cases(rows, cls, threads, monkeypatch)
+    base, base_missed = _k11_cases(rows, 'default', threads, monkeypatch)
+    print(f"{name} ({cls}, {threads} threads): {counted - len(missed)} of {counted} with its constants, "
+          f"{base - len(base_missed)} of {base} with the AUTO_ constants {base_missed}")
+    assert counted >= 39 and not missed, missed
 
 
 def test_auto_says_which_on_a_tpu_host(spot, monkeypatch):

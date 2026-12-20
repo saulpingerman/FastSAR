@@ -386,6 +386,7 @@ def test_auto_backend_counts_the_cut_of_a_toa_file(swath, monkeypatch, request):
     from fastsar import api
     request.getfixturevalue('jax_cpu')
     s = swath
+    monkeypatch.setattr(quick, '_GPU_CLASS', ['default'])   # the AUTO_ constants: one path for both small cuts
     a = fastsar.quicklook(s['fx'], size=128, complex_image=True)
     b = fastsar.quicklook(s['toa'], size=128, complex_image=True)
     assert a['backend'] == b['backend']
@@ -419,6 +420,7 @@ def test_auto_backend_counts_the_cut_of_a_toa_file(swath, monkeypatch, request):
 def test_auto_takes_a_toa_file_to_the_gpu(swath, monkeypatch):
     """Where the model puts the GPU first (here a host made slow), 'auto' forms a TOA file's quick look on the GPU,
     which then transforms the file's own vectors itself: the FX file's picture."""
+    monkeypatch.setattr(quick, '_GPU_CLASS', ['default'])           # the AUTO_ constants, whatever the GPU
     monkeypatch.setattr(quick, 'AUTO_HOST_BASE', float('inf'))
     a = fastsar.quicklook(swath['fx'], size=128, complex_image=True)
     b = fastsar.quicklook(swath['toa'], size=128, complex_image=True)
