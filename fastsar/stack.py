@@ -1938,7 +1938,8 @@ def write_geotiff(path, out, bands=None):
 def process_stack(cphds, output=None, *, product='mean', grid=None, reference=0, spacing=None, extent=None,
                   register='fourier', equalize='mean', weights=None, window=7, weighting='taylor', aperture='auto',
                   dem=None, remap='nrl', remap_args=None, shadows_down=True, backend='auto', precision='float32',
-                  max_shift=64, range_gate=True, channel=0, troposphere='auto', reader_options=None, target_db=-40.0):
+                  max_shift=64, range_gate=True, channel=0, troposphere='auto', reader_options=None, target_db=-40.0,
+                  pmax='auto'):
     """Several collections of one scene, from the CPHD files to one product (see the module docstring).
 
     cphds: the files, two or more. output: the file to write, or None to return the product without writing it.
@@ -1973,7 +1974,7 @@ def process_stack(cphds, output=None, *, product='mean', grid=None, reference=0,
     remap, remap_args, shadows_down: the SIDD's (sidd.write_sidd).
     range_gate: form_cphd's; True by default here: a stack's grid is often small against the collections' swaths,
         and a gated first level is several times faster.
-    backend, precision, channel, troposphere, reader_options, target_db: form_cphd's.
+    backend, precision, channel, troposphere, reader_options, target_db, pmax: form_cphd's.
 
     The collections are read and formed one at a time (the reference first), so that one phase history is in
     memory at a time, and each image goes to the backend's device for registration and the product, or stays on
@@ -1993,11 +1994,12 @@ def process_stack(cphds, output=None, *, product='mean', grid=None, reference=0,
     ProductCreationExtension parameters, one ExploitationFeatures Collection per input with its own date, time and
     geometry, and the reference collection's aperture and time for the projection (Measurement). A coherent sum's
     likewise, as ProductType 'Multi-image coherent sum' with the measured gain."""
-    from .api import _backend
+    from .api import _backend, _pmax_arg
     from .cphd import _form_cphd
     from . import products as _products
     from .io import _troposphere_arg
     troposphere = _troposphere_arg(troposphere, 'process_stack')
+    pmax = _pmax_arg(pmax)
     pairs = dict(coherence=coherence, change=change, interferogram=interferogram, coherent_sum=coherent_sum)
     if product != 'mean' and product not in pairs:
         raise ValueError("product must be 'mean', 'coherence', 'change', 'interferogram' or 'coherent_sum', "
@@ -2072,7 +2074,7 @@ def process_stack(cphds, output=None, *, product='mean', grid=None, reference=0,
         out = _form_cphd(paths[k], grid=g, shift=shift, backend=backend, window=weighting == 'taylor', aperture=ap,
                          azimuth_window=weighting,                   # a moving beam's, over each pixel's azimuth band
                          band=fb, precision=precision, channel=channel, troposphere=troposphere,
-                         reader_options=reader_options, target_db=target_db, range_gate=range_gate,
+                         reader_options=reader_options, target_db=target_db, range_gate=range_gate, pmax=pmax,
                          _plan=lambda q: mark.update(read=time.perf_counter()))
         t1 = time.perf_counter()
         timing['read'] += mark['read'] - t0

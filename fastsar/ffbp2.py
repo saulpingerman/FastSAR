@@ -191,6 +191,24 @@ def fir(F, D, m):
     return dict(kern=kern, pl=int(pl), pr=int(pr), n_out=int(n_out), L=int(L))
 
 
+# The factorized former's default plan (ImageFormer(pmax='auto')): the passband fraction of the decimation filters
+# for each device class (api._device_class), with the filters at _PLAN_ATTEN dB. A class not in the table takes
+# _COMMON_PLAN. The entries of the listed classes change only in a major release; a minor release may add a class
+# (docs/versioning.md). pmax=<number> pins the plan on every device (0.4 gives 0.5.0's images).
+# TODO(1.0 gate): the entries are 0.5.0's plan until the timings on the record devices fill them (docs/precision.md).
+_DEFAULT_PLANS = {
+    'cpu-x86_64': 0.4,
+    'cpu-arm64': 0.4,
+    'cuda-8.0': 0.4,          # A100
+    'cuda-8.9': 0.4,          # L4
+    'cuda-9.0': 0.4,          # H100
+    'tpu-v5e': 0.4,
+    'tpu-v6e': 0.4,
+}
+_COMMON_PLAN = 0.4
+_PLAN_ATTEN = 70.0            # dB: the attenuation of every plan ImageFormer takes (make_plan's default)
+
+
 def make_plan(col, nx, ny, spx, spy, T=32, nlev=3, pmax=0.4, atten=70.0, splits=None, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0),
               pulse=None):
     """Tile grid, decimation factors and filters for an nx x ny image with pixel spacings spx, spy in the

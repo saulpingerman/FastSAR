@@ -183,7 +183,7 @@ def _range_window(img, wcen, width, ant, origin, nx, ny, spx, spy, e1, e2, cente
 def form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spacing=None, channel=0, patch=1024,
               azimuth_fraction=0.8, extent=None, height=None, precision='float32', target_db=-40.0, info=None,
               autofocus=False, troposphere='auto', reader_options=None, axes='track', aperture='auto',
-              azimuth_window=None, band=None, grid=None, shift=None, range_gate='auto'):
+              azimuth_window=None, band=None, grid=None, shift=None, range_gate='auto', pmax='auto'):
     """Form the image of a CPHD collection (see the module docstring).
 
     cphd: path. sicd: the vendor's SICD (path, .xml metadata, or SICD metadata) for the footprint, spacing and
@@ -226,6 +226,9 @@ def form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spac
     range_gate: 'auto' gates the phase history in range to the image's swath before formation where the cuda
         backend's first level could not hold it otherwise (a note says so), True wherever the swath is under half
         of the unambiguous range, False never (fastsar.ImageFormer).
+    pmax: the plan of factorized backprojection (fastsar.ImageFormer's, given to every former of the image: the
+        spotlight's, the autofocus's, each patch of a moving beam's): 'auto' (default) the device's default plan, a
+        number between 0 and 1 that passband on every device (0.4: 0.5.0's images). A note states the plan taken.
     -> dict(image [nx, ny] complex64, origin [3] (local, pixel (0, 0)), e1, e2 (unit axes, local), spx, spy, mode,
     band (first and last frequency, Hz), bandwidth (spatial frequency support along e1 and e2, cycles/m), window,
     phase_error (autofocus: per pulse, rad, else None), meta (read_cphd's), notes, and the geometry of the grid:
@@ -243,11 +246,12 @@ def form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spac
 def _form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spacing=None, channel=0, patch=1024,
                azimuth_fraction=0.8, extent=None, height=None, precision='float32', target_db=-40.0, info=None,
                autofocus=False, troposphere='auto', reader_options=None, axes='track', aperture='auto',
-               azimuth_window=None, band=None, grid=None, shift=None, range_gate='auto', _plan=None):
+               azimuth_window=None, band=None, grid=None, shift=None, range_gate='auto', pmax='auto', _plan=None):
     """form_cphd's work. _plan: a caller's own grid (process_cphd, stack.process_stack): a function of the
     collection's geometry returning a dict of the grid's settings, or None."""
-    from .api import ImageFormer, _backend
+    from .api import ImageFormer, _backend, _pmax_arg, _plan_note, _resolve_plan
     from . import patches
+    pmax = _pmax_arg(pmax)
     if mode not in ('auto', 'spotlight', 'moving'):
         raise ValueError("mode must be 'auto', 'spotlight' or 'moving'")
     if axes not in ('track', 'los', 'auto'):
@@ -506,11 +510,13 @@ def _form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spa
         notes.append(f'phase reference moved {np.linalg.norm(c):.1f} m to the grid center')
         # 'auto' stays 'auto' for the former: where the cuda final stage cannot hold a plan it forms on the cpu
         kw = dict(backend='auto' if auto and backend == 'cuda' else backend, precision=precision, window=False,
-                  target_db=target_db)
+                  target_db=target_db, pmax=pmax)
         if autofocus:
             from .autofocus import autofocus as pga_autofocus
-            img, phi = pga_autofocus(S, ant - c, f0, df, nx, ny, spx, spy, e1, e2, **kw)
+            kept = []
+            img, phi = pga_autofocus(S, ant - c, f0, df, nx, ny, spx, spy, e1, e2, _keep=kept, **kw)
             notes.append(f'autofocus: removed a phase error of {np.std(phi):.2f} rad rms (constant and linear terms excluded)')
+            notes.append(kept[0].plan_note)
         else:
             former = ImageFormer(ant - c, f0, df, K, nx, ny, spx, spy, e1, e2, range_gate=range_gate, **kw)
             img = former(S)
@@ -518,6 +524,7 @@ def _form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spa
                 notes.append(former.range_gate['note'])
             if former.fallback:
                 notes.append(former.fallback)
+            notes.append(former.plan_note)
         origin = c - (nx / 2.0) * spx * e1 - (ny / 2.0) * spy * e2
         center_pulse = None
     else:
@@ -539,7 +546,8 @@ def _form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spa
                                   awin='none' if awin == 'uniform' else awin, amask=awin in ('taylor', 'uniform'),
                                   umax=1.0 + float(plan.get('azimuth_pad') or 0.0), backend=backend,
                                   target_db=target_db, info=info, receive=meta.get('receive'),
-                                  troposphere=meta.get('troposphere'))
+                                  troposphere=meta.get('troposphere'), pmax=pmax)
+        notes.append(_plan_note(_resolve_plan(backend, pmax), 'plan of every patch'))    # (the patches' formers')
         ksub = np.unique(np.linspace(0, P - 1, min(P, 513)).astype(np.int64))
 
         center_pulse = lambda pts: _center_pulse(beam, ksub, pts)
@@ -551,7 +559,7 @@ def _form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spa
         sicd=sicd, mode=mode, backend=backend, window=window, channel=channel, patch=patch,
         azimuth_fraction=azimuth_fraction, precision=precision, target_db=target_db, autofocus=autofocus,
         troposphere=troposphere, reader_options=reader_options, aperture=aperture, azimuth_window=azimuth_window,
-        band=band, range_gate=range_gate))
+        band=band, range_gate=range_gate, pmax=pmax))
     return dict(image=img, origin=origin, e1=e1, e2=e2, spx=float(spx), spy=float(spy), mode=mode,
                 band=bd, bandwidth=(1.0 / ares, 2 * bwid * np.cos(graze) / C),
                 window=(('taylor', 'taylor') if window else None) if spot else (

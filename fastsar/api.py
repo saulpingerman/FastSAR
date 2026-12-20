@@ -51,9 +51,17 @@ Tile size: T='auto' (default) picks the largest final tile (32 or 16 pixels) who
 backprojection meets target_db (-40 dB by default). The error of the final stage's plane-wave model grows as the
 square of the tile size and falls with range, so orbital collections keep T=32 and short-range (airborne) ones
 drop to 16. The prediction is kept as ImageFormer.predicted_error_db.
+
+Plan: pmax='auto' (default) takes the passband fraction of the decimation filters (70 dB) that is the default of the
+device class (_device_class: the CPU's architecture, the GPU's compute capability, the TPU's generation;
+ffbp2._DEFAULT_PLANS, docs/precision.md), the common default for a device not listed; a number between 0 and 1 is
+that passband on every device (0.4 gives 0.5.0's images). The plan taken is kept as ImageFormer.pmax,
+ImageFormer.plan and ImageFormer.plan_note.
 """
+import numbers
 import os
 import platform
+import re
 import threading
 
 import numpy as np
@@ -163,6 +171,111 @@ def _resolved(backend):
         raise ValueError("backend 'tpu' needs JAX on a Cloud TPU; this machine has " + ', '.join(have + ['jax'])
                          + (f" (the JAX probe failed: {_PROBE_ERRORS['tpu']})" if 'tpu' in _PROBE_ERRORS else ''))
     return backend
+
+
+_DEVICE_CLASSES = {}       # the device class of each backend (_device_class), detected once per process
+
+
+def _device_class(backend):
+    """The device class the factorized former's default plan is looked up by (ffbp2._DEFAULT_PLANS):
+
+        cpu-x86_64, cpu-arm64          the host's architecture (cpu-<machine> for another)
+        cuda-<major>.<minor>           the compute capability of CuPy's current device: cuda-8.0 an A100, cuda-8.9
+                                       an L4, cuda-9.0 an H100
+        tpu-v5e, tpu-v6e               JAX's device kinds 'TPU v5 lite' and 'TPU v6 lite' (tpu-<kind> for another;
+                                       tpu-on-<platform> for the TPU kernels where JAX has no TPU)
+        jax-gpu, jax-cpu, jax-tpu      the jax backend, by the platform of JAX's default device
+
+    backend: 'cpu', 'cuda', 'jax', 'tpu', 'metal' (whose factorized former is the cpu's) or 'auto' (resolved).
+    Detected once per process: per CUDA device, and per platform of JAX's default device."""
+    b = _resolved(backend) if backend == 'auto' else backend
+    b = 'cpu' if b == 'metal' else b
+    if b == 'cuda':
+        import cupy
+        key = ('cuda', int(cupy.cuda.runtime.getDevice()))
+    elif b == 'jax':
+        import jax
+        plat = (_default_device_platform(jax) or str(jax.devices()[0].platform)).lower()
+        key = ('jax', 'gpu' if plat in ('cuda', 'rocm') else plat)
+    elif b in ('cpu', 'tpu'):
+        key = (b,)
+    else:
+        raise ValueError(f'unknown backend {backend!r}: one of {", ".join(map(repr, BACKENDS))}')
+    hit = _DEVICE_CLASSES.get(key)
+    if hit is None:
+        hit = _DEVICE_CLASSES[key] = _detect_class(key)
+    return hit
+
+
+def _detect_class(key):
+    if key[0] == 'cpu':
+        m = platform.machine().lower() or 'unknown'
+        m = 'x86_64' if m in ('x86_64', 'amd64', 'x64') else 'arm64' if m in ('arm64', 'aarch64') else m
+        return f'cpu-{m}'
+    if key[0] == 'cuda':
+        import cupy
+        p = cupy.cuda.runtime.getDeviceProperties(key[1])
+        return f"cuda-{int(p['major'])}.{int(p['minor'])}"
+    if key[0] == 'jax':
+        return f'jax-{key[1]}'
+    import jax
+    try:
+        tpus = jax.devices('tpu')
+    except RuntimeError:                     # (no TPU: the kernels forced onto another device, FFBP_FORCE_TPU_KERNELS)
+        tpus = []
+    if not tpus:
+        return f'tpu-on-{str(jax.devices()[0].platform).lower()}'
+    kind = str(getattr(tpus[0], 'device_kind', '')).lower().strip()
+    kind = kind[3:].strip() if kind.startswith('tpu') else kind
+    kind = re.sub(r'\s+lite$', 'e', kind)                     # 'TPU v5 lite' -> v5e, 'TPU v6 lite' -> v6e
+    return 'tpu-' + (re.sub(r'\s+', '-', kind) or 'unknown')
+
+
+def _pmax_arg(pmax):
+    """pmax as the formers take it: 'auto', or a passband fraction between 0 and 1 (-> float)."""
+    if isinstance(pmax, str) and pmax == 'auto':
+        return pmax
+    if isinstance(pmax, numbers.Real) and not isinstance(pmax, (bool, np.bool_)) and 0.0 < float(pmax) < 1.0:
+        return float(pmax)
+    raise ValueError(f"pmax must be 'auto' or a passband fraction between 0 and 1 (0.4 is 0.5.0's plan), got {pmax!r}")
+
+
+def _resolve_plan(backend, pmax='auto'):
+    """The factorized former's plan on a backend: dict(pmax: the passband fraction of its decimation filters, atten:
+    their attenuation (dB), device_class (_device_class), source: 'table' (the class's entry of
+    ffbp2._DEFAULT_PLANS), 'common' (ffbp2._COMMON_PLAN, a class the table does not list) or 'explicit' (pmax given
+    as a number, which every device takes as it is))."""
+    from . import ffbp2
+    pmax = _pmax_arg(pmax)
+    cls = _device_class(backend)
+    if pmax != 'auto':
+        value, source = pmax, 'explicit'
+    elif cls in ffbp2._DEFAULT_PLANS:
+        value, source = float(ffbp2._DEFAULT_PLANS[cls]), 'table'
+    else:
+        value, source = float(ffbp2._COMMON_PLAN), 'common'
+    return dict(pmax=value, atten=float(ffbp2._PLAN_ATTEN), device_class=cls, source=source)
+
+
+def _plan_note(plan, what='plan'):
+    """A plan of _resolve_plan in words, e.g. 'plan: passband 0.4, 70 dB filters (cuda, compute capability 8.9; the
+    default of this device class)'; `what` names it ('plan of every patch': a mosaic's)."""
+    cls = plan['device_class']
+    kind, _, rest = cls.partition('-')
+    if kind == 'cpu':
+        where = 'cpu, ' + ('x86-64' if rest == 'x86_64' else rest)
+    elif kind == 'cuda':
+        where = f'cuda, compute capability {rest}'
+    elif kind == 'tpu':
+        where = f'tpu kernels on {rest[3:]}' if rest.startswith('on-') else f'tpu, TPU {rest}'
+    elif kind == 'jax':
+        where = f'jax on {rest}'
+    else:
+        where = cls
+    why = dict(table='the default of this device class',
+               common='the common default, for a device class without an entry of its own',
+               explicit='pmax given')[plan['source']]
+    return f"{what}: passband {plan['pmax']:g}, {plan['atten']:g} dB filters ({where}; {why})"
 
 
 def _check_history(S, P=None, name='phase history', finite=True):
@@ -412,18 +525,25 @@ class ImageFormer:
     the plan's tables in the GPU's shared memory (more than about 200 frequency samples per final tile: a short cut
     of a wide-band collection, whose plan decimates the samples little); the former is then built on the cpu
     backend at float32, and former.fallback says so (None otherwise). backend='cuda' refuses such a plan with a
-    ValueError that names the other backends."""
+    ValueError that names the other backends.
+    pmax: the passband fraction of the decimation filters (70 dB). 'auto' (default): the default of the device class
+    (_device_class; the cpu backend's where backend='auto' takes the cpu as above), or the common default for a
+    device class without an entry of its own (ffbp2._DEFAULT_PLANS, ffbp2._COMMON_PLAN); a number between 0 and 1:
+    that passband on every device (0.4 gives 0.5.0's images). former.pmax: the passband taken; former.plan:
+    dict(pmax, atten, device_class, source: 'table', 'common' or 'explicit'); former.plan_note: the plan in words."""
 
     _padded = None              # _MosaicFormer's padded= (patches.form_mosaic)
 
     def __init__(self, ant, fmin, df, K, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), *, backend='auto',
-                 precision='float32', window=True, T='auto', levels=None, pmax=0.4, target_db=-40.0, aperture_weight=None,
+                 precision='float32', window=True, T='auto', levels=None, pmax='auto', target_db=-40.0, aperture_weight=None,
                  ref=None, range_gate='auto'):
         from . import ffbp2
+        pmax = _pmax_arg(pmax)
         padded = self._padded
         self.ant = _check_positions(ant)
         self.P, self.K = self.ant.shape[0], int(K)
-        # what a float32 former of the same grid is built from, where a float16 image overflows (_float32)
+        # what a float32 former of the same grid is built from, where a float16 image overflows (_float32): the
+        # passband this former takes (set with the plan below), so that the float32 former's plan is its own
         self._rebuild = ((ant, fmin, df, K, nx, ny, spx, spy, e1, e2),
                          dict(window=window, pmax=pmax, target_db=target_db, aperture_weight=aperture_weight, ref=ref,
                               range_gate=range_gate, **({} if padded is None else dict(padded=padded))))
@@ -437,6 +557,7 @@ class ImageFormer:
         nx, ny, e1, e2 = _check_grid(nx, ny, spx, spy, e1, e2)
         b = _backend(backend)
         self.backend = 'cpu' if b == 'metal' else b          # no Metal kernels for the factorized former
+        self._take_plan(pmax)
         self.precision = precision
         self.predicted_error_db = None
         tile_auto = T == 'auto'
@@ -474,7 +595,7 @@ class ImageFormer:
         def planned(col, nlev):
             while True:
                 try:
-                    return ffbp2.make_plan(col, nx, ny, spx, spy, T=T, nlev=nlev, pmax=pmax, e1=e1, e2=e2,
+                    return ffbp2.make_plan(col, nx, ny, spx, spy, T=T, nlev=nlev, pmax=self.pmax, e1=e1, e2=e2,
                                            pulse=padded and padded[2]), nlev
                 except ValueError as e:
                     if levels is not None or 'cannot split' not in str(e) or nlev >= 8:
@@ -505,6 +626,8 @@ class ImageFormer:
             from . import ffbp_cuda
             if not ffbp_cuda.final_fits(plan):
                 self.backend = 'cpu'
+                was = self.pmax
+                self._take_plan(pmax)                        # 'auto': the cpu's default plan
                 if self.range_gate is not None and range_gate == 'auto':
                     # the gate was for the cuda first level's shared memory: the cpu former takes the history whole
                     col, plan, nlev = ungated
@@ -514,6 +637,8 @@ class ImageFormer:
                     T, err = ffbp2.choose_T(self.ant, float(fmin) + self.K * float(df), nx, ny, spx, spy, e1, e2,
                                             target_db)
                     self.T, self.predicted_error_db = T, float(err)
+                    plan, nlev = planned(col, 3 if levels is None else levels)
+                elif self.pmax != was:
                     plan, nlev = planned(col, 3 if levels is None else levels)
                 f32 = precision != 'float32'
                 precision = self.precision = 'float32'
@@ -574,6 +699,14 @@ class ImageFormer:
                 self._arrs['final']['w'] = jnp.asarray(wf if wf.ndim == 3 else np.stack([wf, 0 * wf, 0 * wf]))
         else:
             raise ValueError(f'unknown backend {backend!r}')
+
+    def _take_plan(self, pmax):
+        """The plan of pmax ('auto' or a number) on this former's backend (_resolve_plan): former.plan, .pmax,
+        .plan_note, and the passband of the float32 former a float16 overflow builds (_float32)."""
+        self.plan = _resolve_plan(self.backend, pmax)
+        self.pmax = self.plan['pmax']
+        self.plan_note = _plan_note(self.plan)
+        self._rebuild[1]['pmax'] = self.pmax
 
     def stage(self, S):
         """The work of a call that precedes formation, done ahead of it: on the JAX and TPU backends the checks of S,
@@ -1117,7 +1250,7 @@ class _MosaicFormer(ImageFormer):
 
 
 def form_image(S, ant, fmin, df, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), *, algorithm='ffbp',
-               backend='auto', precision='float32', window=True, T='auto', levels=None, pmax=0.4, pfa_guard=300.0, pfa_support='union', target_db=-40.0,
+               backend='auto', precision='float32', window=True, T='auto', levels=None, pmax='auto', pfa_guard=300.0, pfa_support='union', target_db=-40.0,
                ref=None, interp=None, upsample=None, center=None, range_gate='auto', pfa_subimages=None, pfa_read=None):
     """Form the complex image [nx, ny] (complex64). See the module docstring for the arguments. precision, T, levels,
     pmax, target_db and range_gate (ImageFormer's) apply to factorized backprojection, pfa_guard, pfa_support,

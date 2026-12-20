@@ -686,7 +686,7 @@ def choose_buckets(counts, compile_cost, step=256):
 def form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), *, patch=(128, 128), crop=0,
                 beam=None, umax=1.0, awin=None, pulses=None, margin=None, guard=None, backend='cpu', T='auto',
                 levels='auto', target_db=-40.0, sub='auto', wtol_db=None, exact=False, info=None, precision='float32',
-                amask=False, receive=None, troposphere=None):
+                amask=False, receive=None, troposphere=None, pmax='auto'):
     """Complex image [nx, ny] (complex64) on the grid origin + i spx e1 + j spy e2 from the FX phase history fx
     (see echoes_to_fx and the module docstring) and the antenna positions ant [P, 3] of any track, formed patch by
     patch with ImageFormer on backend ('cpu', 'jax', 'cuda', 'tpu').
@@ -714,7 +714,9 @@ def form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
     or 32). levels: 'auto' takes up to 3, as many as the patch allows without padding. exact=True forms each patch by
     exact backprojection (fastsar.backproject, cpu) instead, to separate FFBP's error from the patching.
     info: a list to which a dict per patch is appended (center, pulse range, K, T, sub, levels, predicted error,
-    number of weight terms). receive: a raw reader's meta['receive'] (the receiver's velocity [P, 3] in the frame of
+    number of weight terms, and plan: the patch former's, ImageFormer.plan, None with exact). pmax: ImageFormer's,
+    for every patch: 'auto' (default) the device's default plan, or a passband between 0 and 1. receive: a raw
+    reader's meta['receive'] (the receiver's velocity [P, 3] in the frame of
     ant and the delay [P] after each pulse's transmit time at which its position was taken): each patch is formed
     with the receiver at its own center's echo time, ant moved by vel (2 |c - ant| / c - delay) / 2, so that a
     target lies where it is whatever its range (the factorized formers take one antenna position per pulse and
@@ -723,8 +725,10 @@ def form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
     center removed (io._troposphere_offset, patch_history's offset) in place of the one the reader removed at each
     pulse's reference point; across a patch the delay changes by about a centimeter (NISAR, 1024 pixels of 5 m)."""
     from scipy.interpolate import RectBivariateSpline
-    from .api import _MosaicFormer, Collect, _backend, _check_history, _check_positions, _check_grid
+    from .api import (_MosaicFormer, Collect, _backend, _check_history, _check_positions, _check_grid, _pmax_arg,
+                      _resolve_plan)
     from .ffbp2 import make_plan, pulse_plan
+    pmax = _pmax_arg(pmax)
     backend = _backend(backend)
     missing = [k for k in ('S', 'fmin', 'df', 'ref') if k not in fx]
     if missing:
@@ -744,6 +748,10 @@ def form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
         rd = np.asarray(receive['delay'], np.float64)
         if rv.shape != ant.shape or rd.shape != (len(ant),):
             raise ValueError(f"receive: vel must be [{len(ant)}, 3] and delay [{len(ant)}], got {rv.shape} and {rd.shape}")
+
+    def resolved_pmax():
+        """The passband the patches' formers take on this backend (their plan's)."""
+        return _resolve_plan(backend, pmax)['pmax']
 
     def ant_at(c):
         """The antenna positions of a patch centered at c: the receiver at the center's echo time."""
@@ -890,7 +898,7 @@ def form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
             from .bp import backproject as bpx, plane_points
             xyz = plane_points(px, py, spx, spy, e1, e2)
             form = lambda S_: bpx(S_, a, f0, df, xyz, backend='cpu', window=False, upsample=16)
-            Tp, s12, nlev, err = None, None, None, None
+            Tp, s12, nlev, err, plan = None, None, None, None, None
         else:
             af, idx = fill_gaps(a)
             own = None
@@ -904,7 +912,8 @@ def form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
                 nlev = (_levels(min(px * s12[0], py * s12[1]), Tp, longest=max(px * s12[0], py * s12[1]))
                         if levels == 'auto' else levels)
                 pulse, D = pulse_plan(make_plan(Collect(fmin=f0r, df=dfr, K=Kr, ant=af, res=0.5), px * s12[0], py * s12[1],
-                                                spx / s12[0], spy / s12[1], T=Tp, nlev=nlev, e1=e1, e2=e2))
+                                                spx / s12[0], spy / s12[1], T=Tp, nlev=nlev, e1=e1, e2=e2,
+                                                pmax=resolved_pmax()))
             if backend in ('jax', 'tpu'):         # pulses padded (padded_pulses) so that patches share compiled
                 # programs: zero pulses continuing the track, half before and half after (the final stage centers
                 # its plane-wave model on the mean over the aperture); under a weight with a step, the multiple of
@@ -931,7 +940,8 @@ def form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
                     k = np.clip(np.searchsorted(idx, pul), 0, len(idx) - 1)
                     return wu(beam(lo + k, np.asarray(q) + c))
             former = _MosaicFormer(af, f0, df, S.shape[1], px * s1, py * s2, spx / s1, spy / s2, e1, e2, backend=backend, precision=precision,
-                                   window=False, T=Tp, levels=nlev, aperture_weight=aw, padded=own)
+                                   window=False, T=Tp, levels=nlev, aperture_weight=aw, padded=own, pmax=pmax)
+            plan = former.plan
 
             def form(S_, former=former, idx=idx, n=len(af), s1=s1, s2=s2):
                 xp = _xp(S_)
@@ -951,6 +961,7 @@ def form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
             staged = former.stage(S_)
             tm('stage')
         return dict(i0=i0, j0=j0, c=c, lo=lo, hi=hi, S=S, df=df, wt=wt, form=form, Tp=Tp, s12=s12, nlev=nlev, err=err,
+                    plan=plan,
                     staged=staged and (lambda former=former, st=staged, s1=s1, s2=s2: former(st)[::s1, ::s2]))
 
     # the next patches are prepared (pulse span, range gate, plan, weights; host work) on worker threads while the
@@ -1041,7 +1052,7 @@ def form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
             out[i0:i0 + ci, j0:j0 + cj] = img[crop:crop + ci, crop:crop + cj]
             if info is not None:
                 info.append(dict(center=c, pulses=(lo, hi), K=S.shape[1], df=df, T=Tp, sub=s12, levels=nlev,
-                                 predicted_error_db=err, terms=1 if wt is None else len(wt[0])))
+                                 predicted_error_db=err, terms=1 if wt is None else len(wt[0]), plan=job['plan']))
     finally:
         if ex is not None:            # after an error in either thread, a patch not yet started is dropped
             ex.shutdown(cancel_futures=True)

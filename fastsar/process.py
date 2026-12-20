@@ -99,7 +99,7 @@ def process_cphd(cphd, output=None, *, product='sicd', area='tasked', plane=None
                  remap='nrl', remap_args=None, spacing=None, extent=None, sicd=None, mode='auto', backend='auto',
                  precision='float32', shadows_down=True, nesz_db=None, scene_sigma0_db=-10.0, black_sigma0_db=-10.0,
                  height=None, channel=0, troposphere='auto', reader_options=None, target_db=-40.0,
-                 dem=None, geoid=None, grid=None, fill=False):
+                 dem=None, geoid=None, grid=None, fill=False, pmax='auto'):
     """Form the image of a CPHD collection and write it as a SICD or a SIDD (see the module docstring).
 
     cphd: path. output: the file to write (NITF), or None to return the product without writing it.
@@ -140,7 +140,7 @@ def process_cphd(cphd, output=None, *, product='sicd', area='tasked', plane=None
         of area='black': the area ends where the noise-equivalent sigma zero plus the ambiguity level reaches it.
         The RNIIRS areas ('tasked_quality', a number) do not use it: their rating is the RGIQE's, for its reference
         scene of 0 dB (co-polarized), as sarpy's PREDICTED_RNIIRS is.
-    mode, backend, precision, height, channel, troposphere, reader_options, target_db: form_cphd's.
+    mode, backend, precision, height, channel, troposphere, reader_options, target_db, pmax: form_cphd's.
     dem: terrain-informed focusing of a spotlight (fastsar.terrain.focus): a DEM GeoTIFF (a path, or a list of
         tiles), a function dem(lat, lon) -> height above the WGS-84 ellipsoid in meters (products.read_dem's), or a
         number (a surface of that ellipsoid height). None: the scene is taken to lie on the image plane. With a
@@ -164,9 +164,10 @@ def process_cphd(cphd, output=None, *, product='sicd', area='tasked', plane=None
     stage), and, when written, path and metadata (io.SICDMetadata or sidd.SIDDMetadata). The image of a SIDD product is
     the detected amplitude (float32) on the product's own grid; the remap and the layout are applied when the file
     is written, and fastsar.sidd.to_display(out, out['remap'], **out['remap_args']) gives the same display values."""
-    from .api import _backend
+    from .api import _backend, _pmax_arg
     from .cphd import _form_cphd
     auto = backend == 'auto'
+    pmax = _pmax_arg(pmax)
     from .io import _troposphere_arg
     troposphere = _troposphere_arg(troposphere, 'process_cphd')
     backend = _backend(backend)
@@ -408,7 +409,7 @@ def process_cphd(cphd, output=None, *, product='sicd', area='tasked', plane=None
 
     out = _form_cphd(cphd, sicd, mode=mode, backend='auto' if auto else backend, channel=channel, height=height,
                      precision=precision, target_db=target_db, troposphere=troposphere, reader_options=reader_options, axes='auto',
-                     extent=extent, grid=grid,
+                     extent=extent, grid=grid, pmax=pmax,
                      aperture='auto' if spacing is None else 'full', _plan=plan)
     lap('form')
     timing['read'] = st['read'] - st['start']                        # the file, to the phase history in memory
