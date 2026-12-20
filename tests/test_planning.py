@@ -188,8 +188,9 @@ def small():
 def test_tpu_memory_limit(small, tpu_calls, monkeypatch):
     print('\nthe tpu backend refuses a history beyond the device limit when the former is built')
     bad = []
-    # the tpu former's plan is the jax former's (the same tile and levels; no range gate off cuda)
-    fj = fastsar.ImageFormer(*small.args, backend='jax')
+    # the tpu former's plan is the jax former's (the same tile and levels; no range gate off cuda) at one passband
+    # given to both (the default plans differ by device class since 1.0: a TPU v5e takes 0.7, jax the common 0.6)
+    fj = fastsar.ImageFormer(*small.args, backend='jax', pmax=0.6)
     need = fmem.tpu_history_bytes(fj._plan, fj._Kf) + fmem.TPU_FIXED + fmem.child_bytes(fj._plan, 'tpu')
     tpu_calls.clear()
     for cap, refused in ((need * (1 - 1e-9), True), (1e9, True), (need, False), (16e9, False)):
@@ -198,7 +199,7 @@ def test_tpu_memory_limit(small, tpu_calls, monkeypatch):
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter('ignore', fastsar.MemoryWarning)     # (groups of 1 at the limit itself)
-                f = fastsar.ImageFormer(*small.args, backend='tpu')
+                f = fastsar.ImageFormer(*small.args, backend='tpu', pmax=0.6)
             got, msg = False, ''
         except MemoryError as e:
             got, msg = True, str(e)

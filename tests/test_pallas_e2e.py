@@ -112,7 +112,9 @@ def test_vmem_retry(scene, monkeypatch):
     lim = [None]
     monkeypatch.setattr(pallas_ffbp, 'fused_rotate_dec_k3', tight)
     monkeypatch.setattr(api, '_WIN_CAPS', {})
-    f = fastsar.ImageFormer(col.ant, col.fmin, col.df, S.shape[1], 128, 128, 0.5, 0.5, backend='tpu')
+    # one plan for both formers (pmax given): the default plans differ by device class since 1.0 (a TPU v5e takes
+    # 0.7, jax on a TPU the common 0.6), and this test compares the images
+    f = fastsar.ImageFormer(col.ant, col.fmin, col.df, S.shape[1], 128, 128, 0.5, 0.5, backend='tpu', pmax=0.6)
     wmax = max(b['win'] for b in f._fn.stages['bands'].values())
     lim[0] = 32 * wmax                       # the third cap (128, 64, 32 times the widest window) fits
     with pytest.warns(UserWarning, match='vector memory'):
@@ -120,7 +122,7 @@ def test_vmem_retry(scene, monkeypatch):
     assert list(api._WIN_CAPS.values()) == [32 * wmax] and f._fn.stages['win_cap'] == 32 * wmax
     last = seen[len(seen) - seen[::-1].index('raised'):]                 # the kernel calls of the attempt that formed
     assert last and max(last) <= 32 * wmax
-    ref = fastsar.ImageFormer(col.ant, col.fmin, col.df, S.shape[1], 128, 128, 0.5, 0.5, backend='jax')(S)
+    ref = fastsar.ImageFormer(col.ant, col.fmin, col.df, S.shape[1], 128, 128, 0.5, 0.5, backend='jax', pmax=0.6)(S)
     e = 10 * np.log10(np.sum(np.abs(img - ref) ** 2) / np.sum(np.abs(ref) ** 2))
     print(f'  vmem retry: cap {32 * wmax} samples, image vs jax backend {e:.1f} dB')
     assert e < -80

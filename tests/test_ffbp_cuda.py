@@ -221,7 +221,9 @@ def test_profile_window(monkeypatch):
 
 def test_gather_retry_drops_window(monkeypatch):
     """A patch's gather that runs out of GPU memory on a prefetch thread is tried again; from the fourth attempt the
-    range-profile window on the device is given up (the retry loads it again), and the image is unchanged."""
+    range-profile window on the device is given up (the retry loads it again), and the image is unchanged. The fourth
+    and fifth attempts both give it up, so the window is loaded once more, or twice where the other prefetch thread's
+    patch loads it between them (both happen: an H100 suite of the 1.0 gate loaded it three times)."""
     import cupy as cp
     from fastsar import stripmap as sm, patches as pt
     p = sm.make_params(squint_deg=0.0)
@@ -254,7 +256,7 @@ def test_gather_retry_drops_window(monkeypatch):
     moves_r = pt._Timer.acc.get('form_mosaic: profile window moves (count)')
     print(f'gather retried after {len(fails)} failures: window loads {moves} without, {moves_r} with the retry; '
           f'identical {np.array_equal(img_r, img_res)}')
-    assert len(fails) == 5 and np.array_equal(img_r, img_res) and moves == 1 and moves_r == 2
+    assert len(fails) == 5 and np.array_equal(img_r, img_res) and moves == 1 and moves_r in (2, 3)
 
 
 def test_staging_reuse(monkeypatch):
