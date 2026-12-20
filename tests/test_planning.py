@@ -4,7 +4,8 @@
                                counts, the compile-cost trade-off, and its time for thousands of distinct lengths
   memory (CUDA sizing)         full_speed('cuda') is the least free memory at which ffbp_cuda's sizing (streaming
                                threshold, group size, image) runs at full speed, for float32 and float16 storage
-  memory (TPU sizing)          _jax_group from the device's limit, not its free memory; full_speed('tpu')
+  memory (TPU sizing)          _jax_group from the device's limit, not its free memory; full_speed('tpu'); the need's
+                               history part is the program's planes as laid out (dense and banded pulse filters)
   TPU memory limit             a history whose planes and one first-level child exceed the device's limit (patched)
                                raises MemoryError when the tpu former is built, before a program is compiled or an
                                array uploaded, through ImageFormer, form_image, form_cphd and process_cphd; the mosaic's
@@ -141,23 +142,55 @@ def test_cuda_sizing():
 TPU_PLAN = fake_plan(74203, 17282, 2200, 9300, 64, 20000, 20000)
 
 
-def test_tpu_sizing(monkeypatch):
+def test_tpu_sizing(small, monkeypatch):
     print('\nTPU memory model (api._jax_group, memory.full_speed)')
     bad = []
-    plan = TPU_PLAN
-    need = fmem.full_speed(plan, 17282, 'tpu')[0]
+    fj = fastsar.ImageFormer(*small.args, backend='jax')
+    plan, K = fj._plan, fj._Kf
+    need = fmem.full_speed(plan, K, 'tpu')[0]
     with monkeypatch.context() as mp:
         mp.setattr(fmem, 'device_available', lambda b: (_ for _ in ()).throw(AssertionError('sized from the free memory')))
         mp.setattr(fmem, 'tpu_capacity', lambda: need * 1.0001)
-        g_full = api._jax_group(plan, 17282)
-        mp.setattr(fmem, 'tpu_capacity', lambda: need * 0.98)
-        g_short = api._jax_group(plan, 17282)
-        mp.setattr(fmem, 'tpu_capacity', lambda: 1e9)
-        g_none = api._jax_group(plan, 17282)
-    print(f'  (full speed needs {need / 1e9:.1f} GB; groups at that limit {g_full}, 2% below {g_short}, at 1 GB {g_none})')
+        g_full = api._jax_group(plan, K)
+        mp.setattr(fmem, 'tpu_capacity', lambda: need * (1 - 1e-6))
+        g_short = api._jax_group(plan, K)
+        mp.setattr(fmem, 'tpu_capacity', lambda: 1e6)
+        g_none = api._jax_group(plan, K)
+    print(f'  (full speed needs {need / 1e9:.3f} GB; groups at that limit {g_full}, just below {g_short}, at 1 MB {g_none})')
     check(bad, 'groups of TPU_GROUP at the full-speed limit', abs(g_full - fmem.TPU_GROUP), 0)
     check(bad, 'smaller groups below it', float(g_short >= fmem.TPU_GROUP), 0)
     check(bad, 'groups of 1 when nothing fits', abs(g_none - 1), 0)
+    n4, n2 = fmem.tpu_need(plan, K, 4), fmem.tpu_need(plan, K, 2)
+    check(bad, 'full speed is the need of groups of TPU_GROUP', abs(need - n4['total']), 0)
+    check(bad, 'a smaller group has smaller first-level temporaries', float(n2['first_level'] >= n4['first_level']), 0)
+    check(bad, 'and needs no more in all', float(n2['total'] > n4['total']), 0)
+    done(bad)
+
+
+def test_tpu_need_is_the_layout(small, monkeypatch):
+    """memory.tpu_need counts the history's planes as make_ffbp lays them out on the device (form.layout: rows by
+    padded columns), for a dense and a banded first-level pulse filter (the banded one holds the pulses up to the last
+    one's block, not the filter's blocks after it); 1.0.0's first candidates counted 1.2 times the bare planes."""
+    print('\nTPU memory model: the history part is the program\'s planes')
+    bad = []
+    monkeypatch.setenv('FFBP_FORCE_TPU_KERNELS', '1')
+    fj = fastsar.ImageFormer(*small.args, backend='jax')
+    plan, K = fj._plan, fj._Kf
+    for name, rule in (('dense', ffbp2.dense_pulse_filter), ('banded', lambda lv: False)):
+        with monkeypatch.context() as mp:
+            mp.setattr(ffbp2, 'dense_pulse_filter', rule)
+            for ng in (1, 2, 4):
+                fn = ffbp2.make_ffbp('fp32_high', plan, 'pallas2', 1 << 26, 'direct', pallas_pb=256, pallas_nc=8, pallas_ng=ng)
+                lay = fn.layout
+                n = fmem.tpu_need(plan, K, ng)
+                planes = 8.0 * lay['Pp'] * lay['Kpad']
+                print(f'  {name} pulse filter, groups of {ng}: layout {lay["Pp"]} x {lay["Kpad"]} = {planes / 1e6:.2f} MB, '
+                      f'need history {n["history"] / 1e6:.2f} MB, first level {n["first_level"] / 1e6:.2f} MB, total '
+                      f'{n["total"] / 1e6:.1f} MB (bare planes {8.0 * plan["levels"][0]["P"] * K / 1e6:.2f} MB)')
+                check(bad, f'{name}, groups of {ng}: the need\'s history is the layout\'s planes', abs(n['history'] - planes), 0)
+                check(bad, f'{name}, groups of {ng}: the total holds the parts',
+                      abs(n['total'] - (n['history'] + n['arrays'] + max(n['first_level'], n['later_levels']) + n['image']
+                                        + n['reserve'])), 1.0)
     done(bad)
 
 
@@ -190,10 +223,11 @@ def test_tpu_memory_limit(small, tpu_calls, monkeypatch):
     bad = []
     # the tpu former's plan is the jax former's (the same tile and levels; no range gate off cuda)
     fj = fastsar.ImageFormer(*small.args, backend='jax')
-    need = fmem.tpu_history_bytes(fj._plan, fj._Kf) + fmem.TPU_FIXED + fmem.child_bytes(fj._plan, 'tpu')
+    need = fmem.tpu_need(fj._plan, fj._Kf, 1)['total']
     tpu_calls.clear()
-    for cap, refused in ((need * (1 - 1e-9), True), (1e9, True), (need, False), (16e9, False)):
+    for cap, refused in ((need * (1 - 1e-9), True), (need / 2, True), (need, False), (16e9, False)):
         monkeypatch.setattr(fmem, 'tpu_capacity', lambda cap=cap: cap)
+        monkeypatch.setattr(api, '_JAX_PROGRAMS', {})            # (each limit builds its own program)
         del tpu_calls[:]
         try:
             with warnings.catch_warnings():
@@ -214,7 +248,7 @@ def test_tpu_memory_limit(small, tpu_calls, monkeypatch):
             check(bad, '  a former that fits builds its program',
                   float('make_ffbp' not in tpu_calls or f.backend != 'tpu'), 0)
     # the jax backend streams what does not fit: the limit does not apply to it
-    monkeypatch.setattr(fmem, 'tpu_capacity', lambda: 1e9)
+    monkeypatch.setattr(fmem, 'tpu_capacity', lambda: 1e8)
     try:
         fastsar.ImageFormer(*small.args, backend='jax')
         r = 'built'
@@ -229,7 +263,7 @@ def test_tpu_memory_limit_entry_points(small, tpu_calls, monkeypatch, tmp_path):
     put on the device; a mosaic's patches (form_cphd of a moving beam) are formed by formers that take it as well."""
     print('\nthe tpu memory limit through the public calls')
     bad = []
-    monkeypatch.setattr(fmem, 'tpu_capacity', lambda: 1e9)            # under memory.TPU_FIXED alone: nothing fits
+    monkeypatch.setattr(fmem, 'tpu_capacity', lambda: 1e8)            # under memory.TPU_RESERVE alone: nothing fits
     path = str(tmp_path / 'spot.cphd')
     sim.write_cphd(path, small.col, small.S, 40.79, -77.86, 351.0, scene=40.0)
     for name, run in (('form_image', lambda: fastsar.form_image(small.S, *small.args[:3], *small.args[4:],

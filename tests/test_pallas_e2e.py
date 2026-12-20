@@ -126,6 +126,90 @@ def test_vmem_retry(scene, monkeypatch):
     assert e < -80
 
 
+def test_vmem_retry_segments(scene, monkeypatch):
+    """A level kernel whose band's block of the decimation matrix alone exceeds the vector memory (simulated: an
+    unsegmented first-level band raises at any pulse block, as a Capella spotlight's 29,952 by 512 block did on a v6e
+    at 4,096 pixels) is retried with smaller pulse blocks down to the smallest, then with the range line cut into
+    segments (a MemoryWarning saying so, the cap kept for the plan) and pulse blocks from the largest again; the image
+    is the jax backend's."""
+    import jax
+    import fastsar
+    from fastsar import api, sim as fsim
+    col = fsim.make_collect(res=0.5, scene=60.0, r0=5e3)
+    S = scene[0]
+    seen = []
+    k3 = pallas_ffbp.fused_rotate_dec_k3
+
+    def tight(*a, **k):
+        band = a[4]
+        seen.append((k['pb'], band['ns']))
+        if band['K'] == big[0] and band['ns'] == 1:
+            raise jax.errors.JaxRuntimeError('RESOURCE_EXHAUSTED: XLA:TPU compile permanent error. Ran out of memory in '
+                                             'memory space vmem. Used 185.82M of 127.94M vmem.')
+        return k3(*a, **k)
+
+    big = [None]
+    monkeypatch.setattr(pallas_ffbp, 'fused_rotate_dec_k3', tight)
+    monkeypatch.setattr(api, '_WIN_CAPS', {})
+    monkeypatch.setattr(api, '_SEG_CAPS', {})
+    monkeypatch.setattr(api, '_JAX_PROGRAMS', {})          # (programs of the same plan, traced by earlier tests)
+    f = fastsar.ImageFormer(col.ant, col.fmin, col.df, S.shape[1], 128, 128, 0.5, 0.5, backend='tpu')
+    lv0 = f._plan['levels'][0]
+    band0 = f._fn.stages['bands'][(lv0['P'], lv0['K'], lv0['Dk'])]
+    assert band0['nb'] == 1 and band0['ns'] == 1
+    big[0] = band0['K']
+    with pytest.warns(UserWarning, match='segments') as rec:
+        img = f(S)
+    msgs = [str(w.message) for w in rec]
+    cap = min(api._SEG_FIRST, band0['win'] * band0['kob'] // 2)
+    band1 = f._fn.stages['bands'][(lv0['P'], lv0['K'], lv0['Dk'])]
+    print(f'  {len(msgs)} warnings; first-level band {band0["win"]} x {band0["kob"]} -> {band1["ns"]} segments of '
+          f'{band1["seg"]} (cap {cap}); kernel calls (pulse block, segments) {seen}')
+    assert sum('pulse blocks of at most' in m for m in msgs) >= 1 and sum('segments' in m for m in msgs) == 1
+    assert list(api._SEG_CAPS.values()) == [cap] and f._fn.stages['seg_cap'] == cap and not api._WIN_CAPS
+    assert band1['ns'] > 1 and band1['seg'] * band1['kob'] <= cap
+    ref = fastsar.ImageFormer(col.ant, col.fmin, col.df, S.shape[1], 128, 128, 0.5, 0.5, backend='jax')(S)
+    e = 10 * np.log10(np.sum(np.abs(img - ref) ** 2) / np.sum(np.abs(ref) ** 2))
+    print(f'  vmem retry with segments: image vs jax backend {e:.1f} dB')
+    assert e < -80
+
+
+@pytest.mark.parametrize('pol', ['fp32_high', 'fp32_fast'])
+def test_banded_first_level_holds_its_pulses(scene, pol, monkeypatch):
+    """A first level with a banded pulse filter (the long-aperture form, forced here) holds the history's rows up to its
+    last pulse's block on the device, not the filter's blocks of zeros after it, which the level kernel writes itself:
+    form.layout's rows are the pulses and the filter's leading zeros rounded to the pulse block, fewer than the
+    kernel's output rows, and memory.tpu_need counts those planes. The image equals, bit for bit, the one of the
+    layout that held every row (1.0.0's first candidates')."""
+    from fastsar import memory as fmem
+    S, plan, coll = scene
+    monkeypatch.setattr(ffbp2, 'dense_pulse_filter', lambda lv: False)
+    lv0 = plan['levels'][0]
+    kw = dict(pallas_pb=128, pallas_nc=4, pallas_ng=2)
+    imgs, lays = {}, {}
+    real = ffbp2.tpu_first_level
+    for name in ('rows', 'all'):
+        with monkeypatch.context() as mp:
+            if name == 'all':                     # the old layout: the history holds the kernel's rows
+                mp.setattr(ffbp2, 'tpu_first_level', lambda *a, **k: dict(real(*a, **k), rows=real(*a, **k)['out']))
+            static = ffbp2.static_arrays(pol, plan, 'pallas2')
+            arrs = ffbp2.device_arrays(pol, plan, coll, static)
+            fn = ffbp2.make_ffbp(pol, plan, 'pallas2', 1 << 24, 'direct', **kw)
+            hre, him, _ = ffbp2.prepare(pol, S)
+            re, im = fn(*fn.pad(hre, him), arrs)
+            imgs[name], lays[name] = np.asarray(re) + 1j * np.asarray(im), fn.layout
+    first = real(plan, 2, pallas_pb=128, pallas_nc=4)
+    bf = ffbp2.banded_fir(lv0['fir_p'], lv0['Dp'], lv0['P'])
+    pb = first['pb']
+    print(f'  {pol}: {lv0["P"]} pulses, Dp {lv0["Dp"]}, front {first["front"]}: history rows {lays["rows"]["Pp"]} '
+          f'(1.0.0: {lays["all"]["Pp"]}), kernel rows {first["out"]}, banded blocks {bf["nb"]} x {bf["block"]}')
+    assert first['banded'] and lays['rows']['Pp'] == -(-(lv0['P'] + bf['pl']) // pb) * pb == first['rows']
+    assert first['rows'] < first['out'] == lays['all']['Pp'] == -(-max(lv0['P'] + bf['pl'], bf['nb'] * bf['block']) // pb) * pb
+    assert np.array_equal(imgs['rows'], imgs['all'])
+    need = fmem.tpu_need(plan, lv0['K'], 2, )
+    assert need['history'] == 8.0 * first['rows'] * first['band']['Kpad']
+
+
 def test_upload_memory_error(scene, monkeypatch):
     """A device out of memory during the upload raises MemoryError whatever class the runtime used (a TPU buffer
     allocation that failed surfaced as a ValueError carrying RESOURCE_EXHAUSTED)."""
