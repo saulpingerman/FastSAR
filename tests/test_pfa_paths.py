@@ -98,6 +98,7 @@ def test_auto_takes_the_host_on_a_tpu_host(scene, monkeypatch, request):
         rt = types.SimpleNamespace(getDeviceCount=lambda: 1)
         mp.setitem(sys.modules, 'cupy', types.SimpleNamespace(cuda=types.SimpleNamespace(runtime=rt)))
         mp.setattr(quick, '_NO_GPU', [])
+        mp.setattr(quick, '_GPU_CLASS', ['default'])                # the AUTO_ constants on any machine
         # the CUDA stages have run in this process; then a process's first call, CuPy imported
         for started, start in (({'cols': None}, 0.0), ({}, quick.AUTO_CUDA_START_IMPORTED)):
             mp.setattr(quick, '_CUDA', started)

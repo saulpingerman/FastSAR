@@ -55,7 +55,8 @@ a transform is one CUDA kernel, the transforms take lengths cuFFT ships compiled
 picture compiles one), and every stage works in blocks sized from the device's free memory; the arrays that do
 not fit stay on the host and cross in blocks by the same link. 'jax' and 'tpu' (quick_jax.py): compiled programs over blocks of one shape, in float32 with every
 complex array as two planes. 'auto': the path that ends the quick look soonest, by a model of each path's time
-from the cut's work and of a device's start (the AUTO_ constants below).
+from the cut's work and of a device's start (the AUTO_ constants below, and AUTO_BY_GPU's on the GPUs measured on
+their own machines).
 
 A moving-beam collection (stripmap, sliding spotlight) is refused: polar format assumes one scene reference point,
 and a moving beam's azimuth resolution is set per pixel by the processed Doppler band, not by a run of pulses, so
@@ -63,6 +64,7 @@ the cut above does not apply. process_cphd forms those.
 """
 import math
 import os
+import re
 import stat
 import threading
 import time
@@ -87,31 +89,35 @@ PHASES = 2048                 # fractional positions per sample in the host kern
 READS = {'lanczos': ('lanczos', LANCZOS, OVERSAMPLE), 'kaiser': ('kaiser', 8, OVERSAMPLE)}
 READ_KAISER = 6.0
 # backend='auto' takes the path that ends a cut's quick look soonest, from the file to the picture, by a model of
-# each path's seconds fitted to quick looks measured on a workstation (an RTX PRO 6000 Blackwell beside 8 threads of
-# a Threadripper PRO 7965WX, the files in the page cache; a Capella spotlight's cuts of 1.1e5 to 4.5e8 samples, as
-# an FX file and with the same pulses rewritten as TOA; fresh processes, three calls each; results/fix100_perf of
-# sar-accel-study):
-#   host:  AUTO_HOST_BASE + (AUTO_HOST_SAMPLE x samples + AUTO_HOST_TOA x vectors) x (8 / workers) ** 0.6
-#   GPU:   AUTO_CUDA_BASE + AUTO_CUDA_SAMPLE x samples + AUTO_CUDA_TOA x vectors, plus the device's start
+# each path's seconds fitted to quick looks measured on the machine (fresh processes, three calls each, the files in
+# the page cache; a Capella spotlight's cuts of 1.1e5 to 4.5e8 samples, as an FX file and with the same pulses
+# rewritten as TOA; results/fix100_perf and results/int100/gate of sar-accel-study):
+#   host:  HOST_BASE + HOST_SAMPLE x samples x (THREADS / w) ** THREAD_EXPONENT
+#                    + HOST_TOA x vectors x (THREADS / w) ** THREAD_EXPONENT_TOA
+#   GPU:   CUDA_BASE + CUDA_SAMPLE x samples + CUDA_TOA x vectors, plus the device's start
 # samples: the cut's pulses by its samples, which the read and the stages take; vectors: for a time-of-arrival file,
 # the samples of the cut's whole vectors, which its read converts and transforms (on the host, or on the GPU, which
-# converts the file's samples itself), 0 for a frequency-domain file. workers: the host stages' threads
-# (_workers), taken as 8 above 8: between 4 and 8 the host's time went as the workers to the power -0.6, and the
-# model is not extrapolated beyond the cores measured (a larger host is faster than it says, and the GPU is then
-# taken a little early).
-# The device's start, what a process's first GPU quick look costs beyond a first look on the host (0.11 s more than
-# a later look): AUTO_CUDA_START where CuPy is not yet imported (0.48 s more than a later look: CuPy's import 0.10 s,
-# the driver 0.06 s, the context 0.11 s, the kernels and the cuFFT library 0.02 s, the first pinned buffers and
-# reads), AUTO_CUDA_START_IMPORTED where it is (0.38 s), and nothing once the quick look's CUDA stages have run
+# converts the file's samples itself), 0 for a frequency-domain file. THREADS: the threads of the fit; w: the host
+# stages' threads (_workers), taken as THREADS_MAX above THREADS_MAX, the most threads measured on that class of
+# machine: the model is not extrapolated beyond them (a larger host is faster than it says, and the GPU is then
+# taken a little early). Below THREADS the same powers apply. The stages' work and the whole vectors' read scale
+# apart: on the L4's machines, between 4 and 32 vCPUs, as the threads to the powers -0.86 and -0.53.
+# The device's start, what a process's first GPU quick look costs beyond a first look on the host: CUDA_START where
+# CuPy is not yet imported, CUDA_START_IMPORTED where it is, and nothing once the quick look's CUDA stages have run
 # (_CUDA). Each look goes where it ends sooner, by itself: a process that has not started the GPU takes it only for a
 # cut whose host time exceeds the GPU's by the start, and once the GPU has started every cut that it forms faster.
-# On the 14 cuts measured, as a process's first look (CuPy imported or not) and as a later one, the model took the
-# faster path every time (42 of 42). The rule of 0.5.0 (the GPU from 5e5 samples, and before the process had started
-# it from 1e8, counting a TOA cut by its whole vectors) took the slower one 6 times, up to 0.36 s slower (an FX cut
-# of 7.3e7 samples as a first look with CuPy imported: 0.81 s on the host, 0.45 s on the GPU); and a process that
-# had not started the GPU kept every later cut below 1e8 on the host (a TOA cut of 5.7e7 samples of whole vectors:
-# 0.135 s a look there, 0.044 s on the started GPU). Another machine's host scales with its cores' speed and its start with
-# its disk and driver.
+#
+# The AUTO_ constants are the model of a workstation (an RTX PRO 6000 Blackwell beside 8 threads of a Threadripper PRO
+# 7965WX; between 4 and 8 threads the host's time went as the workers to the power -0.6, both terms), and of any
+# machine whose GPU is not a class of AUTO_BY_GPU. Its start: a first GPU look took 0.48 s more than a later one where
+# CuPy was not yet imported (CuPy's import 0.10 s, the driver 0.06 s, the context 0.11 s, the kernels and the cuFFT
+# library 0.02 s, the first pinned buffers and reads), 0.38 s where it was, and a first look on the host 0.11 s more
+# than a later one. On the 14 cuts measured, as a process's first look (CuPy imported or not) and as a later one, the
+# model took the faster path every time (42 of 42). The rule of 0.5.0 (the GPU from 5e5 samples, and before the
+# process had started it from 1e8, counting a TOA cut by its whole vectors) took the slower one 6 times, up to 0.36 s
+# slower (an FX cut of 7.3e7 samples as a first look with CuPy imported: 0.81 s on the host, 0.45 s on the GPU); and a
+# process that had not started the GPU kept every later cut below 1e8 on the host (a TOA cut of 5.7e7 samples of whole
+# vectors: 0.135 s a look there, 0.044 s on the started GPU).
 AUTO_HOST_BASE = 0.046
 AUTO_HOST_SAMPLE = 8.4e-9
 AUTO_HOST_TOA = 1.46e-9
@@ -120,6 +126,48 @@ AUTO_CUDA_SAMPLE = 3.5e-10
 AUTO_CUDA_TOA = 3.1e-10
 AUTO_CUDA_START = 0.37
 AUTO_CUDA_START_IMPORTED = 0.27
+AUTO_THREADS = 8
+AUTO_THREADS_MAX = 8
+AUTO_THREAD_EXPONENT = 0.6
+AUTO_THREAD_EXPONENT_TOA = 0.6
+# The same cuts measured on the cloud machines of the 1.0 release records, with the constants fitted
+# on each machine as the workstation's were (least squares of the later looks at the machine's threads; the starts
+# the medians over the cuts of the first look's excess over a later one, less the host's own). A cloud host is not
+# the workstation's: with the AUTO_ constants the H100 machine's 26 threads, counted as 8, made its host look slow
+# (a TOA cut of 2,048 pixels went to the GPU as a first look, 0.73 s against 0.59 s on the host), and the L4
+# machine's host is about 4 times slower a thread than the model's (4 of its 41 cases stayed on the host where the
+# GPU was faster by 0.07 to 0.71 s). With its own constants each took the faster path in every case. The classes:
+#   'A100'  a2-ultragpu-1g (A100 SXM4 80 GB beside 12 vCPUs of a Cascade Lake), for every A100;
+#   'H100'  a3-highgpu-1g (H100 SXM 80 GB beside 26 vCPUs of a Sapphire Rapids), for the SXM, PCIe and NVL cards
+#           (the PCIe and NVL cards not measured: the H100 machine's choices stay the same with the GPU's terms up
+#           to 2.5 times those fitted, the host's terms being far larger);
+#   'L4'    g2-standard-4 (4 vCPUs of a Cascade Lake) and g2-standard-32 (32 vCPUs): the host's terms fitted on
+#           both at once, at 4 threads with a power for each term; the GPU's and the start g2-standard-4's. Without
+#           the host's scaling (taken as at 4 vCPUs) the g2-standard-32 machine took the GPU in 6 of its 40 cases
+#           where its host was faster.
+# The A100 and H100 machines were measured at one count of threads; below it their hosts scale with the L4
+# machines' powers (cloud vCPUs, as theirs), and the model is not extrapolated above it.
+# The class is the GPU model the NVIDIA driver names in /proc/driver/nvidia/gpus/*/information (_gpu_class), read
+# once, without importing CuPy or calling the driver (they cost more than a small quick look); a machine without that
+# file (not Linux, no NVIDIA driver), with another model or with GPUs of two classes takes the AUTO_ constants.
+AUTO_BY_GPU = {
+    'A100': dict(HOST_BASE=0.048, HOST_SAMPLE=1.91e-8, HOST_TOA=2.64e-9, CUDA_BASE=0.047, CUDA_SAMPLE=5.5e-10,
+                 CUDA_TOA=5.9e-10, CUDA_START=0.67, CUDA_START_IMPORTED=0.48, THREADS=12, THREADS_MAX=12,
+                 THREAD_EXPONENT=0.86, THREAD_EXPONENT_TOA=0.53),
+    'H100': dict(HOST_BASE=0.050, HOST_SAMPLE=6.5e-9, HOST_TOA=9.9e-10, CUDA_BASE=0.029, CUDA_SAMPLE=2.9e-10,
+                 CUDA_TOA=2.7e-10, CUDA_START=0.46, CUDA_START_IMPORTED=0.34, THREADS=26, THREADS_MAX=26,
+                 THREAD_EXPONENT=0.86, THREAD_EXPONENT_TOA=0.53),
+    'L4': dict(HOST_BASE=0.054, HOST_SAMPLE=5.31e-8, HOST_TOA=5.86e-9, CUDA_BASE=0.051, CUDA_SAMPLE=1.31e-9,
+               CUDA_TOA=7.2e-10, CUDA_START=0.65, CUDA_START_IMPORTED=0.31, THREADS=4, THREADS_MAX=32,
+               THREAD_EXPONENT=0.86, THREAD_EXPONENT_TOA=0.53),
+}
+_AUTO_KEYS = ('HOST_BASE', 'HOST_SAMPLE', 'HOST_TOA', 'CUDA_BASE', 'CUDA_SAMPLE', 'CUDA_TOA', 'CUDA_START',
+              'CUDA_START_IMPORTED', 'THREADS', 'THREADS_MAX', 'THREAD_EXPONENT', 'THREAD_EXPONENT_TOA')
+# a class by the model's name: A100 and H100 in any form (A100-SXM4-80GB, A100 80GB PCIe, H100 80GB HBM3, H100 NVL),
+# L4 alone (not L40 or L40S)
+_GPU_NAMES = (('A100', re.compile(r'\bA100\b')), ('H100', re.compile(r'\bH100\b')), ('L4', re.compile(r'\bL4\b')))
+_GPU_INFO = '/proc/driver/nvidia/gpus'
+_GPU_CLASS = []             # this machine's class (_gpu_class), found once
 _NO_GPU = []                # CuPy found without a device (_auto): not asked again
 # On a TPU host the C++ polar format on the host's cores is taken below this size and the device from it on.
 # Measured on a v6e VM (44 vCPUs) at 2.2e8 samples, the Panama image from the arrays in memory: 1.28 s on the cores,
@@ -2650,14 +2698,48 @@ def _cut_work(plan):
     return n * (plan['samples'][1] - plan['samples'][0]), vectors
 
 
+def _gpu_class():
+    """The class of AUTO_BY_GPU that this machine's NVIDIA GPUs belong to, by the model the driver names in
+    /proc/driver/nvidia/gpus/*/information (no import of CuPy, no call to the driver); 'default' where there is no
+    such file, a GPU of another model, or GPUs of two classes. Found once in a process."""
+    if not _GPU_CLASS:
+        found = set()
+        try:
+            for gpu in sorted(os.listdir(_GPU_INFO)):
+                model = ''
+                with open(os.path.join(_GPU_INFO, gpu, 'information')) as fh:
+                    for line in fh:
+                        if line.startswith('Model:'):
+                            model = line.split(':', 1)[1].strip()
+                            break
+                found.add(next((c for c, name in _GPU_NAMES if name.search(model)), 'default'))
+        except OSError:
+            found = set()
+        _GPU_CLASS.append(found.pop() if len(found) == 1 else 'default')
+    return _GPU_CLASS[0]
+
+
+def _auto_constants():
+    """(class, constants) of the model on this machine: AUTO_BY_GPU's entry for its GPU's class (_gpu_class), else
+    'default' and the AUTO_ constants (read at the call), as a dict keyed as the table is."""
+    c = _gpu_class()
+    if c in AUTO_BY_GPU:
+        return c, dict(AUTO_BY_GPU[c])
+    g = globals()
+    return 'default', {k: g['AUTO_' + k] for k in _AUTO_KEYS}
+
+
 def _seconds(samples, vectors=0):
-    """The model's seconds of a cut's quick look (the AUTO_ constants above): (host, warm GPU, the GPU's start in
-    this process)."""
-    w = min(_workers(), 8)
-    host = AUTO_HOST_BASE + (AUTO_HOST_SAMPLE * samples + AUTO_HOST_TOA * vectors) * (8.0 / w) ** 0.6
-    gpu = AUTO_CUDA_BASE + AUTO_CUDA_SAMPLE * samples + AUTO_CUDA_TOA * vectors
+    """The model's seconds of a cut's quick look (the constants of this machine, _auto_constants): (host, warm GPU,
+    the GPU's start in this process). The host's per-sample terms are scaled from the fit's threads to the
+    workers', these taken as the class's THREADS_MAX above it."""
+    _, k = _auto_constants()
+    w = min(_workers(), k['THREADS_MAX'])
+    host = (k['HOST_BASE'] + k['HOST_SAMPLE'] * samples * (k['THREADS'] / w) ** k['THREAD_EXPONENT']
+            + k['HOST_TOA'] * vectors * (k['THREADS'] / w) ** k['THREAD_EXPONENT_TOA'])
+    gpu = k['CUDA_BASE'] + k['CUDA_SAMPLE'] * samples + k['CUDA_TOA'] * vectors
     import sys
-    start = 0.0 if _CUDA else AUTO_CUDA_START_IMPORTED if 'cupy' in sys.modules else AUTO_CUDA_START
+    start = 0.0 if _CUDA else k['CUDA_START_IMPORTED'] if 'cupy' in sys.modules else k['CUDA_START']
     return host, gpu, start
 
 
@@ -2742,10 +2824,10 @@ def quicklook(cphd, output=None, *, size=2048, resolution=None, correct=True, re
     backend: 'auto', 'cpu', 'cuda', 'jax' or 'tpu', each with polar format's stages written for it (the jax and
         tpu backends form by the factorized former instead with FASTSAR_QUICKLOOK_JAX=ffbp, where correct does not
         apply). 'auto'
-        takes the path that ends the quick look soonest by a model of each one's time (the AUTO_ constants): the
-        CPU for a small cut (no device is started), a GPU where the model puts it first, with its start counted in
-        a process that has not started it (a time-of-arrival file's cut counts the transforms of its whole
-        vectors), a TPU from AUTO_TPU_SAMPLES on.
+        takes the path that ends the quick look soonest by a model of each one's time (the AUTO_ constants, or
+        quick.AUTO_BY_GPU's on an A100, H100 or L4): the CPU for a small cut (no device is started), a GPU where
+        the model puts it first, with its start counted in a process that has not started it (a time-of-arrival
+        file's cut counts the transforms of its whole vectors), a TPU from AUTO_TPU_SAMPLES on.
     weighting: 'taylor' (nbar 4, 35 dB, along frequency and along pulses: the default) or 'uniform'.
     looks: n, or (sub-apertures, sub-bands): the picture is the mean power of that many images of the same pixels
         and resolution, formed from runs of pulses and of samples side by side (n by n for one number), for less
