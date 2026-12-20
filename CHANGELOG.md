@@ -21,7 +21,12 @@ was published on PyPI.
 - Polar format with its wavefront curvature corrected: `form_image(..., algorithm='pfa', pfa_subimages=...)` forms
   the picture in tiles, each about its own center, and blends them at their seams
   ([algorithms.md](docs/algorithms.md#subimages-curvature-correction)). `'auto'` takes the fewest tiles that hold
-  the residual curvature at every tile's worst corner to -48 dB; a count `k` or a pair `(kx, ky)` sets the layout.
+  the residual curvature along every tile's edges to -48 dB, with windows inside the pulse train's unambiguous
+  azimuth extent; a count `k` or a pair `(kx, ky)` sets the layout. Every tile, a lone one too, is formed on a
+  window 128 pixels wider than its part on each side, which brings the sidelobes of the scene beyond the part to
+  its edges: on the 1,024 pixels (170 m) of the North Dakota Umbra spotlight's grid in the release checks the one
+  tile of `'auto'` comes within -54.1 dB of exact backprojection, the amplitude ratio to 0.055 dB and the phase to
+  0.08 degrees (formed on the grid alone: -47.9 dB and 0.137 dB, short of the grade).
   On the Umbra Panama collection the 5 by 3 tiles of `'auto'` come within -54.7 dB of the float64 reference
   (a single picture: -33.7 dB) and within the interferometric grade, the brightest scatterers' phase to
   0.27 degrees and the amplitude ratio to 0.048 dB (99th percentiles), in 0.75 of the time factorized

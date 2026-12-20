@@ -771,6 +771,16 @@ to the host and blending them. The first call compiles for 13 s, once for all th
 North Dakota the `cpu` backend's tiles weight and transform the history themselves: its range profiles (8.6 GB)
 would take more than a quarter of the memory the process had.
 
+On the release checks' smaller grids `'auto'` forms one tile, whose window is 256 pixels wider than the grid along
+each axis ([precision.md](precision.md#polar-format-with-subimages) gives why and what it gains). Against the same
+tile formed on the grid alone, the median of three warm calls interleaved with it, on 12 CPU threads of the same
+workstation and on its GPU: North Dakota's 1,024 pixels from 9,044 pulses of 120,736 samples, 1.13 against 1.09 s
+and 0.59 against 0.54 s; the Myra Umbra spotlight's 1,024 pixels from 9,127 by 9,375, 0.175 against 0.152 s and
+0.072 against 0.063 s; a Capella spotlight's 2,048 pixels from 43,485 by 29,162, 1.14 against 1.08 s and 0.63
+against 0.61 s; another's from 39,143 by 12,802, 0.64 against 0.57 s and 0.31 against 0.28 s. The choice of the
+layout takes the residual at 32 points along each part's edges: 0.10 s on Panama, 0.04 s on North Dakota's tasked
+grid and 0.01 s on these.
+
 On a TPU the tiles run as on the `jax` backend, with the TPU's transform lengths; this round has no TPU
 measurement. The single picture's stages took 1.39 to 1.49 s on a v6e ([On a TPU](#on-a-tpu)), 0.28 s of them in
 the range stage, which each tile repeats over the whole history.

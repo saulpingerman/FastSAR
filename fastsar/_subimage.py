@@ -9,10 +9,20 @@ scene in kx by ky tiles instead, each about its own center: the history is refer
 phase per sample that the range stage applies with the weights), the antenna positions are taken relative to it, so
 the raster, the displacement and the residual are all about that center, and the residual falls as the square of
 the tile's size. Each tile is quick's polar format of a window that reaches `margin` pixels beyond its part on every
-side; the parts meet at seams, where the two tiles on either side are blended over 2 `blend` pixels with weights
-that add to one (raised cosines), so that no step in the residual shows there. Every tile has the same size (the
-windows of the outer tiles reach beyond the scene and those pixels are dropped), so the backends plan and compile
-for one size, and the image keeps the whole picture's scale.
+side, a lone tile's too; the parts meet at seams, where the two tiles on either side are blended over 2 `blend`
+pixels with weights that add to one (raised cosines), so that no step in the residual shows there. Every tile has
+the same size (the windows of the outer tiles reach beyond the scene and those pixels are dropped), so the backends
+plan and compile for one size, and the image keeps the whole picture's scale.
+
+The margin lets the scene beyond a part reach the part's edges. Polar format's two gates pass a window and their
+own edges only, while backprojection's image of a pixel also holds the sidelobes of every scatterer along its row
+and column, which the Taylor window lets fall only as the distance (in power as its square, so that what the
+scatterers beyond a distance d leave at a pixel falls as 1 / d). Formed without a margin, the 1,024 pixels (170 m)
+of the North Dakota Umbra spotlight's grid in the release checks came within -38 dB of exact backprojection over
+their outer 32 pixels and -50 dB inside them, and missed the interferometric grade by the edges (amplitude p99
+0.137 dB); with 128 pixels of margin, -48 and -55 dB (-54.1 dB, 0.055 dB). For the same reason more tiles do not
+help a small picture: every part of 2 by 2 to 4 by 4 tiles there lies within 128 to 384 pixels of its window's
+edges (-49.3 to -46.8 dB).
 
 Every tile reads the whole history, so the range stage runs kx ky times over it. On the cpu and cuda backends the
 tiles share range profiles made once (quick._shared_profiles, _cuda_shared_profiles: the history weighted along
@@ -23,10 +33,15 @@ the host's free memory, RESIDENT of the device's), each tile weights the history
 weights (ql_weight_phase on the host). On the cuda backend the history and the profiles stay on the device for all
 the tiles (one upload through the page-locked link), and on the jax and tpu backends the history as two planes.
 
-'auto' takes the fewest tiles whose worst residual, quick._corner_error's estimate at the corners of the part a tile
-gives the image (with the blend) about the tile's center, is CURVATURE_DB or less; quick._corner_error measures the
-relative energy of the change the residual makes to a scatterer's weighted response, so this bounds the defocus at
-the worst pixel, well above the image's average.
+'auto' takes the fewest tiles whose worst residual on the edges of the part a tile gives the image (with the blend),
+about the tile's center, is CURVATURE_DB or less, of the layouts whose windows lie within the pulse train's
+unambiguous azimuth extent (api._pfa_unambiguous) where any do. The residual is quick._corner_error's estimate,
+the relative energy of the change the residual phase makes to a scatterer's weighted response (point_error), taken
+at EDGE_POINTS points along each edge: its loss grows as the fourth power of the distance from the center, so its
+worst lies on the edges, but not always at a corner. Broadside and near, where the residual's two quadratic terms
+have opposite signs, the corners of a 307 m picture 2.5 km away are at -48 dB and the middle of its edges at -36 dB
+(a scatterer there formed alone by one tile: -36.6 dB against exact backprojection). This bounds the defocus at the
+worst pixel, well above the image's average.
 """
 import math
 import time
@@ -34,13 +49,17 @@ import time
 import numpy as np
 
 C = 299792458.0
-CURVATURE_DB = -48.0      # the residual curvature 'auto' allows at a tile's worst corner (quick._corner_error)
-MARGIN = 128              # pixels a tile's window reaches beyond its part on every side
+CURVATURE_DB = -48.0      # the residual curvature 'auto' allows on a tile's part's edges (point_error)
+MARGIN = 128              # pixels a tile's window reaches beyond its part on every side, a lone tile's too
 BLEND = 16                # half the width of a seam's cross-fade, pixels
 MAX_TILES = 16            # tiles along an axis, at most
 SHARED = True             # the cpu backend's tiles gate range profiles made once (quick._shared_profiles)
 MIN_PART = 64             # pixels a tile's part takes along an axis, at least
 RESIDENT = 0.35           # the part of a device's memory the history may take to stay there for all the tiles
+EDGE_POINTS = 9           # points along each edge of a part at which 'auto' takes the residual, the corners among them
+# those points (sx, sy), as fractions of a part's extents about its center
+_EDGES = tuple(sorted({(float(sx), float(sy)) for v in np.linspace(-0.5, 0.5, EDGE_POINTS) for sx, sy in
+                       ((-0.5, v), (0.5, v), (v, -0.5), (v, 0.5))}))
 
 
 def tiles_arg(v):
@@ -65,9 +84,10 @@ def tiles_arg(v):
 def layout(n, k, margin=MARGIN):
     """k tiles along an axis of n pixels -> [(a, b, lo, hi)]: tile t gives the image pixels a .. b - 1 (the seams at
     round(n t / k)) and is formed on the window lo .. hi - 1, which is centered on its part, reaches margin pixels
-    beyond it and has the same width for every tile (it may reach beyond the scene)."""
+    beyond it on both sides and has the same width for every tile (it may reach beyond the scene, and a lone tile's
+    reaches margin pixels beyond it on both sides)."""
     e = np.round(np.linspace(0, n, k + 1)).astype(int)
-    w = int(np.diff(e).max()) + (2 * margin if k > 1 else 0)
+    w = int(np.diff(e).max()) + 2 * margin
     out = []
     for a, b in zip(e[:-1], e[1:]):
         lo = int(math.floor((a + b) / 2.0 - w / 2.0))
@@ -113,14 +133,48 @@ def ref_phase(ant, fmin, df, c):
     return -2.0 * fmin * dref / C, -2.0 * df * dref / C
 
 
-def residual(ant, fmin, df, K, nx, ny, spx, spy, e1, e2, kx, ky, window=True, margin=None, blend=None, which=None):
-    """The worst residual curvature of a layout, as quick._corner_error gives it (phase in radians, dB) at the
-    corners of the part each tile gives the image, its blend included, about the tile's center. which: the tiles
-    (ix, iy) to take, all of them when None. margin, blend: MARGIN and BLEND when None."""
+def point_error(ant, fmin, df, K, nx, ny, spx, spy, e1, e2, window=True, at=None):
+    """quick._corner_error's estimate (phase in radians, dB) at the worst of the points `at`, (sx, sy) fractions of
+    an nx by ny picture's extents about the center that ant is taken relative to (_EDGES when None), all of them at
+    once: the residual phase over 65 pulses by 9 frequencies of a scatterer there, less its weighted least-squares
+    part linear in the two wavenumbers (the displacement), and the relative energy of the change it makes to the
+    weighted point response with one complex gain fitted."""
     from . import quick
+    P = len(ant)
+    ip = np.unique(np.linspace(0, P - 1, min(P, 65)).round().astype(np.int64))
+    ik = np.unique(np.linspace(0, K - 1, min(K, 9)).round().astype(np.int64))
+    a = np.asarray(ant, np.float64)[ip]
+    R = np.linalg.norm(a, axis=1)
+    u = a / R[:, None]
+    k = 4 * np.pi * (fmin + df * ik) / C
+    w = np.ones((len(ip), len(ik)))
+    if window:
+        w = (quick._taylor(len(ip))[:, None] * quick._taylor(len(ik))[None, :]) ** 2
+    w = (w / w.sum()).ravel()
+    kx, ky = ((u @ e1)[:, None] * k).ravel(), ((u @ e2)[:, None] * k).ravel()
+    A = np.stack([np.ones(w.size), (kx - w @ kx) / np.ptp(kx), (ky - w @ ky) / np.ptp(ky)], 1)
+    fit = np.linalg.pinv(A * np.sqrt(w)[:, None]) * np.sqrt(w)
+    s = np.asarray(_EDGES if at is None else at, np.float64).reshape(-1, 2)
+    r = s[:, 0:1] * (nx * spx) * np.asarray(e1, np.float64) + s[:, 1:2] * (ny * spy) * np.asarray(e2, np.float64)
+    d = np.linalg.norm(a[None, :, :] - r[:, None, :], axis=2) - R[None, :] + r @ u.T          # [points, pulses]
+    phi = (d[:, :, None] * k[None, None, :]).reshape(len(r), -1)
+    left = phi - (phi @ fit.T) @ A.T
+    err = 1.0 - np.abs(np.exp(1j * left) @ w) ** 2
+    i = int(np.argmax(err))
+    db = float(10 * np.log10(max(err[i], 1e-12)))
+    return (float(np.abs(left[i]).max()), db) if db > -120.0 else (0.0, -120.0)
+
+
+def residual(ant, fmin, df, K, nx, ny, spx, spy, e1, e2, kx, ky, window=True, margin=None, blend=None, which=None,
+             stop=None):
+    """The worst residual curvature of a layout (phase in radians, dB; point_error) on the edges of the part each
+    tile gives the image, its blend included, about the tile's center (EDGE_POINTS along each edge, the corners among
+    them). which: the tiles (ix, iy) to take, in that order, all of them when None. stop: a level (dB) at which to
+    return as soon as one tile exceeds it. margin, blend: MARGIN and BLEND when None."""
     margin = MARGIN if margin is None else margin
     blend = BLEND if blend is None else blend
     e1, e2 = np.asarray(e1, np.float64), np.asarray(e2, np.float64)
+    ant = np.asarray(ant, np.float64)
     lx, ly = layout(nx, kx, margin), layout(ny, ky, margin)
     worst = (0.0, -200.0)
     for ix, iy in (which if which is not None else [(i, j) for i in range(kx) for j in range(ky)]):
@@ -128,21 +182,27 @@ def residual(ant, fmin, df, K, nx, ny, spx, spy, e1, e2, kx, ky, window=True, ma
         c = center(nx, ny, spx, spy, e1, e2, px, py)
         hx = max(px[1] - px[0] + (2 * blend if kx > 1 else 0), 2)
         hy = max(py[1] - py[0] + (2 * blend if ky > 1 else 0), 2)
-        worst = max(worst, quick._corner_error(np.asarray(ant, np.float64) - c, fmin, df, K, hx, hy, spx, spy,
-                                               e1, e2, window), key=lambda v: v[1])
+        worst = max(worst, point_error(ant - c, fmin, df, K, hx, hy, spx, spy, e1, e2, window), key=lambda v: v[1])
+        if stop is not None and worst[1] > stop:
+            break
     return worst
 
 
-def choose(ant, fmin, df, K, nx, ny, spx, spy, e1, e2, window=True, bound=CURVATURE_DB):
+def choose(ant, fmin, df, K, nx, ny, spx, spy, e1, e2, window=True, bound=CURVATURE_DB, extent=None):
     """pfa_subimages='auto': the layout (kx, ky) of the fewest tiles whose residual curvature is `bound` or less at
-    every tile (of those, the one with the least), and its residual (phase, dB); parts of MIN_PART pixels or more.
-    Where none reaches the bound, the most tiles the grid allows."""
+    every tile (of those, the one with the least), and its residual (phase, dB); parts of MIN_PART pixels or more,
+    and, where extent (the unambiguous azimuth extent along e1, m) is given and some layout's windows fit within it,
+    windows that do. Where none reaches the bound, the most tiles the grid allows."""
     def probe(kx, ky):           # the corner, edge and center tiles first; all of them for a candidate that passes
-        pick = sorted({(i, j) for i in (0, kx // 2, kx - 1) for j in (0, ky // 2, ky - 1)})
-        return residual(ant, fmin, df, K, nx, ny, spx, spy, e1, e2, kx, ky, window, which=pick)
+        pick = sorted({(i, j) for i in (0, kx // 2, kx - 1) for j in (0, ky // 2, ky - 1)},
+                      key=lambda t: -((t[0] in (0, kx - 1)) + (t[1] in (0, ky - 1))))          # the corners first
+        return residual(ant, fmin, df, K, nx, ny, spx, spy, e1, e2, kx, ky, window, which=pick, stop=bound)
     cands = sorted(((kx, ky) for kx in range(1, MAX_TILES + 1) for ky in range(1, MAX_TILES + 1)
                     if (kx == 1 or nx // kx >= MIN_PART) and (ky == 1 or ny // ky >= MIN_PART)),
                    key=lambda v: (v[0] * v[1], max(v)))
+    if extent is not None:
+        fit = [c for c in cands if (layout(nx, c[0])[0][3] - layout(nx, c[0])[0][2]) * spx <= extent]
+        cands = fit or cands
     i = 0
     while i < len(cands):
         n = cands[i][0] * cands[i][1]
@@ -152,7 +212,7 @@ def choose(ant, fmin, df, K, nx, ny, spx, spy, e1, e2, window=True, bound=CURVAT
         for kx, ky in group:
             r = probe(kx, ky)
             if r[1] <= bound:
-                r = residual(ant, fmin, df, K, nx, ny, spx, spy, e1, e2, kx, ky, window)
+                r = residual(ant, fmin, df, K, nx, ny, spx, spy, e1, e2, kx, ky, window, stop=bound)
                 if r[1] <= bound:
                     ok.append((r[1], (kx, ky), r))
         if ok:

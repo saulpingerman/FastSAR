@@ -7,7 +7,10 @@ residual reaches -37 dB at the corners: polar format about the scene's center le
 the bright scatterers and 0.34 dB of amplitude error, and the tiles of pfa_subimages='auto' bring both under the
 interferometric grade (the brightest 1 percent of the pixels within 2.3 degrees, the brighter half within 0.1 dB,
 99th percentiles) against exact backprojection of the same history. The seams between the tiles leave no step;
-the layout's blend weights add to one; the backends give the cpu backend's image; the options are checked.
+the layout's blend weights add to one; the backends give the cpu backend's image; the options are checked. On a
+small grid seen from orbit in clutter that continues past it, 'auto' keeps one tile, whose window reaches beyond
+the grid; 'auto' takes the residual on the parts' edges, where a near broadside collection has its worst; and it
+keeps the tiles' windows within the unambiguous azimuth extent.
 """
 import numpy as np
 import pytest
@@ -76,7 +79,7 @@ def form(scene, **kw):
 
 def test_grade_on_a_squinted_scene(scene):
     """The single picture, with either read, misses the grade by its residual curvature; 'auto' takes the fewest
-    tiles whose residual is under CURVATURE_DB at every tile's worst corner, and its image makes the grade with a
+    tiles whose residual is under CURVATURE_DB on every tile's part's edges, and its image makes the grade with a
     margin. More tiles than 'auto' gain little more."""
     col, S, grid, ref = scene
     released, read = grade(form(scene, backend='cpu'), ref), grade(form(scene, backend='cpu', pfa_read='kaiser'), ref)
@@ -154,6 +157,87 @@ def test_auto_and_residual():
         for ky in range(1, 5):
             if kx * ky < lay[0] * lay[1]:
                 assert _subimage.residual(col.ant, col.fmin, col.df, col.K, N, N, SP, SP, e1, e2, kx, ky)[1] > _subimage.CURVATURE_DB
+
+
+@pytest.fixture(scope='module')
+def far():
+    """A squinted spotlight seen from 600 km over a grid of 192 pixels (58 m) in clutter that continues 128 pixels
+    beyond it on every side, as a real scene continues past a grid: its residual curvature is negligible."""
+    pytest.importorskip('finufft')
+    n, sp, border = 192, 0.3, 128
+    scene = (n + 2 * border) * sp
+    col, e1, e2 = squinted(600e3, scene)
+    rng = np.random.default_rng(3)
+    nc = int(scene ** 2 / 2.0)
+    pos = rng.uniform(-scene / 2, scene / 2, (nc, 2))
+    amp = (rng.standard_normal(nc) + 1j * rng.standard_normal(nc)) / np.sqrt(2)
+    S = sim.simulate(col, pos[:, 0:1] * e1 + pos[:, 1:2] * e2, amp, nthreads=1).astype(np.complex64)
+    grid = dict(nx=n, ny=n, spx=sp, spy=sp, e1=tuple(e1), e2=tuple(e2))
+    ref = fastsar.form_image(S, col.ant, col.fmin, col.df, **grid, algorithm='bp', backend='cpu', upsample=8)
+    return col, S, grid, ref
+
+
+def test_auto_on_a_small_grid(far, monkeypatch):
+    """'auto' takes one tile where the residual curvature is negligible, and that tile's window reaches MARGIN
+    pixels beyond the grid as every tile's does: polar format's gates pass the window only, so without the margin
+    the picture's edges lack the sidelobes that the clutter beyond the grid leaves there in exact backprojection
+    (the edges' error falls as the inverse of the distance to the gate), which costs the grade (the amplitude ratio's
+    p99 0.19 dB); with it the image makes the grade with room."""
+    col, S, grid, ref = far
+    lay, res = _subimage.choose(col.ant, col.fmin, col.df, col.K, grid['nx'], grid['ny'], grid['spx'], grid['spy'],
+                                grid['e1'], grid['e2'])
+    pfa = lambda: fastsar.form_image(S, col.ant, col.fmin, col.df, **grid, algorithm='pfa', backend='cpu',
+                                     pfa_subimages='auto')
+    new = grade(pfa(), ref)
+    with monkeypatch.context() as m:
+        m.setattr(_subimage, 'MARGIN', 0)             # the lone tile of 1.0's first 'auto': no margin
+        old = grade(pfa(), ref)
+    print(f"far, small grid: auto {lay} (residual {res[1]:.1f} dB) {new}; without the margin {old}")
+    assert lay == (1, 1) and res[1] < -90
+    assert old[1] > 0.12
+    assert new[0] < -58 and new[1] < 0.05 and new[2] < 0.5
+
+
+@pytest.mark.parametrize('r0,n,sp,res,squint,tiles', [(600e3, 1024, 0.3, 0.5, 20.0, (1, 1)), (20e3, 1024, 0.3, 0.5, 20.0, (2, 2)),
+                                                      (10e3, 512, 0.3, 0.5, 20.0, (2, 2)), (5e3, 1024, 0.3, 0.5, 20.0, (4, 4)),
+                                                      (2.5e3, N, SP, 0.5, 20.0, (3, 3)), (2.5e3, 512, 0.6, 1.0, 0.0, (3, 3))])
+def test_auto_layouts(r0, n, sp, res, squint, tiles):
+    """The layouts 'auto' takes (as form_image calls it) on collections from 600 km to 2.5 km."""
+    col, e1, e2 = squinted(r0, n * sp + 20, res=res, squint=squint)
+    ext = fastsar.api._pfa_unambiguous(col.ant, col.fmin + (col.K - 1) * col.df, e1, e2)
+    lay, r = _subimage.choose(col.ant, col.fmin, col.df, col.K, n, n, sp, sp, e1, e2, extent=ext)
+    assert lay == tiles and r[1] <= _subimage.CURVATURE_DB
+
+
+def test_residual_on_the_edges():
+    """Broadside and near (2.5 km, 1 m resolution, a 307 m grid) the residual's two quadratic terms have opposite
+    signs: one tile forms a scatterer at the grid's corner within -50 dB of exact backprojection, and one at the
+    middle of its edge only within -37 dB, as the residual's estimate (point_error, quick._corner_error's at any
+    point) predicts at each. 'auto' takes the residual on the parts' edges, so it takes tiles here where the corners
+    alone (quick._corner_error) would leave one, and the scatterer at the middle of the edge comes within -48 dB."""
+    n, sp = 512, 0.6
+    col, e1, e2 = squinted(2.5e3, n * sp + 20, res=1.0, squint=0.0)
+    g = dict(nx=n, ny=n, spx=sp, spy=sp, e1=tuple(e1), e2=tuple(e2))
+    h = n * sp / 2
+
+    def err(f, **kw):
+        S = sim.simulate_brute(col, (f[0] * h) * e1[None] + (f[1] * h) * e2[None], np.ones(1)).astype(np.complex64)
+        img = fastsar.form_image(S, col.ant, col.fmin, col.df, **g, algorithm='pfa', backend='cpu', **kw)
+        ref = fastsar.form_image(S, col.ant, col.fmin, col.df, **g, algorithm='bp', backend='cpu', upsample=8)
+        i, j = int(round(f[0] * h / sp + n / 2)), int(round(f[1] * h / sp + n / 2))
+        sl = (slice(i - 24, i + 25), slice(j - 24, j + 25))
+        return rel_db(img[sl], ref[sl])
+    corner, edge = err((0.9, 0.9), pfa_subimages=1), err((0.9, 0.0), pfa_subimages=1)
+    model = [_subimage.point_error(col.ant, col.fmin, col.df, col.K, n, n, sp, sp, e1, e2, at=[a])[1]
+             for a in ((0.45, 0.45), (0.45, 0.0))]
+    lay, res = _subimage.choose(col.ant, col.fmin, col.df, col.K, n, n, sp, sp, e1, e2)
+    auto = err((0.9, 0.0), pfa_subimages='auto')
+    print(f'one tile: corner {corner:.1f} dB (model {model[0]:.1f}), middle of the edge {edge:.1f} dB (model '
+          f'{model[1]:.1f}); the corners of the grid {quick._corner_error(col.ant, col.fmin, col.df, col.K, n, n, sp, sp, e1, e2)[1]:.1f} dB; '
+          f'auto {lay} ({res[1]:.1f} dB): {auto:.1f} dB')
+    assert corner < -50 and edge > -40 and abs(edge - model[1]) < 2 and abs(corner - model[0]) < 2
+    assert quick._corner_error(col.ant, col.fmin, col.df, col.K, n, n, sp, sp, e1, e2)[1] < _subimage.CURVATURE_DB
+    assert lay[0] * lay[1] > 1 and auto < -48
 
 
 def old_default(S, col, g):
@@ -252,7 +336,8 @@ def test_cuda_matches_cpu(scene, monkeypatch):
 def test_warns_beyond_the_unambiguous_azimuth_extent():
     """A grid wider in azimuth than the pulse train's unambiguous extent (the wavelength times the range over twice
     the pulse spacing: 177 m for this collection) gets a DataWarning that names the extent; a narrower grid, or
-    tiles whose windows fit within it, get none."""
+    tiles whose windows fit within it, get none. A lone tile's window reaches MARGIN pixels beyond the grid, so one
+    tile over a 160 m grid spans 224 m and warns, while 'auto' takes the fewest tiles whose windows fit (2 by 1)."""
     import warnings
     col, e1, e2 = squinted(20e3, 100.0, squint=0.0)
     ext = fastsar.api._pfa_unambiguous(col.ant, col.fmin + (col.K - 1) * col.df, e1, e2)
@@ -262,7 +347,13 @@ def test_warns_beyond_the_unambiguous_azimuth_extent():
     assert 170.0 < ext < 185.0
     with pytest.warns(fastsar.DataWarning, match=rf'unambiguous azimuth extent of {ext / 1e3:.2f} km'):
         pfa(1200)
+    with pytest.warns(fastsar.DataWarning, match=r"a tile's window \(896 pixels"):
+        pfa(640, pfa_subimages=1)
     with warnings.catch_warnings():
         warnings.simplefilter('error', fastsar.DataWarning)
         pfa(640)
         pfa(1200, pfa_subimages=(4, 1))
+        pfa(640, pfa_subimages='auto')
+        pfa(1200, pfa_subimages='auto')
+    assert _subimage.choose(col.ant, col.fmin, col.df, col.K, 640, 96, 0.25, 0.25, e1, e2, extent=ext)[0] == (2, 1)
+    assert _subimage.choose(col.ant, col.fmin, col.df, col.K, 640, 96, 0.25, 0.25, e1, e2)[0] == (1, 1)

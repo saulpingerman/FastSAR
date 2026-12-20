@@ -107,16 +107,31 @@ tiles instead, each about its own center (the subimage processing of Doerry, SAN
 tile the history is referenced to the tile's center by a phase per sample, which the range stage applies with its
 weights, and the antenna positions are taken relative to that center, so that the raster, the displacement and the
 residual are all about it and the residual falls as the square of the tile's size. Each tile's window reaches 128
-pixels beyond its part of the picture on every side, and two neighboring parts are blended over the 32 pixels
-centered on their seam with raised-cosine weights that add to one. Every tile has the same size (the windows of the
-outer tiles reach beyond the scene, and those pixels are dropped), so a backend plans its transforms and compiles
-its programs once for all of them, and every tile keeps the whole picture's scale. On the `cuda`, `jax` and `tpu`
-backends the history goes to the device once and stays there for all the tiles, where it takes at most 35% of the
-device's memory; the `cpu` backend reads it in place.
+pixels beyond its part of the picture on every side, a lone tile's too, and two neighboring parts are blended over
+the 32 pixels centered on their seam with raised-cosine weights that add to one. Every tile has the same size (the
+windows of the outer tiles reach beyond the scene, and those pixels are dropped), so a backend plans its transforms
+and compiles its programs once for all of them, and every tile keeps the whole picture's scale. On the `cuda`,
+`jax` and `tpu` backends the history goes to the device once and stays there for all the tiles, where it takes at
+most 35% of the device's memory; the `cpu` backend reads it in place.
 
-`pfa_subimages='auto'` takes the fewest tiles whose worst residual is -48 dB or less: the estimate of
-`quicklook`'s `corner_error` (the relative energy of the change the residual phase makes to a scatterer's weighted
-response), taken at the corners of each tile's part and blend, about the tile's center. Panama gets 5 by 3 tiles.
+The margin lets the scene beyond a part reach the part's edges. Polar format's two gates pass the window and their
+own edges, while backprojection's image of a pixel also holds the sidelobes of every scatterer along its row and
+column, which the Taylor window leaves falling only as the distance, so that what the scene beyond a distance `d`
+leaves at a pixel falls as `1 / d`. Formed on the grid alone, the 1,024 pixels (170 m) of the North Dakota Umbra
+spotlight's grid in the release checks come within -38 dB of exact backprojection over their outer 32 pixels and
+-50 dB inside them, and the picture misses the interferometric grade by its edges (amplitude 0.137 dB); with the
+margin they come within -48 and -55 dB (-54.1 dB over the grid, 0.055 dB). More tiles do not help there: every
+part of 2 by 2 to 4 by 4 tiles lies within a few hundred pixels of its window's edges (-49.3 to -46.8 dB).
+
+`pfa_subimages='auto'` takes the fewest tiles whose worst residual is -48 dB or less: the estimate of `quicklook`'s
+`corner_error` (the relative energy of the change the residual phase makes to a scatterer's weighted response),
+taken at 9 points along each edge of each tile's part and blend, about the tile's center. The loss grows as the
+fourth power of the distance from that center, so its worst lies on the edges, though not always at a corner:
+broadside and near, where the residual's two quadratic terms have opposite signs, the corners of a 307 m picture at
+1 m resolution seen from 2.5 km are at -48 dB and the middle of its edges at -36 dB (a scatterer there, formed alone
+by one tile: -36.6 dB against exact backprojection). Of the layouts, `'auto'` takes those whose windows lie within
+the pulse train's unambiguous azimuth extent, where any do. Panama gets 5 by 3 tiles, the tasked 5 km of the North
+Dakota spotlight 5 by 2, and the release checks' grids of 1,024 pixels on Umbra and 2,048 on Capella one tile.
 
 `pfa_read` chooses the read at the apparent positions, and with `pfa_subimages` it is an 8-tap Kaiser-windowed
 sinc (beta 6) on the padding of 2. Over the band that padding leaves the image (at most half the padded period),
