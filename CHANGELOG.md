@@ -112,8 +112,7 @@ unchanged.
   its stages on every backend, as it has by default since 0.3.1; the variables are no longer read.
 - `io.read_radarsat1` and `sim.write_radarsat1` leave the public API: the reader has never run on a real RADARSAT-1
   frame (none is open; 0.5.0 said it would leave at 1.0.0 unless one was formed). `io.read_collection`, and so
-  `form_cphd`, still reads a RADARSAT-1 raw product through it, as an experimental feature with an
-  `ExperimentalWarning`.
+  `form_cphd` and `process_cphd`, refuse a RADARSAT-1 raw product with a `ValueError`.
 - Python 3.10, whose end of life was October 2026: FastSAR needs Python 3.11 or later.
 
 ### Fixed

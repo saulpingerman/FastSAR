@@ -248,8 +248,8 @@ Warning classes ([versioning.md](versioning.md#warnings)); filter by class, sinc
   (`RefFreqIndex` set) is refused.
 - `read_collection(path, **kw)`: dispatches on the path: `.h5` to `read_nisar`, Sentinel-1 product names (`S1...`,
   raw or `.SAFE`) to `read_sentinel1`, a CEOS product (a directory, a zip, or a data file beside its leader) by the
-  mission its leader names to `read_ers` or `read_palsar` (and a RADARSAT-1 product to an internal reader,
-  experimental and outside the public API: it has never run on a real file), anything else to `read_cphd`.
+  mission its leader names to `read_ers` or `read_palsar` (a RADARSAT-1 product is refused with a `ValueError`: its
+  reader never ran on a real frame), anything else to `read_cphd`.
 - `read_nisar(path, *, frequency=None, polarization=None, meta=False, height=None, band_margin=1.0, block=1024,
   range_delay=None, troposphere='model', orbit=None, reference_range=None, doppler='auto')`: a
   NISAR L0B RRSD granule as `read_cphd` returns a CPHD (range compressed, frequency domain, a moving scene
@@ -279,7 +279,7 @@ Warning classes ([versioning.md](versioning.md#warnings)); filter by class, sinc
   gyroscopes: `doppler='auto'` warns on such data). `chirp_rate=` (Hz/s) sets the range replica's rate, by default
   `ERS_CHIRP_RATE` (4.18988e11) whatever the leader annotates.
 - `read_collection` dispatches a CEOS product (a directory, a zip, or a data file beside its leader) by the mission
-  its leader names: `read_ers` or `read_palsar` (RADARSAT-1: the internal reader above).
+  its leader names: `read_ers` or `read_palsar` (RADARSAT-1: refused, above).
 - The raw readers (`read_nisar`, `read_palsar`, `read_ers`, `read_sentinel1`) take each pulse's
   receiver position at the echo time of its reference point at mid swath; `meta['receive']` (`vel` [P, 3] in the
   local frame, `delay` [P] in s) lets `backproject(receive=)` move it to each pixel's own echo time, and
@@ -659,8 +659,6 @@ These warn with `fastsar.ExperimentalWarning` on their first use in a process, a
 release ([versioning.md](versioning.md#experimental-features)):
 
 - `io.read_ers` (ERS-1/2 raw data): not compared with a processed product of ESA or ASF.
-- RADARSAT-1 raw data, which `io.read_collection` (and so `form_cphd`) reads with an internal reader outside the
-  public API: not run on a real file.
 - Time-of-arrival CPHD files (`io.read_cphd` and everything that reads through it): checked against FastSAR's own
   writer only, since no public TOA file exists.
 - CPHD 0.3 files: checked on simulated files only.
@@ -694,4 +692,4 @@ release ([versioning.md](versioning.md#experimental-features)):
 
 Also removed in 1.0.0, without a deprecation (the public API's rules for experimental features,
 [versioning.md](versioning.md#experimental-features)): `io.read_radarsat1` and `sim.write_radarsat1`, which never
-read a real RADARSAT-1 frame.
+read a real RADARSAT-1 frame; `io.read_collection` refuses a RADARSAT-1 product.

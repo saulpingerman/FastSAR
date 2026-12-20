@@ -1562,9 +1562,9 @@ def read_collection(path, **kw):
     """read_nisar for a NISAR L0B (HDF5, .h5) file, read_sentinel1 for a Sentinel-1 Level-0 product (a name starting
     with s1 that is raw or .SAFE); for a CEOS product (a zip, a directory, or a data file beside its leader) the
     reader of the mission its leader names: read_ers (ERS-1, ERS-2), read_palsar (ALOS, and any zip, directory or
-    IMG-/LED- file otherwise), and for RADARSAT-1 an internal reader outside the public API (experimental: never run
-    on a real file); read_cphd for anything else. With the keyword arguments the reader called accepts; the others
-    are dropped, with a note in meta when they were set."""
+    IMG-/LED- file otherwise); read_cphd for anything else. A RADARSAT-1 product is refused with a ValueError: its
+    reader has never run on a real frame and is not part of 1.0. With the keyword arguments the reader called
+    accepts; the others are dropped, with a note in meta when they were set."""
     import inspect
     import os
     s = str(path).lower()
@@ -1578,7 +1578,8 @@ def read_collection(path, **kw):
     elif mission.startswith('ERS'):
         reader, kind = read_ers, 'an ERS raw product'
     elif mission.startswith(('RSAT', 'RADARSAT')):
-        reader, kind = _read_radarsat1, 'a RADARSAT-1 raw product'
+        raise ValueError(f'{path}: a RADARSAT-1 raw product, which FastSAR 1.0 does not read: its reader has never '
+                         'been checked on a real RADARSAT-1 frame (none is openly available)')
     elif s.endswith('.zip') or os.path.isdir(path) or base.startswith(('img-', 'led-')):
         reader, kind = read_palsar, 'an ALOS PALSAR product'
     else:

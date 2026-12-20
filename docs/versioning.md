@@ -73,8 +73,7 @@ In 1.0 the experimental features are reading ERS-1/2 raw data (`io.read_ers`), t
 0.3 files (`io.read_cphd` and everything that reads through it), Sentinel-1 EW bursts (`form_sentinel1`,
 `io.read_sentinel1`), Sentinel-1 wave-mode Level-0 data (`io.read_sentinel1`: ESA distributes no wave Level-0
 product), and the `metal` backend of `ExactFormer`. `backend='auto'` never chooses Metal. RADARSAT-1 raw data left
-the public API at 1.0.0, since no real frame had been formed: `io.read_collection` still reads it, with an
-internal reader and an `ExperimentalWarning`.
+the public API at 1.0.0, since no real frame had been formed: `io.read_collection` refuses it.
 
 Out of scope for 1.0, and refused with a `ValueError` that says so: Sentinel-1 bursts on the `jax` and `tpu`
 backends (`form_sentinel1`, `tops.BurstFormer`, `tops.slc_burst`; `'auto'` forms on the CPU of a TPU host). A burst
