@@ -428,6 +428,9 @@ def device_arrays(policy, plan, coll, static):
 
 
 UPLOAD_ROWS = 4096       # pulses per block when prepare uploads a host history to a TPU
+UPLOAD_INFLIGHT = 1      # blocks of each plane handed to the device and not yet arrived while the host fills the next
+                         # (prepare): the device then holds at most UPLOAD_INFLIGHT + 2 blocks of each plane beside the
+                         # planes (2.9 blocks measured on a v5e and a v6e, against 2.3 and 3.9 without the wait)
 UPLOAD_MIN_BYTES = 1 << 30   # prepare uploads block-wise only above this many bytes per plane: the stall it avoids was
                              # seen on 5 GB planes, and the blocks cost a stripmap mosaic of small patches 7 percent
 
@@ -510,13 +513,107 @@ def prepare(policy, S, layout=None):
         cast = (lambda x: x) if ew == jnp.float32 else (lambda x: jnp.asarray(x).astype(ew))   # the values form.pad gets
     else:
         hre, him, i0, j0, cast = jnp.zeros(S.shape, h), jnp.zeros(S.shape, h), 0, 0, (lambda x: x)
+    # the host fills blocks faster than they cross to the device, which holds every block it has been handed until it is
+    # written into the planes: the host waits for a block's arrival once UPLOAD_INFLIGHT later ones are on their way
+    # (without the wait the blocks held grew with the host's speed: 2.3 blocks of each plane on a v5e, 3.9 on a v6e);
+    # the planes are the same
+    pending = []
     for i in range(0, P, UPLOAD_ROWS):
         bre, bim = host_planes(S[i:i + UPLOAD_ROWS], scale, h)
-        hre = _put_rows(hre, cast(bre), i0 + i, j0)
-        him = _put_rows(him, cast(bim), i0 + i, j0)
+        dre, dim = jax.device_put(bre), jax.device_put(bim)
+        hre = _put_rows(hre, cast(dre), i0 + i, j0)
+        him = _put_rows(him, cast(dim), i0 + i, j0)
+        pending.append((dre, dim))
+        del bre, bim, dre, dim
+        if len(pending) > UPLOAD_INFLIGHT:
+            jax.block_until_ready(pending.pop(0))
+    del pending
     if layout is not None:
         return hre, him, scale
     return hre.astype(p['ew']), him.astype(p['ew']), scale
+
+
+@functools.lru_cache(maxsize=4)
+def _band2_host(args, fmax, limits):
+    from .pallas_ffbp import band_blocks2
+    b = band_blocks2(np.asarray(LazyDecimator(*args)), args[1], fmax=fmax)
+    return dict(b, blocks=np.asarray(b['blocks']))
+
+
+def tpu_band(lv, fmax=None, blocks=True):
+    """pallas_ffbp.band_blocks2 of a level's range decimation matrix lv['Fk'] (fmax its segment cap), memoized by the
+    matrix: the dense matrix of a long range line takes seconds to build, and ImageFormer's memory model
+    (memory.tpu_need) takes the layout before make_ffbp does. blocks=False leaves the blocks out."""
+    from . import pallas_ffbp
+    b = _band2_host(tuple(lv['Fk'].args), int(fmax) if fmax else None, (pallas_ffbp.WIN_MAX, pallas_ffbp.SEG_MAX))
+    return dict(b, blocks=jnp.asarray(b['blocks'])) if blocks else {k: v for k, v in b.items() if k != 'blocks'}
+
+
+def _fuse_p(lv, band, nc, gen=3):
+    """Whether the TPU level kernel fuses a level's pulse decimation for nc children per call (make_ffbp's
+    fuse_p_for on a TPU)."""
+    Po_pad = 8 * -(-lv['Po'] // 8)
+    return (gen >= 3 and lv['Dp'] > 1 and Po_pad * band['kob'] * nc * 16 <= 40 << 20 and dense_pulse_filter(lv))
+
+
+def _capped(pb, band, win_cap):
+    """The TPU level kernel's pulse block halved, down to 8 pulses, until a block of pulses by the band window holds
+    at most win_cap samples (make_ffbp's capped)."""
+    while win_cap and pb > 8 and pb * band.get('seg', band['win']) > win_cap:
+        pb //= 2
+    return pb
+
+
+def tpu_level(lv, nc, pallas_pb=256, win_cap=None, seg_cap=None, gen=3):
+    """A level of make_ffbp's TPU program as its level kernel takes it for nc children per call (children and
+    children_batch): dict(band: the range band (tpu_band, without blocks), pb: the pulse block, fuse_p: the pulse
+    decimation fused into the kernel, Pp: the kernel's rows), or None where the level has no range decimation."""
+    if lv['Dk'] <= 1:
+        return None
+    band = tpu_band(lv, seg_cap, blocks=False)
+    pb = _pulse_block(lv['P'], pallas_pb)
+    fuse = _fuse_p(lv, band, nc, gen)
+    if fuse:
+        pb = 128 * -(-pb // 128)
+    pb = _capped(pb, band, win_cap)
+    return dict(band=band, pb=pb, fuse_p=fuse and pb % 128 == 0, Pp=-(-lv['P'] // pb) * pb)
+
+
+def tpu_first_level(plan, ng, pallas_pb=256, pallas_nc=8, win_cap=None, seg_cap=None, gen=3):
+    """The first level of make_ffbp's TPU program (filt 'pallas2') for groups of ng first-level children (make_ffbp's
+    pallas_ng): dict(band: its range band (tpu_band, without blocks), ng: the group, nc: children per kernel call, pb:
+    the pulse block, fuse_p, front: zero rows before the pulses, rows: the rows of the history on the device, out: the
+    rows of the kernel's output (more than rows where a banded pulse filter's blocks run past the last pulse), banded:
+    the pulse filter is banded_fir's, front and out its padding); None
+    where the first level has no range decimation. make_ffbp lays its first level out from this."""
+    lv = plan['levels'][0]
+    if lv['Dk'] <= 1:
+        return None
+    band = tpu_band(lv, seg_cap, blocks=False)
+    G, P = lv['C'], lv['P']
+    g = min(max(1, int(ng)), G)
+    while G % g:
+        g -= 1
+    nc = min(pallas_nc, g if g > 1 else 1)
+    pb = _pulse_block(P, pallas_pb)
+    fuse = _fuse_p(lv, band, nc, gen)
+    if fuse:
+        pb = 128 * -(-pb // 128)
+    pb = _capped(pb, band, win_cap)
+    out = rows = -(-P // pb) * pb
+    front = 0
+    banded = lv['Dp'] > 1 and not dense_pulse_filter(lv) and not fuse
+    if banded:
+        # banded pulse filter: the filter's leading zeros go in front of the pulses and its blocks fit the rows.
+        # Those blocks (128 outputs of Dp pulses each) run to nb blocks, past the last pulse by up to two blocks:
+        # 135,168 rows for 75,440 pulses at Dp 264. The history holds the rows to the last pulse's block, and the
+        # kernel writes the zero rows after it: rows of zeros on the device were 0.8 of the history there
+        b0 = banded_fir(lv['fir_p'], lv['Dp'], P)
+        front = b0['pl']
+        out = -(-max(P + front, b0['nb'] * b0['block']) // pb) * pb
+        rows = -(-(P + front) // pb) * pb if gen >= 3 else out
+    return dict(band=band, ng=g, nc=nc, pb=pb, fuse_p=fuse and pb % 128 == 0, banded=banded, front=front, rows=rows,
+                out=out)
 
 
 def _pulse_block(P, pb_max):
@@ -529,7 +626,8 @@ def _pulse_block(P, pb_max):
     return min(cands, key=lambda pb: -(-P // pb) * pb)
 
 
-def make_ffbp(policy, plan, filt='dense', budget=1 << 26, trig='split', pallas_pb=128, pallas_chunk=512, pallas_nc=8, pallas_ng=8, pallas_final=2, pallas_gen=3, pallas_win_cap=None):
+def make_ffbp(policy, plan, filt='dense', budget=1 << 26, trig='split', pallas_pb=128, pallas_chunk=512, pallas_nc=8, pallas_ng=8, pallas_final=2, pallas_gen=3, pallas_win_cap=None,
+              pallas_seg_cap=None):
     """Build form(hre, him, arrays) -> (re, im), each [nx, ny] float32 (float64 for the fp64 policy).
 
     filt: 'dense' (matrix product with the decimation matrix), 'conv' (strided convolution with its kernel),
@@ -538,6 +636,9 @@ def make_ffbp(policy, plan, filt='dense', budget=1 << 26, trig='split', pallas_p
     product of a coarse and a fine table, which needs about 2 sqrt(n) of them per ramp of n samples.
     pallas_win_cap: None, or the most samples (pulses by band window) in a pulse block of the TPU level kernel; the
     pulse block is halved until it holds no more (ImageFormer sets it when a kernel runs out of vector memory).
+    pallas_seg_cap: None, or the most samples of the range decimation matrix that the TPU level kernel multiplies in one
+    grid step of a band of one output block (pallas_ffbp.band_blocks2's fmax: the row cut into more segments;
+    ImageFormer sets it when a kernel runs out of vector memory at the smallest pulse blocks).
     """
     p = POLICIES[policy]
     ew, mm, prec = jnp.dtype(p['ew']), jnp.dtype(p['mm']), p['prec']
@@ -567,7 +668,8 @@ def make_ffbp(policy, plan, filt='dense', budget=1 << 26, trig='split', pallas_p
             from .pallas_ffbp_gpu import band_blocks_gpu as band_blocks2
         for l in levels:
             if l['Dk'] > 1:
-                bands[(l['P'], l['K'], l['Dk'])] = band_blocks2(np.asarray(l['Fk']), l['Dk'])
+                bands[(l['P'], l['K'], l['Dk'])] = (tpu_band(l, pallas_seg_cap) if on_tpu else
+                                                    band_blocks2(np.asarray(l['Fk']), l['Dk']))
 
     def mmul(a, b):
         return jnp.matmul(a.astype(mm), b, precision=prec, preferred_element_type=f)
@@ -703,17 +805,19 @@ def make_ffbp(policy, plan, filt='dense', budget=1 << 26, trig='split', pallas_p
             if on_tpu:
                 pb = capped(pb, band)
             # the first level on a TPU with a banded pulse filter: lv['front'] zero rows before the pulses and lv['Pp']
-            # rows in all (form.pad), so that the kernel's output is the filter's padded input
+            # rows in all, so that the kernel's output is the filter's padded input; the history holds the first
+            # lv['Ph'] of them (form.pad), the kernel writing the zero rows after them itself
             front = lv.get('front', 0)
             Pp = lv.get('Pp') or -(-P // pb) * pb
+            Ph = lv.get('Ph') or Pp
             Cp = -(-Cn // nc) * nc                                  # children padded to whole groups (zero ramps, discarded)
-            if pre.shape == (Pp, band['Kpad']) and pre.dtype == jnp.float32:   # padded once by form.pad
+            if pre.shape == (Ph, band['Kpad']) and pre.dtype == jnp.float32:   # padded once by form.pad
                 pre_p, pim_p = pre[None], pim[None]
             else:
-                pre_p = pad_columns(jnp.pad(pre.astype(jnp.float32), ((front, Pp - P - front), (0, 0))), band)[None]
-                pim_p = pad_columns(jnp.pad(pim.astype(jnp.float32), ((front, Pp - P - front), (0, 0))), band)[None]
-            c0g = jnp.pad(c0.astype(jnp.float32), ((0, Cp - Cn), (front, Pp - P - front))).reshape(Cp // nc, 1, nc, Pp)
-            slg = jnp.pad(sl.astype(jnp.float32), ((0, Cp - Cn), (front, Pp - P - front))).reshape(Cp // nc, 1, nc, Pp)
+                pre_p = pad_columns(jnp.pad(pre.astype(jnp.float32), ((front, Ph - P - front), (0, 0))), band)[None]
+                pim_p = pad_columns(jnp.pad(pim.astype(jnp.float32), ((front, Ph - P - front), (0, 0))), band)[None]
+            c0g = jnp.pad(c0.astype(jnp.float32), ((0, Cp - Cn), (front, Ph - P - front))).reshape(Cp // nc, 1, nc, Ph)
+            slg = jnp.pad(sl.astype(jnp.float32), ((0, Cp - Cn), (front, Ph - P - front))).reshape(Cp // nc, 1, nc, Ph)
 
             def one_group(cs):
                 if on_tpu:
@@ -780,22 +884,19 @@ def make_ffbp(policy, plan, filt='dense', budget=1 << 26, trig='split', pallas_p
     def fuse_p_for(lv, band, nc):
         """Whether the level kernel fuses the pulse decimation for nc children (the decimated block must fit in vector
         memory); the fused form needs 128-pulse blocks because the filter operand's lane dimension is the pulse block."""
-        Po_pad = 8 * -(-lv['Po'] // 8)
-        return (on_tpu and pallas_gen >= 3 and lv['Dp'] > 1 and Po_pad * band['kob'] * nc * 16 <= 40 << 20
-                and dense_pulse_filter(lv))
+        return on_tpu and _fuse_p(lv, band, nc, pallas_gen)
 
     def capped(pb, band):
         """The TPU level kernel's pulse block halved, down to 8 pulses, until a block of pulses by the band window
         holds at most pallas_win_cap samples: the kernel holds several such blocks in vector memory, and a range
         line of about 10,000 samples in blocks of 256 pulses exceeds the v6e's 128 MB."""
-        while pallas_win_cap and pb > 8 and pb * band.get('seg', band['win']) > pallas_win_cap:
-            pb //= 2
-        return pb
+        return _capped(pb, band, pallas_win_cap)
 
     def level_kernel(pre_p, pim_p, c0g, slg, band, K, P, Ko, Po, pb, la, lv):
         """pre_p, pim_p [Np, Pp, Kpad]; c0g, slg [Np, nc, Pp] -> (re, im) [Np, 2 nc .. ] pulse-decimated children
         [Np, nc, Po, Ko] each, through the level kernel of the selected generation (fusing the pulse decimation when
-        the decimated block fits in vector memory) and otherwise the dense pulse product."""
+        the decimated block fits in vector memory) and otherwise the dense pulse product. A first level whose history
+        holds fewer rows (lv['Ph']) than the banded pulse filter takes (lv['Pp']): the kernel's output has lv['Pp']."""
         from .pallas_ffbp import fused_rotate_dec_k2, fused_rotate_dec_k3
         Np, nc, Pp = c0g.shape
         fuse_p = fuse_p_for(lv, band, nc) and pb % 128 == 0
@@ -803,7 +904,9 @@ def make_ffbp(policy, plan, filt='dense', budget=1 << 26, trig='split', pallas_p
             FpT = None
             if fuse_p:
                 FpT = jnp.pad(jnp.asarray(np.asarray(lv['Fp']).T, jnp.float32), ((0, 0), (0, Pp - P)))
-            yr, yi = fused_rotate_dec_k3(pre_p, pim_p, c0g, slg, band, (K - 1) / 2.0, pb=pb, passes=npass, FpT=FpT)
+            rows = lv['Pp'] if lv.get('Ph') and lv['Ph'] < lv['Pp'] else None
+            yr, yi = fused_rotate_dec_k3(pre_p, pim_p, c0g, slg, band, (K - 1) / 2.0, pb=pb, passes=npass, FpT=FpT,
+                                         rows=rows)
         else:
             yr, yi = fused_rotate_dec_k2(pre_p, pim_p, c0g, slg, band, (K - 1) / 2.0, pb=pb, passes=npass)
         if fuse_p:
@@ -1085,16 +1188,13 @@ def make_ffbp(policy, plan, filt='dense', budget=1 << 26, trig='split', pallas_p
     lv0 = levels[0]
     if filt == 'pallas2' and lv0['Dk'] > 1 and on_tpu:
         band0 = bands[(lv0['P'], lv0['K'], lv0['Dk'])]
-        pb0 = _pulse_block(lv0['P'], pallas_pb)
-        if fuse_p_for(lv0, band0, min(pallas_nc, ng if ng > 1 else 1)):
-            pb0 = 128 * -(-pb0 // 128)
-        pb0 = capped(pb0, band0)
-        Pp0 = -(-lv0['P'] // pb0) * pb0
-        if lv0['Dp'] > 1 and not dense_pulse_filter(lv0) and not fuse_p_for(lv0, band0, min(pallas_nc, ng if ng > 1 else 1)):
-            # banded pulse filter: the filter's leading zeros go in front of the pulses and its blocks fit the rows
-            b0 = banded_fir(lv0['fir_p'], lv0['Dp'], lv0['P'])
-            lv0_pad.update(front=b0['pl'], Pp=-(-max(lv0['P'] + b0['pl'], b0['nb'] * b0['block']) // pb0) * pb0)
-            Pp0 = lv0_pad['Pp']
+        first = tpu_first_level(plan, ng, pallas_pb, pallas_nc, pallas_win_cap, pallas_seg_cap, pallas_gen)
+        assert first['ng'] == ng and first['band']['Kpad'] == band0['Kpad'], (first['ng'], ng)
+        if first['banded']:
+            lv0_pad.update(front=first['front'], Pp=first['out'])
+            if first['rows'] != first['out']:
+                lv0_pad['Ph'] = first['rows']
+        Pp0 = first['rows']
         front0 = lv0_pad.get('front', 0)
 
         @jax.jit
@@ -1117,7 +1217,7 @@ def make_ffbp(policy, plan, filt='dense', budget=1 << 26, trig='split', pallas_p
     form.pad = pad
     form.layout = layout          # the first-level kernel's padded planes (prepare uploads into them on a TPU)
     # the stages of one_tile, exposed for per-stage profiling (profile_level0.py)
-    form.stages = dict(win_cap=pallas_win_cap, children=children, final=final, device_phases=device_phases, levels=levels, G=G, host_levels=HOST_LEVELS, one_group=one_group, one_tile=one_tile, ng=ng, bands=bands)
+    form.stages = dict(win_cap=pallas_win_cap, seg_cap=pallas_seg_cap, children=children, final=final, device_phases=device_phases, levels=levels, G=G, host_levels=HOST_LEVELS, one_group=one_group, one_tile=one_tile, ng=ng, bands=bands)
     form.stream = _streamed(levels, filt, ew, mm, f, rotate, dec_k, dec_p, later, assemble) if filt in ('conv', 'taps') else None
     return form
 

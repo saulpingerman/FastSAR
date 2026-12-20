@@ -196,11 +196,15 @@ def fused_rotate_dec_k(S_re, S_im, c0, slope, band, kc, pb=128, chunk=512, passe
 # pulse blocks because b is the outer grid axis.
 # ----------------------------------------------------------------------------------------------------------------------
 
-def band_blocks2(Fk, D, kob=None, lane=LANE, chunk=128, kob_max=512):
+def band_blocks2(Fk, D, kob=None, lane=LANE, chunk=128, kob_max=512, fmax=None):
     """Decimation matrix Fk [K, Ko] cut into [nb, win, kob] blocks on the padded column index, with win a multiple of
     `chunk` and at most 2 * stride. When one block of outputs covers the whole row (Ko <= kob_max) there is a single
-    block whose window is clipped to the data, so no column is rotated twice or needlessly.
-    Returns dict(blocks, Kpad, pl_pad, Ko_pad, kob, win, stride, nb, Ko, K, chunk)."""
+    block whose window is clipped to the data, so no column is rotated twice or needlessly; a row longer than SEG_MAX
+    is cut into ns segments of seg samples. fmax: None, or the most samples (rows by outputs) of the block's segment
+    that one grid step of the level kernel multiplies: the row is cut into more segments where needed (ImageFormer
+    sets it when the kernel ran out of vector memory at its smallest pulse blocks; a single block of 29,952 rows by 512
+    outputs, a Capella spotlight at 4,096 pixels, needed 186 MB of the v6e's 128 MB with three passes).
+    Returns dict(blocks, Kpad, pl_pad, Ko_pad, kob, win, stride, nb, Ko, K, chunk, ns, seg)."""
     K, Ko = Fk.shape
     nz = np.nonzero(Fk[:, Ko // 2])[0]
     L = int(nz[-1] - nz[0] + 1)
@@ -237,6 +241,10 @@ def band_blocks2(Fk, D, kob=None, lane=LANE, chunk=128, kob_max=512):
     if nb == 1:
         win = int(chunk * math.ceil((pl_pad + K) / chunk))
         ns = max(1, -(-win // SEG_MAX))
+        if fmax:
+            ns = max(ns, -(-win * kob // int(fmax)))
+            while chunk * math.ceil(win / ns / chunk) * kob > fmax and math.ceil(win / ns / chunk) > 1:
+                ns += 1                                     # (the segments are whole chunks)
         seg = int(chunk * math.ceil(win / ns / chunk))
         win = ns * seg
         stride = win
@@ -258,10 +266,14 @@ def band_blocks2(Fk, D, kob=None, lane=LANE, chunk=128, kob_max=512):
             raise ValueError(f'the TPU level kernel reads two column blocks of {stride} samples per block of {kob} '
                              f'outputs, and the range filters of a block (decimation by {D}, {L} taps) span {span} '
                              f'samples, more than {2 * stride}; use a lower pmax or another backend')
-        # one spare block so that the halo of the last block exists
-        Kpad = stride * max(nb + 1, -(-(pl_pad + K) // stride))
+        # The padded row: its nb column blocks, or more where the data run past them. The last output block's window
+        # reaches into the column block after its own (its halo), where the matrix's rows are zero when the data end
+        # within the nb blocks: there the kernels read the last column block again (finite samples, times zero
+        # rows; halo_block) instead of a spare block of zeros, which made the first level's history 1.25 to 1.5
+        # times its samples on the device (43,520 columns for 29,162 at 8,192 pixels, a Capella spotlight)
+        Kpad = stride * max(nb, -(-(pl_pad + K) // stride))
     assert Kpad >= pl_pad + K, (Kpad, pl_pad, K)
-    Fpad = np.zeros((Kpad, Ko_pad), np.float64)
+    Fpad = np.zeros((max(Kpad, (nb - 1) * stride + win), Ko_pad), np.float64)
     Fpad[pl_pad:pl_pad + K, :Ko] = Fk
     blocks = np.zeros((nb, win, kob), np.float32)
     for b in range(nb):
@@ -272,6 +284,18 @@ def band_blocks2(Fk, D, kob=None, lane=LANE, chunk=128, kob_max=512):
         assert rows.size == 0 or (rows.min() >= r0 and rows.max() < r0 + win), (b, rows.min(), rows.max(), r0, win)
     return dict(blocks=jnp.asarray(blocks), Kpad=Kpad, pl_pad=pl_pad, Ko_pad=Ko_pad, kob=kob, win=win, stride=stride, nb=nb,
                 Ko=Ko, K=K, chunk=chunk, ns=ns, seg=win // ns)
+
+
+def halo_block(band):
+    """The column block a level kernel reads after block b (the rest of its window): b + 1, and for the last output
+    block of a row that ends within its nb blocks (Kpad = nb stride) the last block again, whose samples there meet
+    only zero rows of the matrix (band_blocks2)."""
+    nb, last = band['nb'], band['Kpad'] // band['stride'] - 1
+    if nb == 1:
+        return lambda b: b
+    if last >= nb:
+        return lambda b: b + 1
+    return lambda b: jnp.minimum(b + 1, last)
 
 
 def fused_rotate_dec_k2(S_re, S_im, c0, slope, band, kc, pb=256, passes=1, interpret=False, vmem_limit=100 << 20):
@@ -337,7 +361,8 @@ def fused_rotate_dec_k2(S_re, S_im, c0, slope, band, kc, pb=256, passes=1, inter
     assert stride % chunk == 0, (stride, chunk)
     grid = (N, nb, P // pb)
     blk = lambda n, b, i: (n, i, b)
-    halo = (lambda n, b, i: (n, i, b + 1)) if nb > 1 else blk           # a single block needs no halo
+    hb = halo_block(band)
+    halo = (lambda n, b, i: (n, i, hb(b))) if nb > 1 else blk           # a single block needs no halo
     # fine tables once per child and pulse, [N, nc, P, chunk]. (Building them by doubling, log2(chunk) sines per pulse
     # and seven lane-wise concatenations, doubled the image time on both TPUs: each intermediate table of fewer than
     # 128 lanes occupies full lane tiles, so the concatenations move more data than the sines they save.)
@@ -522,17 +547,31 @@ def fused_final2(dT_re, dT_im, gx, gy, a0, a1, Qf, passes=1, q0=0, interpret=Fal
 # matrix-unit accumulation across the pulse blocks when the decimated output of a child fits in vector memory.
 # ----------------------------------------------------------------------------------------------------------------------
 
-def fused_rotate_dec_k3(S_re, S_im, c0, slope, band, kc, pb=256, passes=1, FpT=None, interpret=False, vmem_limit=100 << 20):
+def _rows_out(P, pb, rows, FpT):
+    """The output rows of a level kernel (rows, or P) and the index map of the input's pulse blocks: the blocks from P
+    on are zero rows the input does not hold, read as its last block and written as zeros (fused_rotate_dec_k3)."""
+    R = P if rows is None else int(rows)
+    assert R % pb == 0 and R >= P and (FpT is None or R == P), (P, R, pb)
+    nin = P // pb
+    return R, ((lambda i: jnp.minimum(i, nin - 1)) if R > P else (lambda i: i)), nin
+
+
+def fused_rotate_dec_k3(S_re, S_im, c0, slope, band, kc, pb=256, passes=1, FpT=None, interpret=False, vmem_limit=100 << 20,
+                        rows=None):
     """S_re, S_im [N, P, Kpad] float32; c0, slope [N, nc, P] float32; band from band_blocks2; kc the ramp center.
     FpT: None, or the transposed pulse decimation matrix [Po, P] (float32); when given the kernel returns the pulse-
-    decimated children (y_re, y_im) [N, nc, Po_pad, Ko_pad], otherwise [N, nc, P, Ko_pad] as fused_rotate_dec_k2."""
+    decimated children (y_re, y_im) [N, nc, Po_pad, Ko_pad], otherwise [N, nc, P, Ko_pad] as fused_rotate_dec_k2.
+    rows: None, or more output rows than P (a multiple of pb; not with FpT): [N, nc, rows, Ko_pad], the rows from P on
+    zero, as if the input had zero rows there (the padding a banded pulse filter needs, which the history then does not
+    hold on the device: ffbp2.make_ffbp); the kernel neither reads nor rotates them."""
     if band.get('ns', 1) > 1:
-        return _fused_rotate_dec_k3_seg(S_re, S_im, c0, slope, band, kc, pb, passes, FpT, interpret, vmem_limit)
+        return _fused_rotate_dec_k3_seg(S_re, S_im, c0, slope, band, kc, pb, passes, FpT, interpret, vmem_limit, rows)
     N, P, Kpad = S_re.shape
     nc = c0.shape[1]
     nb, win, kob, stride, pl_pad, chunk = band['nb'], band['win'], band['kob'], band['stride'], band['pl_pad'], band['chunk']
     Ko_pad = band['Ko_pad']
     assert Kpad == band['Kpad'] and P % pb == 0 and c0.shape == (N, nc, P) and stride % chunk == 0, (S_re.shape, c0.shape, pb)
+    R, cl, nin = _rows_out(P, pb, rows, FpT)
     nch = win // chunk
     nchl = LANE * -(-nch // LANE)                                            # coarse table lanes, one per chunk, padded
     blocks = band['blocks']
@@ -616,15 +655,26 @@ def fused_rotate_dec_k3(S_re, S_im, c0, slope, band, kc, pb=256, passes=1, FpT=N
                 oim_ref[c] = yi
             return carry
 
-        lax.fori_loop(0, nc, one_child, 0)
+        if R == P:
+            lax.fori_loop(0, nc, one_child, 0)
+        else:
+            @pl.when(i < nin)
+            def _():
+                lax.fori_loop(0, nc, one_child, 0)
 
-    grid = (N, nb, P // pb)
-    blk = lambda n, b, i: (n, i, b)
-    halo = (lambda n, b, i: (n, i, b + 1)) if nb > 1 else blk
+            @pl.when(i >= nin)
+            def _():
+                ore_ref[...] = jnp.zeros_like(ore_ref)
+                oim_ref[...] = jnp.zeros_like(oim_ref)
+
+    grid = (N, nb, R // pb)
+    blk = lambda n, b, i: (n, cl(i), b)
+    hb = halo_block(band)
+    halo = (lambda n, b, i: (n, cl(i), hb(b))) if nb > 1 else blk
     in_specs = [pl.BlockSpec((None, pb, stride), blk), pl.BlockSpec((None, pb, stride), halo),
                 pl.BlockSpec((None, pb, stride), blk), pl.BlockSpec((None, pb, stride), halo),
-                pl.BlockSpec((None, None, nc, pb, nchl), lambda n, b, i: (n, b, 0, i, 0)), pl.BlockSpec((None, None, nc, pb, nchl), lambda n, b, i: (n, b, 0, i, 0)),
-                pl.BlockSpec((None, nc, pb, chunk), lambda n, b, i: (n, 0, i, 0)), pl.BlockSpec((None, nc, pb, chunk), lambda n, b, i: (n, 0, i, 0))]
+                pl.BlockSpec((None, None, nc, pb, nchl), lambda n, b, i: (n, b, 0, cl(i), 0)), pl.BlockSpec((None, None, nc, pb, nchl), lambda n, b, i: (n, b, 0, cl(i), 0)),
+                pl.BlockSpec((None, nc, pb, chunk), lambda n, b, i: (n, 0, cl(i), 0)), pl.BlockSpec((None, nc, pb, chunk), lambda n, b, i: (n, 0, cl(i), 0))]
     args = [S_re, S_re, S_im, S_im, ccos, csin, fcos, fsin]
     if passes == 3:
         in_specs += [pl.BlockSpec((None, win, kob), lambda n, b, i: (b, 0, 0))] * 2
@@ -643,7 +693,7 @@ def fused_rotate_dec_k3(S_re, S_im, c0, slope, band, kc, pb=256, passes=1, FpT=N
         out_shape = [jax.ShapeDtypeStruct((N, nc, Po_pad, Ko_pad), jnp.float32)] * 2
     else:
         out_specs = [pl.BlockSpec((None, nc, pb, kob), lambda n, b, i: (n, 0, i, b))] * 2
-        out_shape = [jax.ShapeDtypeStruct((N, nc, P, Ko_pad), jnp.float32)] * 2
+        out_shape = [jax.ShapeDtypeStruct((N, nc, R, Ko_pad), jnp.float32)] * 2
     call = pl.pallas_call(kernel, grid=grid, in_specs=in_specs, out_specs=out_specs, out_shape=out_shape,
                           scratch_shapes=[pltpu.VMEM((pb, win), jnp.float32)] * 2,
                           compiler_params=None if interpret else pltpu.CompilerParams(vmem_limit_bytes=vmem_limit, dimension_semantics=('arbitrary', 'arbitrary', 'arbitrary')),
@@ -651,16 +701,18 @@ def fused_rotate_dec_k3(S_re, S_im, c0, slope, band, kc, pb=256, passes=1, FpT=N
     return call(*args)
 
 
-def _fused_rotate_dec_k3_seg(S_re, S_im, c0, slope, band, kc, pb, passes, FpT, interpret, vmem_limit):
+def _fused_rotate_dec_k3_seg(S_re, S_im, c0, slope, band, kc, pb, passes, FpT, interpret, vmem_limit, rows=None):
     """fused_rotate_dec_k3 for a row cut into band['ns'] segments of band['seg'] samples (one output block, nb == 1):
     the grid runs over the segments innermost, each step rotates one segment of the pulse block and multiplies it by
     the segment's rows of the decimation matrix, and the products accumulate in the output block, which stays
-    resident across the segments (and across the pulse blocks when the pulse decimation is fused)."""
+    resident across the segments (and across the pulse blocks when the pulse decimation is fused). rows as
+    fused_rotate_dec_k3's."""
     N, P, Kpad = S_re.shape
     nc = c0.shape[1]
     kob, pl_pad, chunk, ns, seg = band['kob'], band['pl_pad'], band['chunk'], band['ns'], band['seg']
     Ko_pad = band['Ko_pad']
     assert band['nb'] == 1 and Kpad == band['Kpad'] == ns * seg and P % pb == 0 and seg % chunk == 0, (S_re.shape, band['nb'], ns, seg)
+    R, cl, nin = _rows_out(P, pb, rows, FpT)
     nch = seg // chunk
     nchl = LANE * -(-nch // LANE)
     blocks = band['blocks'].reshape(ns, seg, kob)
@@ -737,12 +789,17 @@ def _fused_rotate_dec_k3_seg(S_re, S_im, c0, slope, band, kc, pb, passes, FpT, i
                 oim_ref[c] += yi
             return carry
 
-        lax.fori_loop(0, nc, one_child, 0)
+        if R == P:
+            lax.fori_loop(0, nc, one_child, 0)
+        else:
+            @pl.when(i < nin)                   # (the zero rows: the output block as zeroed above)
+            def _():
+                lax.fori_loop(0, nc, one_child, 0)
 
-    grid = (N, P // pb, ns)
-    in_specs = [pl.BlockSpec((None, pb, seg), lambda n, i, s: (n, i, s)), pl.BlockSpec((None, pb, seg), lambda n, i, s: (n, i, s)),
-                pl.BlockSpec((None, None, nc, pb, nchl), lambda n, i, s: (n, s, 0, i, 0)), pl.BlockSpec((None, None, nc, pb, nchl), lambda n, i, s: (n, s, 0, i, 0)),
-                pl.BlockSpec((None, nc, pb, chunk), lambda n, i, s: (n, 0, i, 0)), pl.BlockSpec((None, nc, pb, chunk), lambda n, i, s: (n, 0, i, 0))]
+    grid = (N, R // pb, ns)
+    in_specs = [pl.BlockSpec((None, pb, seg), lambda n, i, s: (n, cl(i), s)), pl.BlockSpec((None, pb, seg), lambda n, i, s: (n, cl(i), s)),
+                pl.BlockSpec((None, None, nc, pb, nchl), lambda n, i, s: (n, s, 0, cl(i), 0)), pl.BlockSpec((None, None, nc, pb, nchl), lambda n, i, s: (n, s, 0, cl(i), 0)),
+                pl.BlockSpec((None, nc, pb, chunk), lambda n, i, s: (n, 0, cl(i), 0)), pl.BlockSpec((None, nc, pb, chunk), lambda n, i, s: (n, 0, cl(i), 0))]
     args = [S_re, S_im, ccos, csin, fcos, fsin]
     if passes == 3:
         in_specs += [pl.BlockSpec((None, seg, kob), lambda n, i, s: (s, 0, 0))] * 2
@@ -761,7 +818,7 @@ def _fused_rotate_dec_k3_seg(S_re, S_im, c0, slope, band, kc, pb, passes, FpT, i
         out_shape = [jax.ShapeDtypeStruct((N, nc, Po_pad, Ko_pad), jnp.float32)] * 2
     else:
         out_specs = [pl.BlockSpec((None, nc, pb, kob), lambda n, i, s: (n, 0, i, 0))] * 2
-        out_shape = [jax.ShapeDtypeStruct((N, nc, P, Ko_pad), jnp.float32)] * 2
+        out_shape = [jax.ShapeDtypeStruct((N, nc, R, Ko_pad), jnp.float32)] * 2
     call = pl.pallas_call(kernel, grid=grid, in_specs=in_specs, out_specs=out_specs, out_shape=out_shape,
                           scratch_shapes=[pltpu.VMEM((pb, seg), jnp.float32)] * 2,
                           compiler_params=None if interpret else pltpu.CompilerParams(vmem_limit_bytes=vmem_limit, dimension_semantics=('arbitrary', 'arbitrary', 'arbitrary')),

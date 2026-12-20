@@ -207,6 +207,109 @@ def test_kernel3(toy, band2, fused, passes, lim):
     assert e < lim, f'kernel3 {fused} {passes}: {e:.1f} dB (limit {lim} dB)'
 
 
+def _planes(band, Ss, rows=None):
+    """The toy histories as the kernels take them: [N, P, Kpad] planes (pad_columns), with zero rows to `rows`."""
+    import jax.numpy as jnp
+    from fastsar.pallas_ffbp import pad_columns
+    out = []
+    for part in (np.real, np.imag):
+        x = jnp.stack([pad_columns(jnp.asarray(part(s)), band) for s in Ss])
+        if rows:
+            x = jnp.pad(x, ((0, 0), (0, rows - x.shape[1]), (0, 0)))
+        out.append(x)
+    return out
+
+
+@pytest.mark.parametrize('kernel', ['k2', 'k3'])
+def test_kernel_halo_without_spare_block(toy, kernel):
+    """A row of several output blocks that ends within them is padded to nb column blocks, no spare one; the last
+    block's halo is that block again (its samples meet only zero rows of the matrix). The kernels' outputs equal those
+    of the old layout, which padded the row with a spare block of zeros, bit for bit (and the reference). The toy's
+    matrix cut to 1,400 rows and the 229 columns within them: two blocks of 128 outputs, 1,536 padded columns."""
+    import jax.numpy as jnp
+    from fastsar.pallas_ffbp import band_blocks2, fused_rotate_dec_k2, fused_rotate_dec_k3, halo_block
+    Kc, Koc = 1400, 229
+    Fk = toy.Fk[:Kc, :Koc]
+    assert np.allclose(Fk.sum(0)[2:-2], toy.Fk.sum(0)[2:Koc - 2])               # whole columns
+    band = band_blocks2(Fk, D, kob=128)
+    nb, stride = band['nb'], band['stride']
+    assert nb > 1 and band['Kpad'] == nb * stride and int(halo_block(band)(nb - 1)) == nb - 1
+    old = dict(band, Kpad=(nb + 1) * stride)                               # the spare block of zeros
+    assert int(halo_block(old)(nb - 1)) == nb
+    Ss = [s[:, :Kc] for s in toy.Ss]
+    kc2 = (Kc - 1) / 2.0
+    fn = fused_rotate_dec_k2 if kernel == 'k2' else fused_rotate_dec_k3
+    outs = []
+    for b in (band, old):
+        Sre, Sim = _planes(b, Ss)
+        yr, yi = fn(Sre, Sim, jnp.asarray(toy.c0s), jnp.asarray(toy.sls), b, kc2, pb=32, passes=3, interpret=True)
+        outs.append(np.asarray(yr) + 1j * np.asarray(yi))
+    assert np.array_equal(outs[0], outs[1])
+    num = den = 0.0
+    k2 = np.arange(Kc) - kc2
+    for n in range(N):
+        for c in range(nc):
+            cyc = toy.c0s[n, c][:, None].astype(np.float64) + k2[None, :] * toy.sls[n, c][:, None].astype(np.float64)
+            ref = (Ss[n].astype(np.complex128) * np.exp(1j * (cyc - np.round(cyc)) * 2 * np.pi)) @ Fk
+            num += np.sum(np.abs(outs[0][n, c, :, :Koc] - ref) ** 2); den += np.sum(np.abs(ref) ** 2)
+    print(f'{kernel}: {nb} blocks of {stride}, Kpad {band["Kpad"]} (was {old["Kpad"]}): equal to the old layout bit for '
+          f'bit, {err_db(num, den):.1f} dB from the reference')
+    assert err_db(num, den) < -55
+
+
+@pytest.mark.parametrize('seg', [False, True])
+def test_kernel3_rows_beyond_history(toy, seg, monkeypatch):
+    """fused_rotate_dec_k3 with rows: the output has `rows` rows, those past the history's zero, as if the history
+    held zero rows there (the first level of a banded pulse filter: the history keeps the rows up to its last pulse's
+    block on the device): equal, bit for bit, to the kernel on the history padded with zero rows; one and several
+    segments."""
+    import jax.numpy as jnp
+    from fastsar import pallas_ffbp
+    from fastsar.pallas_ffbp import band_blocks2, fused_rotate_dec_k3
+    if seg:
+        monkeypatch.setattr(pallas_ffbp, 'SEG_MAX', 512)
+    band = band_blocks2(toy.Fk, D)
+    assert band['nb'] == 1 and (band['ns'] > 1) == seg
+    R = P + 96                                                               # three more blocks of 32 pulses
+    c0z = jnp.pad(jnp.asarray(toy.c0s), ((0, 0), (0, 0), (0, R - P)))
+    slz = jnp.pad(jnp.asarray(toy.sls), ((0, 0), (0, 0), (0, R - P)))
+    Sre, Sim = _planes(band, toy.Ss)
+    yr, yi = fused_rotate_dec_k3(Sre, Sim, jnp.asarray(toy.c0s), jnp.asarray(toy.sls), band, kc, pb=32, passes=3,
+                                 rows=R, interpret=True)
+    Zre, Zim = _planes(band, toy.Ss, rows=R)
+    zr, zi = fused_rotate_dec_k3(Zre, Zim, c0z, slz, band, kc, pb=32, passes=3, interpret=True)
+    assert yr.shape == zr.shape == (N, nc, R, band['Ko_pad'])
+    assert np.array_equal(np.asarray(yr), np.asarray(zr)) and np.array_equal(np.asarray(yi), np.asarray(zi))
+    assert not np.asarray(yr)[:, :, P:].any() and np.asarray(yr)[:, :, :P].any()
+    print(f'rows {R} for {P} pulses (segments {band["ns"]}): equal to the zero-padded history bit for bit')
+
+
+def test_band_blocks2_segment_cap(toy):
+    """band_blocks2's fmax (ImageFormer's cap after the level kernel ran out of vector memory at its smallest pulse
+    blocks) cuts a single-block row into segments of at most fmax samples of the matrix; the kernel on them matches
+    the reference and the uncut kernel; without fmax the layout is the one of before."""
+    import jax.numpy as jnp
+    from fastsar.pallas_ffbp import band_blocks2, fused_rotate_dec_k3
+    one = band_blocks2(toy.Fk, D)
+    assert one['nb'] == 1 and one['ns'] == 1 and band_blocks2(toy.Fk, D, fmax=None)['Kpad'] == one['Kpad']
+    cap = one['win'] * one['kob'] // 3
+    band = band_blocks2(toy.Fk, D, fmax=cap)
+    assert band['nb'] == 1 and band['ns'] >= 3 and band['seg'] * band['kob'] <= cap + band['chunk'] * band['kob']
+    assert band['ns'] * band['seg'] == band['Kpad'] == band['win'] and np.array_equal(np.asarray(band['blocks']).reshape(-1, band['kob'])[:one['win']], np.asarray(one['blocks'])[0])
+    outs = []
+    for b in (one, band):
+        Sre, Sim = _planes(b, toy.Ss)
+        yr, yi = fused_rotate_dec_k3(Sre, Sim, jnp.asarray(toy.c0s), jnp.asarray(toy.sls), b, kc, pb=32, passes=3, interpret=True)
+        outs.append(np.asarray(yr) + 1j * np.asarray(yi))
+    num = den = 0.0
+    for (n, c), ref in child_refs(toy).items():
+        num += np.sum(np.abs(outs[1][n, c, :, :Ko] - ref) ** 2); den += np.sum(np.abs(ref) ** 2)
+    e2 = err_db(np.sum(np.abs(outs[1] - outs[0]) ** 2), np.sum(np.abs(outs[0]) ** 2))
+    print(f'segment cap {cap}: {band["ns"]} segments of {band["seg"]}; {err_db(num, den):.1f} dB from the reference, '
+          f'{e2:.1f} dB from the uncut kernel')
+    assert err_db(num, den) < -55 and e2 < -60
+
+
 # ---------------------------------------------------------------------------------------------- band layout
 # The decimation matrices of make_plan's range filters, (K, Dk, passband, attenuation, kob), whose first columns are
 # all zero with a margin pl beyond the lane-aligned filter length: the layout of 1.0.0's first candidates put every
@@ -245,22 +348,37 @@ def _check_layout(band, Fk, D):
     assert np.count_nonzero(blocks) == i.size                       # and nothing else
     if nb > 1:
         chunk = band.get('chunk', 128)
-        assert win <= 2 * stride and Kpad % stride == 0 and Kpad >= (nb + 1) * stride and win % chunk == 0 and stride % chunk == 0
+        assert win <= 2 * stride and Kpad % stride == 0 and win % chunk == 0 and stride % chunk == 0
+        assert Kpad == stride * max(nb, -(-(pl_pad + K) // stride))            # the nb blocks, or the data's
+        if Kpad == nb * stride:
+            # the last window's rows past the padded row are zero: the kernels read the last column block there again
+            assert not blocks[nb - 1, Kpad - (nb - 1) * stride:].any()
     else:
         assert win == Kpad
     return blocks
 
 
-def _banded_product(z, band):
+def _banded_product(z, band, halo=True):
     """z [n, K] times the matrix as the kernels apply the blocks: z padded with pl_pad zeros on the left to Kpad
     (pad_columns), output block b the window z_pad[b stride : b stride + win] times blocks[b] (in band_blocks2's
-    layout, column block b and the first win - stride columns of block b + 1)."""
+    layout, column block b and the first win - stride columns of the block pallas_ffbp.halo_block gives, b + 1 or for
+    the last block of a row within its nb blocks the last block again; halo=False: zeros past the padded row). A
+    single block (band_blocks, or nb 1) is its window."""
+    from fastsar.pallas_ffbp import halo_block
     n, K = z.shape
     nb, kob, stride, win, pl_pad, Kpad = (band[k] for k in ('nb', 'kob', 'stride', 'win', 'pl_pad', 'Kpad'))
     zp = np.zeros((n, max(Kpad, (nb - 1) * stride + win)), z.dtype)
     zp[:, pl_pad:pl_pad + K] = z
     blocks = np.asarray(band['blocks']).reshape(nb, -1, kob).astype(np.float64)
-    return np.concatenate([zp[:, b * stride:b * stride + win] @ blocks[b] for b in range(nb)], axis=1)
+    if nb == 1 or not halo or 'chunk' not in band:
+        return np.concatenate([zp[:, b * stride:b * stride + win] @ blocks[b] for b in range(nb)], axis=1)
+    hb = halo_block(band)
+    out = []
+    for b in range(nb):
+        h = int(hb(b))
+        w = np.concatenate([zp[:, b * stride:(b + 1) * stride], zp[:, h * stride:h * stride + win - stride]], axis=1)
+        out.append(w @ blocks[b])
+    return np.concatenate(out, axis=1)
 
 
 @pytest.mark.parametrize('case', EMPTY_FIRST + WIDE, ids=lambda c: f'K{c[0]}-D{c[1]}-p{c[2]:.4f}-{c[3]:g}dB-kob{c[4]}')
@@ -308,8 +426,8 @@ def test_band_layout_window_limit_with_empty_first_columns(case, monkeypatch):
 @pytest.mark.parametrize('case', VALID, ids=lambda c: f'K{c[0]}-D{c[1]}-p{c[2]:.4f}-{c[3]:g}dB-kob{c[4]}')
 def test_band_layout_unchanged_where_it_held(case):
     """Where the old layout held every nonzero (its pad, the filter length L less column 0's first row, lane-aligned,
-    covered the margin pl), band_blocks2 gives that layout: the pad, window and padded length of the rule, and the
-    blocks that the invariants then fix."""
+    covered the margin pl), band_blocks2 gives that layout: the pad and window of the rule, and the blocks that the
+    invariants then fix; the padded length is the nb column blocks (or the data's), without a spare block."""
     from fastsar.pallas_ffbp import band_blocks2
     K, D, p, atten, kob = case
     Fk, fr = _decimator(K, D, p, atten)
@@ -321,7 +439,7 @@ def test_band_layout_unchanged_where_it_held(case):
     assert band['pl_pad'] == pl_pad
     if band['nb'] > 1:
         assert band['win'] == 128 * -(-(band['stride'] + L + pl_pad) // 128)
-        assert band['Kpad'] == (band['nb'] + 1) * band['stride']
+        assert band['Kpad'] == band['stride'] * max(band['nb'], -(-(pl_pad + K) // band['stride']))
     else:
         assert band['Kpad'] == band['win'] == band['ns'] * band['seg'] and band['win'] >= pl_pad + K
     print(f'{case}: pl_pad {band["pl_pad"]} win {band["win"]} kob {band["kob"]} nb {band["nb"]} Kpad {band["Kpad"]} '

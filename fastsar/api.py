@@ -132,6 +132,10 @@ def available_backends():
 _JAX_PROGRAMS = {}         # compiled JAX/TPU programs by plan signature (ImageFormer)
 _JAX_LOCK = threading.Lock()   # mosaic workers build formers concurrently: one build per signature, no torn eviction
 _WIN_CAPS = {}             # TPU level-kernel pulse-block caps by plan signature, found when a kernel ran out of vector memory
+_SEG_CAPS = {}             # TPU level-kernel caps on a band's block (rows by outputs) by plan signature, found when a kernel
+                           # ran out of vector memory at its smallest pulse blocks
+_SEG_FIRST = 5 << 19       # the first such cap, in samples: a block of 2.6 million (4,992 rows by 512 outputs) and pulse
+                           # blocks of 256 compile together on a v6e and a v5e at three passes
 
 BACKENDS = ('auto', 'tpu', 'cuda', 'cpu', 'jax', 'metal')     # the values form_image, ImageFormer, ExactFormer and form_cphd accept
 
@@ -401,31 +405,38 @@ def _check_grid(nx, ny, spx, spy, e1, e2):
     return int(nx), int(ny), e1, e2
 
 
+def _tpu_caps(plan):
+    """The level-kernel caps that ImageFormer's retries found for this plan in this process (_WIN_CAPS, _SEG_CAPS)."""
+    from . import ffbp2
+    sig = ffbp2.plan_signature(plan)
+    return dict(win_cap=_WIN_CAPS.get(sig), seg_cap=_SEG_CAPS.get(sig))
+
+
 def _jax_group(plan, K):
     """First-level children per group on a TPU: memory.TPU_GROUP (groups of 4 are as fast as 8; docs/performance.md),
-    halved until memory.full_speed's model (the padded history planes and XLA's temporaries per child) fits in 95% of
-    the device's memory limit. The limit, not the memory free at this moment, so that patches of a mosaic with equal
-    plans get equal groups (and share a program) however many histories the workers have staged. FASTSAR_TPU_GROUP
-    overrides it; ImageFormer halves it again if the device still runs out of memory."""
+    halved until the program's need (memory.tpu_need: the history's planes as the device holds them, the first level's
+    temporaries for the group, the image) fits in the device's memory limit. The limit, not the memory free at this
+    moment, so that patches of a mosaic with equal plans get equal groups (and share a program) however many histories
+    the workers have staged. FASTSAR_TPU_GROUP overrides it; ImageFormer halves it again if the device still runs out
+    of memory."""
     forced = _mem._env_number('FASTSAR_TPU_GROUP', 1)
     if forced:
         return forced
-    hbm = _mem.tpu_capacity()
-    hist, per = _mem.tpu_history_bytes(plan, K) + _mem.TPU_FIXED, _mem.child_bytes(plan, 'tpu')
+    hbm, caps = _mem.tpu_capacity(), _tpu_caps(plan)
     ng = _mem.TPU_GROUP
-    while ng > 1 and hist + ng * per > 0.95 * hbm:
+    while ng > 1 and _mem.tpu_need(plan, K, ng, **caps)['total'] > hbm:
         ng //= 2
     return ng
 
 
 def _tpu_refuse(P, K, plan):
     """The tpu backend's memory limit (docs/platforms.md), checked from the plan before the device is used: the
-    history's planes as the TPU program holds them (memory.tpu_history_bytes), XLA's temporaries of the later levels
-    (memory.TPU_FIXED) and one first-level child (memory.child_bytes: the smallest group, which _jax_group falls back
-    to) against the device's limit (memory.tpu_capacity). Where they do not fit it raises the MemoryError that the
+    program's need with one first-level child per group (memory.tpu_need: the history's planes as the device holds
+    them, the plan's arrays, the first level's temporaries, the image), the smallest group, which _jax_group falls
+    back to, against the device's limit (memory.tpu_capacity). Where it does not fit it raises the MemoryError that the
     formation would, before a program is compiled or an array uploaded. A history this model passes and the device
     still refuses raises the same error when it is uploaded or formed (ImageFormer._upload, _form_image)."""
-    need = _mem.tpu_history_bytes(plan, K) + _mem.TPU_FIXED + _mem.child_bytes(plan, 'tpu')
+    need = _mem.tpu_need(plan, K, 1, **_tpu_caps(plan))['total']
     cap = _mem.tpu_capacity()
     if need > cap:
         raise MemoryError(f'tpu: the phase history ({_mem._gb(8.0 * P * K)} as float32 planes) and one first-level '
@@ -1022,12 +1033,25 @@ class ImageFormer:
                     raise
                 if 'vmem' in str(e).lower():
                     # a kernel's on-chip scratch (VMEM) is sized at compile time and does not depend on the group
-                    # size: smaller pulse blocks in the level kernels (long range lines), until the smallest
+                    # size: smaller pulse blocks in the level kernels (long range lines), until the smallest; then the
+                    # range lines of a single-block band cut into segments (the band's block of the decimation matrix
+                    # alone can exceed the vector memory), and the pulse blocks from the largest again
+                    sig = ffbp2.plan_signature(self._plan)
                     cap = self._next_win_cap()
                     if cap is None:
-                        raise
+                        seg = self._next_seg_cap()
+                        if seg is None:
+                            raise
+                        del hre, him
+                        _SEG_CAPS[sig] = seg
+                        _WIN_CAPS.pop(sig, None)
+                        self._fn = self._program(self._fn.stages['ng'])[0]
+                        _mem._warn(f'{self.backend}: a level kernel ran out of vector memory at its smallest pulse blocks; '
+                                   f'retrying with its range lines cut into segments of at most {seg} samples of the '
+                                   'decimation matrix')
+                        continue
                     del hre, him
-                    _WIN_CAPS[ffbp2.plan_signature(self._plan)] = cap
+                    _WIN_CAPS[sig] = cap
                     self._fn = self._program(self._fn.stages['ng'])[0]
                     _mem._warn(f'{self.backend}: a level kernel ran out of vector memory; retrying with pulse blocks of '
                                f'at most {cap} samples')
@@ -1038,7 +1062,8 @@ class ImageFormer:
                     why = 'the formation ran out of device memory'
                     break
                 if ng <= 1:
-                    need = _mem.tpu_history_bytes(self._plan, self._Kf) + _mem.child_bytes(self._plan, 'tpu')
+                    need = _mem.tpu_need(self._plan, self._Kf, 1, win_cap=self._fn.stages.get('win_cap'),
+                                         seg_cap=self._fn.stages.get('seg_cap'))['total']
                     raise MemoryError(f'{self.backend}: the phase history ({_mem._gb(8.0 * self.P * self._Kf)} as float32 '
                                       f'planes) and one first-level child do not fit in device memory; this needs about '
                                       f'{_mem._gb(need)}. Use the cuda or cpu backend (both stream or read the history in '
@@ -1308,18 +1333,31 @@ class ImageFormer:
         cap = (self._fn.stages.get('win_cap') or 256 * wmax) // 2
         return cap if cap >= 8 * wmax else None
 
+    def _next_seg_cap(self):
+        """The next cap on the samples of a single-block band's block of the decimation matrix that a level kernel
+        multiplies in one grid step (make_ffbp's pallas_seg_cap): _SEG_FIRST or less than the largest such block, then
+        halved; None below one chunk of rows of the largest block (or where there is no such band)."""
+        bands = [b for b in (self._fn.stages.get('bands') or {}).values() if b['nb'] == 1]
+        if self._filt != 'pallas2' or not bands:
+            return None
+        big = max(bands, key=lambda b: b['seg'] * b['kob'])
+        cur = self._fn.stages.get('seg_cap')
+        cap = min(_SEG_FIRST, big['seg'] * big['kob'] // 2) if cur is None else cur // 2
+        return cap if cap >= big['chunk'] * big['kob'] else None
+
     def _program(self, ng):
         """The compiled JAX/TPU program for ng first-level children per group, with the plan's device arrays: one per
         plan signature, so that patches of a mosaic with equal shapes and filters share it."""
         from . import ffbp2
         sig = ffbp2.plan_signature(self._plan)
-        cap = _WIN_CAPS.get(sig)
-        key = (self._pol, self._filt, ng, sig, cap)
+        cap, seg = _WIN_CAPS.get(sig), _SEG_CAPS.get(sig)
+        key = (self._pol, self._filt, ng, sig, cap, seg)
         with _JAX_LOCK:
             hit = _JAX_PROGRAMS.get(key)
             if hit is None:
                 hit = (ffbp2.make_ffbp(self._pol, self._plan, self._filt, 1 << 26, 'direct', pallas_pb=256, pallas_nc=8,
-                                       pallas_ng=ng, pallas_final=2, pallas_gen=3, pallas_win_cap=cap),
+                                       pallas_ng=ng, pallas_final=2, pallas_gen=3, pallas_win_cap=cap,
+                                       pallas_seg_cap=seg),
                        ffbp2.static_arrays(self._pol, self._plan, self._filt))
                 if len(_JAX_PROGRAMS) >= 32:
                     _JAX_PROGRAMS.pop(next(iter(_JAX_PROGRAMS)))

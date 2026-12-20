@@ -222,25 +222,110 @@ CUDA_GROUP = 8             # first-level children per group at full speed on CUD
 STREAM_PULSES = 4096       # pulses per uploaded block when the CUDA first level streams a host phase history
 STREAM_FRACTION = 0.5      # CUDA streams when the history's device planes exceed this fraction of the free memory
 
-# first-level children per group at full speed on a TPU (api._jax_group), and XLA's temporaries of the TPU program
-# besides the first-level children
+# first-level children per group at full speed on a TPU (api._jax_group), and the bytes a TPU program's need keeps
+# free beside its own arrays (the runtime's, the allocator's rounding)
 TPU_GROUP = 4
-TPU_FIXED = 4e9
+TPU_RESERVE = 0.5e9
+TPU_SLICES = 2.6          # XLA's copies of the first level's banded pulse filter input, in slices of one plane: 2.5 in the
+                          # compiled programs of a Capella spotlight at 8,192 pixels (groups of 1 and 4 on a v6e)
 
 
-def tpu_history_bytes(plan, K):
-    """Device bytes of the phase history as the TPU program holds it: two float32 planes padded for the first-level
-    kernel and its plan arrays (about 1.2 times the bare planes)."""
-    return 1.2 * 8.0 * plan['levels'][0]['P'] * K
+def _tpu_call(Np, nc, rows, out, band, lv, fuse_p, post):
+    """Device bytes of one call of the TPU level kernel for Np parents and nc children each (XLA's temporaries around
+    it): its coarse and fine tables beside its output, or its output beside what the pulse decimation makes of it
+    (post: bytes per child and parent; the fused kernel's output is decimated already)."""
+    nbs = band['nb'] if band['ns'] == 1 else band['ns']
+    nchl = 128 * -(-(band['seg'] // band['chunk']) // 128)
+    tables = 4.0 * Np * nc * rows * (2 * nbs * nchl + 2 * band['chunk'])
+    kout = 8.0 * Np * nc * band['Ko_pad'] * (8 * -(-lv['Po'] // 8) if fuse_p else out)
+    return max(tables + kout, kout + Np * nc * post)
 
 
-def child_bytes(plan, backend):
-    """Device bytes of one first-level child: all pulses and its output pulses at the decimated range length. On a
-    TPU, XLA's temporaries per child as compiled for the Capella spotlights on a v6e (about 12 bytes per output
-    range sample and pulse), beside TPU_FIXED for the later levels."""
+def tpu_need(plan, K, ng=1, win_cap=None, seg_cap=None):
+    """Device bytes of the tpu backend's program for groups of ng first-level children (and the level kernel's caps
+    of ImageFormer's retries, make_ffbp's pallas_win_cap and pallas_seg_cap), from the layout its levels take on the
+    device (ffbp2.tpu_first_level, tpu_level). The parts:
+
+    history: the two float32 planes as the device holds them: the rows up to the last pulse's block (with the banded
+      pulse filter's leading zeros) by the range band's padded columns.
+    arrays: the plan's arrays (the first two levels' phases per child and pulse, the pulse filters).
+    first_level: XLA's temporaries of one group's first level: the level kernel's coarse and fine tables beside its
+      output, or its output beside the slices that the banded pulse filter copies from it (TPU_SLICES).
+    later_levels: one first-level child through the later levels, at the largest of them: the level's input, padded
+      input, phases and output beside its kernel's temporaries for all its parents at once (children_batch), and the
+      final stage's tables.
+    image: the tiles of the image formed so far (8 bytes a pixel of the padded grid), beside the last group's
+      temporaries or the image the tiles are joined into (8 bytes a pixel), whichever is larger.
+    upload: the blocks of the history the device holds while it is uploaded (ffbp2.UPLOAD_INFLIGHT + 2 of each plane),
+      before the program runs.
+
+    The history, arrays and temporaries are XLA's own count of the compiled program (its memory analysis) within -1 and
+    +6 percent for a Capella spotlight's cuts of 38,575 to 94,300 pulses at 1,024 to 16,384 pixels, groups of 1 to 4,
+    on a v6e and a v5e.
+
+    -> dict(total, history, arrays, first_level, later_levels, image, upload, reserve) in bytes: total is the history
+    and the arrays, the larger of the upload and the program's own (the larger of first_level and later_levels, which
+    do not live at once, and the image), and TPU_RESERVE."""
+    from . import ffbp2
+    levels = plan['levels']
+    lv = levels[0]
+    P = lv['P']
+    first = ffbp2.tpu_first_level(plan, ng, win_cap=win_cap, seg_cap=seg_cap)
+    if first is None:                     # no range decimation at the first level: the history as given, XLA's path
+        hist = temps = 8.0 * P * K
+        g = min(ng, lv['C'])
+    else:
+        b, nc, g = first['band'], first['nc'], first['ng']
+        hist = 8.0 * first['rows'] * b['Kpad']
+        post = 0.0
+        if first['banded']:               # the pulse filter's blocks sliced from the kernel's output (ffbp2.dec_p_rows)
+            bf = ffbp2.banded_fir(lv['fir_p'], lv['Dp'], P)
+            post = TPU_SLICES * 4.0 * bf['nbo'] * bf['block'] * b['Ko_pad']
+        elif not first['fuse_p'] and lv['Dp'] > 1:
+            post = 8.0 * (P + lv['Po']) * lv['Ko']
+        temps = _tpu_call(1, nc, first['rows'], first['out'], b, lv, first['fuse_p'], post)
+    temps += 8.0 * g * lv['Po'] * lv['Ko']                   # the group's first-level outputs
+    arrays = 0.0
+    for i, l in enumerate(levels[:ffbp2.HOST_LEVELS]):
+        arrays += 8.0 * (1 if i == 0 else lv['C']) * l['C'] * l['P']
+    for l in levels:
+        if l['Dp'] > 1 and ffbp2.dense_pulse_filter(l):
+            arrays += 4.0 * l['P'] * l['Po']
+        elif l['Dp'] > 1:
+            bf = ffbp2.banded_fir(l['fir_p'], l['Dp'], l['P'])
+            arrays += 4.0 * bf['w'] * bf['block'] * bf['G']
+    later, n_par = 0.0, 1
+    for i, l in enumerate(levels[1:], 1):
+        Cn = l['C']
+        nc = (min(8, Cn) if i < ffbp2.HOST_LEVELS else (Cn if Cn <= 64 else 8))
+        Np = 1 if i < ffbp2.HOST_LEVELS else n_par           # children (one parent at a time) or children_batch (all)
+        held = 8.0 * n_par * (l['P'] * l['K'] + Cn * l['Po'] * l['Ko'] + Cn * l['P'])   # input, output, phases
+        t = ffbp2.tpu_level(l, nc, win_cap=win_cap, seg_cap=seg_cap)
+        if t is None:                     # XLA's path: the rotated children of a block (make_ffbp's budget)
+            call = 3.0 * 8.0 * min(1 << 26, n_par * Cn * l['P'] * l['K'])
+        else:
+            post = 0.0 if t['fuse_p'] or l['Dp'] == 1 else 8.0 * (l['P'] + l['Po']) * l['Ko']
+            held += 8.0 * Np * t['Pp'] * t['band']['Kpad']                                 # the padded input
+            call = _tpu_call(Np, nc, t['Pp'], t['Pp'], t['band'], l, t['fuse_p'], post)
+        later = max(later, held + call)
+        n_par *= Cn
+    fin = plan['final']
+    T = plan['T']
+    later = max(later, 8.0 * n_par * (8 * -(-fin['K'] // 8) + 2 * T) * 128 * -(-fin['P'] // 128) * 2)
+    tiles, joined = 8.0 * plan['Nx'] * plan['Ny'], 8.0 * plan['nx'] * plan['ny']
+    image = tiles + max(0.0, joined - max(temps, later))
+    # the upload's blocks on their way to the device (ffbp2.prepare), before the program runs
+    upload = 0.0 if first is None else 8.0 * (ffbp2.UPLOAD_INFLIGHT + 2) * ffbp2.UPLOAD_ROWS * first['band']['Kpad']
+    total = hist + arrays + max(max(temps, later) + image, upload) + TPU_RESERVE
+    return dict(total=total, history=hist, arrays=arrays, first_level=temps, later_levels=later, image=image,
+                upload=upload, reserve=TPU_RESERVE)
+
+
+def child_bytes(plan, backend='cpu'):
+    """Host bytes of one first-level child on the cpu backend: all pulses and its output pulses at the decimated range
+    length (8 bytes a sample)."""
     lv = plan['levels'][0]
-    per = 12.0 if backend == 'tpu' else 8.0
-    return per * lv['Ko'] * (lv['P'] + lv['Po'])
+    return 8.0 * lv['Ko'] * (lv['P'] + lv['Po'])
 
 
 def cuda_child(lv0, isz, stream):
@@ -323,12 +408,14 @@ def full_speed(plan, K, backend, isz=8):
     dict of what full speed holds). isz: bytes per complex sample of the CUDA storage (4 for float16).
     CPU: groups of 8 children within a quarter of the available memory. CUDA: the image, the history uploaded (its
     planes within STREAM_FRACTION of the memory left after the image), groups of 8 children and one child carried
-    through the later levels in what remains, as ffbp_cuda sizes them. TPU: the history and groups of TPU_GROUP children within 95% of the device memory."""
+    through the later levels in what remains, as ffbp_cuda sizes them. TPU: the program with groups of TPU_GROUP
+    children (tpu_need)."""
     lv = plan['levels'][0]
     image = 8.0 * plan['Nx'] * plan['Ny']
     if backend == 'tpu':
-        hist, groups = tpu_history_bytes(plan, K) + TPU_FIXED, min(TPU_GROUP, lv['C']) * child_bytes(plan, backend)
-        return (hist + groups) / 0.95, dict(history=hist, first_level=groups, image=image)
+        n = tpu_need(plan, K, min(TPU_GROUP, lv['C']))
+        return n['total'], dict(history=n['history'] + n['arrays'], first_level=n['first_level'],
+                                later_levels=n['later_levels'], image=n['image'])
     if backend == 'jax':
         # the history's planes (uploaded as float32, a float16 pair converted on the device) and one first-level child
         # at a time, within JAX_HEADROOM of the free memory; with less, the jax former streams the history from host
@@ -340,7 +427,7 @@ def full_speed(plan, K, backend, isz=8):
         rest = float(cuda_rest(plan, isz)) if len(plan['levels']) > 1 else 0.0
         return (image + max(hist / STREAM_FRACTION, hist + groups + rest),
                 dict(history=hist, first_level=groups, later_levels=rest, image=image))
-    groups = 8 * child_bytes(plan, backend)
+    groups = 8 * child_bytes(plan)
     return 4 * groups + image, dict(history=0.0, first_level=groups, image=image)
 
 

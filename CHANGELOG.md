@@ -213,6 +213,23 @@ unchanged.
   1.5 image. That check had placed JAXA's map in the northern hemisphere: the scene's first corner lies just north of
   the equator, and JAXA's coordinates are southern. Read in the right zone, all 51 of the image's textured tiles
   correlate with FastSAR's mosaic.
+- `ImageFormer(backend='tpu')` on a 2025 Capella spotlight (78,269 pulses of 29,162 samples; a cut of 75,440
+  pulses, 17.6 GB of planes) on a TPU v6e. At 1,024 pixels the memory check accepted the cut and the whole history,
+  and the upload ran the device out of memory: the check counted 1.2 times the float32 planes, while the first
+  level held them padded to the blocks of its banded pulse filter (128 outputs of 264 pulses each), 135,168 rows of
+  32,384 samples, 35 GB. The device now holds the rows up to the last pulse's block, and the level kernel writes
+  the zero rows after it itself (20.3 GB of planes there). A range band of several output blocks no longer pads the
+  row with a spare block of zeros: the last block's window reads its own block again, whose samples meet only zero
+  rows of the decimation matrix (34,816 columns for the 43,520 of before at 8,192 pixels). The check
+  (`memory.tpu_need`, which `ImageFormer.memory()` reports) counts the program's own need from that layout: the
+  planes as the device holds them, the level kernels' tables and outputs at the first level and at the largest of
+  the later ones, the image, and the upload's blocks. The program's part is within -1% and +6% of XLA's count of
+  the compiled programs. The upload now waits for a block's arrival once the next one is on its way, so that the
+  device holds at most three blocks of each plane beside the planes (2.9 measured on a v5e and a v6e; without the
+  wait 2.3 and 3.9, the host filling blocks faster than they crossed). At 4,096 pixels the first level's range
+  band of one block (29,952 rows by 512 outputs) did not compile within the v6e's vector memory at any pulse block
+  (186 MB of 128 MB, its three-pass copies spilled): once the pulse blocks are down to their smallest, the kernel's
+  row is now cut into segments, with a `MemoryWarning` that says so. Images that formed before are unchanged.
 - `ImageFormer(backend='tpu')` with an explicit `pmax` raised an `AssertionError` while it was built for some
   plans: on the Umbra Iowa collection at `pmax=0.7` and `0.75`, on a TPU v5e and a v6e. The TPU level kernel cuts
   a level's range decimation matrix into blocks of output columns, each read through a window of the padded row,
