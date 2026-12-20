@@ -8,7 +8,8 @@ compression (post); RDA's range FFT, filter (windows, amplitude, secondary range
 inverse range FFT, RCMC interpolation and azimuth compression.
 
 Backends: 'cpu' (scipy.fft on the process's cores and the C++ kernels of stripmap_cpu.cpp), 'cuda' (cuFFT through
-CuPy and the same element math compiled for the GPU), 'jax' and 'tpu' (one jitted program per block shape).
+CuPy and the same element math compiled for the GPU), 'jax' and 'tpu' (one jitted program per block shape; on a TPU
+it reads the samples of its interpolations through shifted windows and static slices, _jax_reads).
 
 Precision (stripmap_cpu.cpp's header): the phases that depend on one axis only come from the host in float64,
 modulo one cycle; the kernels evaluate the two-axis remainders, written without cancellation, in double; the JAX
@@ -571,7 +572,216 @@ def _cuda(data, p, blocks, algorithm, nout, *, compressed, rwin, awin, umax, src
     return out
 
 
+# ------------------------------------------------------------------------------------------------ jax: the reads
+
+# How the JAX program reads the samples of its interpolations (Stolt's, RCMC's): 'auto' (windows on a TPU, element
+# gathers elsewhere), 'gather' (16 element gathers, take_along_axis), 'window' (shifted windows, falling back to the
+# gathers where a block's reads exceed the windows), 'window-only' (the windows without the fallback, for the tests).
+JAX_READ = 'auto'
+# How the windows are shifted per row: 'auto' (as 'barrel'), 'barrel' (static slices and selects, one per bit of the
+# shift), 'slice' (a dynamic slice per row).
+JAX_SHIFT = 'auto'
+DCAP = 32                  # widest spread of the read index within a tile that the windows take
+RCAP = 4096                # widest range of a tile's shift over the rows
+TILES = (512, 256, 128)    # output columns of a tile, after the whole row
+
+
+def _read_mode(plat):
+    mode = JAX_READ
+    if mode not in ('auto', 'gather', 'window', 'window-only'):
+        raise ValueError(f"_wk.JAX_READ: 'auto', 'gather', 'window' or 'window-only', got {mode!r}")
+    if mode == 'auto':
+        mode = 'window' if plat == 'tpu' else 'gather'
+    return mode
+
+
+def _read_bounds(p, v, algorithm, n, nout, T):
+    """Where the reads of a block's interpolation fall on the tiles of T output columns. Output column j reads the
+    samples around i0 = stride j + e of its Doppler row (stride 1 for omega-k, whose output bin j reads bin
+    j + floor(del) of the spectrum, modulo n; 2 for RDA, whose column j reads the twice-upsampled row at
+    pin[j] + ip + floor(del) with pin[j] = pin[0] + 2 j). del is monotone along the row (omega-k's falls with the
+    signed bin, RDA's is linear in the column), so its extremes on a tile are at the tile's ends, cut to the row's band
+    for omega-k (the program weights the bins outside it by zero). Evaluated on the host in float64 as the program
+    does, with a margin eps for the program's float32: -> (lo, hi, shi, ok) [na, nt], the least and greatest e the
+    program can compute on the columns of tile t that matter, the greatest value of its least e, and whether the tile
+    has such columns on the row (rows with no band have none)."""
+    nt = -(-nout // T)
+    j0 = np.arange(nt) * T
+    j1 = np.minimum(j0 + T, nout) - 1
+    if algorithm == 'omegak':
+        klo, khi = v['klo'][:, None], v['khi'][:, None]
+        J = (n - 1) // 2                                    # the last nonnegative signed bin
+        alo, ahi = np.maximum(j0, klo), np.minimum(np.minimum(j1, J), khi)              # bins j <= J: kp = j
+        blo, bhi = np.maximum(np.maximum(j0, J + 1) - n, klo), np.minimum(j1 - n, khi)  # bins j > J: kp = j - n
+        aok, bok = alo <= ahi, blo <= bhi
+        ok = aok | bok
+        kmin = np.where(bok, blo, alo).astype(np.float64)
+        kmax = np.where(aok, ahi, bhi).astype(np.float64)
+        a = v['av'][:, None]
+        D = v['Dv'][:, None]
+        fc, fs = p.fc, p.fs
+
+        def dl(kp):
+            fp = kp * (fs / n)
+            u = fc * D + fp
+            S2 = np.sqrt(u * u + a * a)
+            return -(fp * a * a * (1 / (u + S2) + 1 / (fc * (1 + D))) / (S2 + fc)) * (n / fs)
+        dmax, dmin = dl(kmin), dl(kmax)
+        base = 0
+    else:
+        dl0 = v['fpv'][:, None] + v['mu'][:, None] * v['q'][j0][None, :]
+        dl1 = v['fpv'][:, None] + v['mu'][:, None] * v['q'][j1][None, :]
+        dmin, dmax = np.minimum(dl0, dl1), np.maximum(dl0, dl1)
+        ok = np.broadcast_to((v['klo'] <= v['khi'])[:, None], dmin.shape)
+        base = (int(v['pin'][0]) + v['ip'])[:, None]
+    with np.errstate(invalid='ignore'):
+        eps = 1e-4 + 1e-5 * np.maximum(np.abs(dmin), np.abs(dmax))
+        ok = ok & np.isfinite(dmin) & np.isfinite(dmax) & (np.abs(dmax) < 2 ** 30) & (np.abs(dmin) < 2 ** 30)
+        lo = np.where(ok, np.floor(dmin - eps), 0).astype(np.int64) + base
+        hi = np.where(ok, np.floor(dmax + eps), 0).astype(np.int64) + base
+        shi = np.where(ok, np.floor(dmin + eps), 0).astype(np.int64) + base
+    return lo, hi, shi, ok
+
+
+def _pow2(x):
+    return 1 << max(int(x) - 1, 0).bit_length()
+
+
+def _read_cost(T, D, R, stride, h):
+    """Relative work per output sample of the windowed read: the selects of the tap weights and the products, and
+    the windows' shifts."""
+    nd = D + 2 * h - 1
+    return 1.5 * D * nd + 4 * nd + 3 * (stride + (nd - 1 + R) / T) * (1 + np.log2(R))
+
+
+def _read_plan(p, v, algorithm, n, nout, h):
+    """The windows of a block's reads (host): the tile width T, the spread D (a power of two) of the read index within
+    a tile and its bounds (_read_bounds) for the origins of each block of rows (_read_origins), or None where no
+    tiling keeps D within DCAP and the shift within RCAP."""
+    stride = 1 if algorithm == 'omegak' else 2
+    best = None
+    for T in (nout,) + tuple(t for t in TILES if t < nout):
+        lo, hi, shi, ok = _read_bounds(p, v, algorithm, n, nout, T)
+        D = R = 1
+        if ok.any():
+            D = _pow2(int((hi - lo)[ok].max()) + 1)
+            big = np.iinfo(np.int64).max
+            has = ok.any(0)
+            span = np.max(np.where(ok, shi, -big), 0) - np.min(np.where(ok, lo, big), 0)
+            R = _pow2(int(span[has].max()) + 1)
+        c = _read_cost(T, D, R, stride, h)
+        if D <= DCAP and R <= RCAP and (best is None or c < best[0]):
+            best = (c, T, D, lo, shi, ok)
+        if D <= 2:
+            break                                           # narrower tiles would only add shifts
+    if best is None:
+        return None
+    return dict(T=best[1], D=best[2], lo=best[3], shi=best[4], ok=best[5], stride=stride)
+
+
+def _read_origins(plan, r0, m):
+    """The origins (int32 [nt]: the least read index offset e of each tile over rows r0 .. r0 + m) and the range R (a
+    power of two) of the tiles' shifts on those rows."""
+    lo, shi, ok = plan['lo'][r0:r0 + m], plan['shi'][r0:r0 + m], plan['ok'][r0:r0 + m]
+    big = np.iinfo(np.int64).max
+    has = ok.any(0)
+    org = np.where(has, np.min(np.where(ok, lo, big), 0), 0)
+    span = np.max(np.where(ok, shi - org[None, :], 0)) if ok.any() else 0
+    return org.astype(np.int32), _pow2(int(span) + 1)
+
+
 # ------------------------------------------------------------------------------------------------ jax
+
+def _jax_reads():
+    """The JAX program's reads of x [m, nx] (complex) for a Kaiser-windowed sinc of 2h taps (beta 2.2 h, the kernels'
+    wk_interp) at i0 [m, k] + fr (fr in [0, 1)), modulo nx:
+
+    - gather: one take_along_axis per tap. A TPU gathers elements some hundred times slower than it streams them, so
+      on a TPU these reads were the whole time of omega-k and RDA.
+    - window: the reads by static slices. With i0 = stride j + e (stride 1 for omega-k, 2 for RDA) and output
+      columns in tiles of T, e = s + d with s the least e of the row on the tile and d in [0, D): each (row, tile)
+      takes one window of stride (T - 1) + D + 2h - 1 samples from stride t T + s - h + 1 (a dynamic slice per tile
+      at the tile's origin over the rows, then the row's shift s - origin in [0, R) by a barrel of static slices and
+      selects, or by a dynamic slice per row), and out = sum over o of W_o y[o + stride j'] with W_o the weight of the
+      tap o - d (zero outside 0 .. 2h - 1). The taps reach each output in the order of the gathers, with the same
+      weights, and the other terms add zeros, so both reads give the same sums. The read reports whether every
+      column that matters (valid) had d < D and every shift was within [0, R)."""
+    import jax
+    import jax.numpy as jnp
+    from jax import lax
+
+    def taps(fr, h, beta, i0b):
+        rdt = fr.dtype
+        out = []
+        for k in range(-h + 1, h + 1):
+            d = fr - k
+            out.append((jnp.sinc(d) * jnp.i0(beta * jnp.sqrt(jnp.clip(1 - (d / h) ** 2, 0, 1))) / i0b).astype(rdt))
+        return out
+
+    def gather(x, i0, fr, h, beta, i0b):
+        n = x.shape[1]
+        out = jnp.zeros(i0.shape, x.dtype)
+        for k, w in zip(range(-h + 1, h + 1), taps(fr, h, beta, i0b)):
+            out = out + jnp.take_along_axis(x, jnp.mod(i0 + k, n), axis=1) * w
+        return out
+
+    def window(x, e, fr, valid, org, h, beta, i0b, *, stride, T, D, R, shift):
+        m, nx = x.shape
+        nout = e.shape[1]
+        nt = -(-nout // T)
+        pad = nt * T - nout
+        if pad:
+            e = jnp.pad(e, ((0, 0), (0, pad)), mode='edge')
+            fr = jnp.pad(fr, ((0, 0), (0, pad)))
+            valid = jnp.pad(valid, ((0, 0), (0, pad)))
+
+        def tiles(a):                                       # [m, nt T] -> [nt m, T], tile-major
+            return a.reshape(m, nt, T).transpose(1, 0, 2).reshape(nt * m, T)
+        E, V, F = tiles(e), tiles(valid), tiles(fr)
+        big = jnp.iinfo(jnp.int32).max
+        orgr = jnp.repeat(org.astype(jnp.int32), m)        # [nt m]
+        has = jnp.any(V, axis=1)
+        s = jnp.where(has, jnp.min(jnp.where(V, E, big), axis=1), orgr)
+        sh = s - orgr
+        d = E - s[:, None]
+        ok = jnp.all(jnp.where(V, d < D, True)) & jnp.all((sh >= 0) & (sh < R))
+        d = jnp.clip(d, 0, D - 1)
+        sh = jnp.clip(sh, 0, R - 1)
+        Lw = stride * (T - 1) + D + 2 * h - 1
+        W = Lw + R - 1
+        need = nx - 1 + W                                   # the windows start in [0, nx): x continued periodically
+        xe = x if need <= nx else jnp.concatenate([x] * (need // nx) + [x[:, :need % nx]] * (need % nx > 0), axis=1)
+        st =jnp.mod(stride * T * jnp.arange(nt, dtype=jnp.int32) + org.astype(jnp.int32) - (h - 1), nx)
+        G = jnp.concatenate([lax.dynamic_slice_in_dim(xe, st[t], W, axis=1) for t in range(nt)], axis=0)
+        if R > 1:
+            if shift == 'slice':
+                G = jax.vmap(lambda g, k: lax.dynamic_slice_in_dim(g, k, Lw))(G, sh)
+            else:
+                for b in reversed(range((R - 1).bit_length())):
+                    step = 1 << b
+                    L = Lw + step - 1
+                    G = jnp.where(((sh >> b) & 1).astype(bool)[:, None], G[:, step:step + L], G[:, :L])
+        parts = [G] if stride == 1 else [G[:, q::stride] for q in range(stride)]
+        w = taps(F, h, beta, i0b)
+        out = jnp.zeros((nt * m, T), x.dtype)
+        for o in range(D + 2 * h - 1):
+            Wo = 0
+            for dv in range(max(0, o - 2 * h + 1), min(D - 1, o) + 1):
+                Wo = jnp.where(d == dv, w[o - dv], Wo)
+            y = parts[o % stride][:, o // stride:o // stride + T]
+            out = out + y * Wo
+        out = out.reshape(nt, m, T).transpose(1, 0, 2).reshape(m, nt * T)
+        return (out[:, :nout] if pad else out), ok
+
+    def read(x, i0, e, fr, valid, org, h, beta, i0b, plan):
+        """plan: None (gather) or (stride, T, D, R, shift). -> (out, whether the windows held every read)."""
+        if plan is None:
+            return gather(x, i0, fr, h, beta, i0b), jnp.bool_(True)
+        stride, T, D, R, shift = plan
+        return window(x, e, fr, valid, org, h, beta, i0b, stride=stride, T=T, D=D, R=R, shift=shift)
+
+    return gather, window, read
+
 
 def _jax_kernels():
     import jax
@@ -602,25 +812,16 @@ def _jax_kernels():
             val = lax.optimization_barrier(tab[i] * (1 - w) + tab[i + 1] * w)
         return jnp.where((t >= -1) & (t <= 1), val, 0) if edge else val
 
-    def interp(x, i0, fr, h, beta, i0b):
-        """Kaiser-windowed sinc (16 taps, beta 2.2 h; the kernels' wk_interp) of the rows of x [m, n] at integer i0
-        [m, k] + fr (in [0, 1))."""
-        n = x.shape[1]
-        out = jnp.zeros(i0.shape, x.dtype)
-        rdt = x.real.dtype
-        for k in range(-h + 1, h + 1):
-            d = fr - k
-            w = (jnp.sinc(d) * jnp.i0(beta * jnp.sqrt(jnp.clip(1 - (d / h) ** 2, 0, 1))) / i0b).astype(rdt)
-            out = out + jnp.take_along_axis(x, jnp.mod(i0 + k, n), axis=1) * w
-        return out
+    read = _jax_reads()[2]
 
     def cis(ph, cdt):
         return lax.complex(jnp.cos(ph), jnp.sin(ph)).astype(cdt)
 
     def cols(Xc, jin0, nin, nr, tap):
-        j = jin0 + jnp.arange(nin)
-        w = ((j >= 0) & (j < nr)).astype(tap.dtype) * tap
-        return jnp.take(Xc, jnp.clip(j, 0, nr - 1), axis=1) * w[None, :]
+        """Input columns jin0 .. jin0 + nin of Xc (zero outside 0 .. nr) times the taper: a dynamic slice of the rows
+        padded with nin zeros at each end (a column gather costs a TPU seconds)."""
+        Xz = jnp.pad(Xc, ((0, 0), (nin, nin)))
+        return lax.dynamic_slice_in_dim(Xz, jnp.clip(jin0, -nin, nr) + nin, nin, axis=1) * tap[None, :]
 
     def rows_of(v, r0, m):
         return lax.dynamic_slice_in_dim(v, r0, m, axis=0)
@@ -634,14 +835,14 @@ def _jax_kernels():
             cyc = cyc + (x - jnp.round(x) if t < 2 else x)
         return (2 * np.pi) * cyc
 
-    @functools.partial(jax.jit, static_argnames=('m', 'n', 'nin', 'nc', 'h', 'pdt', 'akey', 'rkey'))
-    def omk(Xa, r0, jin0, j0, tap, av, Dv, fr, ea, eb, wb, s1, s2, dr, pr, ez, az, klo, khi, atab, rtab, sc, *, m, n,
-            nin, nc, h, pdt, akey, rkey):
-        cdt = Xa.dtype
-        rdt = Xa.real.dtype
-        na, nr = Xa.shape
+    @functools.partial(jax.jit, static_argnames=('m', 'n', 'nin', 'nc', 'h', 'pdt', 'akey', 'rkey', 'rd'))
+    def omk(Xr, Xi, r0, jin0, j0, tap, av, Dv, fr, ea, eb, wb, s1, s2, dr, pr, ez, az, klo, khi, atab, rtab, sc, org=None,
+            *, m, n, nin, nc, h, pdt, akey, rkey, rd=None):
+        rdt = Xr.dtype
+        cdt = jnp.result_type(rdt, jnp.complex64)
+        na, nr = Xr.shape
         fc, fs, kR, prf, v, sin_s, ka, kr, beta, i0b = (sc[i] for i in range(10))
-        Xc = lax.dynamic_slice_in_dim(Xa, r0, m, axis=0)
+        Xc = lax.complex(lax.dynamic_slice_in_dim(Xr, r0, m, axis=0), lax.dynamic_slice_in_dim(Xi, r0, m, axis=0))
         X = jnp.fft.fft(cols(Xc, jin0, nin, nr, tap), n, axis=1)
         a = rows_of(av, r0, m).astype(pdt)[:, None]
         D = rows_of(Dv, r0, m).astype(pdt)[:, None]
@@ -668,21 +869,23 @@ def _jax_kernels():
                * table(rkey, rtab, kr.astype(pdt) * fin, False) * inb)
         q = 1 - s * s
         amp = wgt * (fcp * D + fp) / (fcp + fin) * prf * jnp.sqrt(C / (2 * (fcp + fin) * v * v * q * jnp.sqrt(q)))
-        Y = interp(X, kp[None, :] + fl.astype(jnp.int32), (dl - fl).astype(rdt), h, beta.astype(rdt), i0b.astype(rdt))
+        e = fl.astype(jnp.int32)
+        Y, ok = read(X, kp[None, :] + e, e, (dl - fl).astype(rdt), inb, org, h, beta.astype(rdt), i0b.astype(rdt), rd)
         Y = Y * amp.astype(rdt) * wb[None, :]
         y = lax.dynamic_slice_in_dim(jnp.fft.ifft(Y, axis=1), j0, nc, axis=1)
         ph = (rows_of(az, r0, m).astype(pdt)[:, None] * dr[nc:].astype(pdt)[None, :]
               + ramp(s2, r0, m, jnp.arange(nc), pdt))
-        return y * (pr[None, :] * rows_of(ez, r0, m)[:, None]) * cis(ph, cdt)
+        y = lax.optimization_barrier(y * (pr[None, :] * rows_of(ez, r0, m)[:, None]) * cis(ph, cdt))
+        return jnp.real(y), jnp.imag(y), ok             # (the barrier: XLA's CPU fused the read into both planes)
 
-    @functools.partial(jax.jit, static_argnames=('m', 'n', 'nin', 'nc', 'h', 'pdt', 'akey'))
-    def rda(Xa, r0, jin0, tap, av, fr, ea, eb, ks, mu, ip, fpv, q, pin, s2, dr, pr, ez, az, klo, khi, atab, sc, *, m, n,
-            nin, nc, h, pdt, akey):
-        cdt = Xa.dtype
-        rdt = Xa.real.dtype
-        na, nr = Xa.shape
+    @functools.partial(jax.jit, static_argnames=('m', 'n', 'nin', 'nc', 'h', 'pdt', 'akey', 'rd'))
+    def rda(Xr, Xi, r0, jin0, tap, av, fr, ea, eb, ks, mu, ip, fpv, q, pin, s2, dr, pr, ez, az, klo, khi, atab, sc, org=None,
+            *, m, n, nin, nc, h, pdt, akey, rd=None):
+        rdt = Xr.dtype
+        cdt = jnp.result_type(rdt, jnp.complex64)
+        na, nr = Xr.shape
         fc, prf, v, sin_s, ka, beta, i0b = (sc[i] for i in range(7))
-        Xc = lax.dynamic_slice_in_dim(Xa, r0, m, axis=0)
+        Xc = lax.complex(lax.dynamic_slice_in_dim(Xr, r0, m, axis=0), lax.dynamic_slice_in_dim(Xi, r0, m, axis=0))
         X = jnp.fft.fft(cols(Xc, jin0, nin, nr, tap), n, axis=1)
         a = rows_of(av, r0, m).astype(pdt)[:, None]
         f = fr.astype(pdt)[None, :]
@@ -702,16 +905,42 @@ def _jax_kernels():
         dl = rows_of(fpv, r0, m).astype(pdt)[:, None] + rows_of(mu, r0, m).astype(pdt)[:, None] * q.astype(pdt)[None, :]
         fl = jnp.floor(dl)
         i0 = pin[None, :] + rows_of(ip, r0, m)[:, None] + fl.astype(jnp.int32)
-        y = interp(Z, i0, (dl - fl).astype(rdt), h, beta.astype(rdt), i0b.astype(rdt))
+        e = i0 - 2 * jnp.arange(nc, dtype=jnp.int32)[None, :]                  # pin[j] = pin[0] + 2 j
+        live = jnp.broadcast_to((rows_of(klo, r0, m) <= rows_of(khi, r0, m))[:, None], (m, nc))
+        y, ok = read(Z, i0, e, (dl - fl).astype(rdt), live, org, h, beta.astype(rdt), i0b.astype(rdt), rd)
         ph = (rows_of(az, r0, m).astype(pdt)[:, None] * dr[nc:].astype(pdt)[None, :]
               + ramp(s2, r0, m, jnp.arange(nc), pdt))
-        return y * (pr[None, :] * rows_of(ez, r0, m)[:, None]) * cis(ph, cdt)
+        y = lax.optimization_barrier(y * (pr[None, :] * rows_of(ez, r0, m)[:, None]) * cis(ph, cdt))
+        return jnp.real(y), jnp.imag(y), ok             # (the barrier: XLA's CPU fused the read into both planes)
 
-    @functools.partial(jax.jit, donate_argnums=0)
-    def put(Y, piece, r0, c0):
-        return lax.dynamic_update_slice(Y, piece, (r0, c0))
+    @functools.partial(jax.jit, donate_argnums=(0, 1))
+    def put(Yr, Yi, pr, pi, r0, c0):
+        return (lax.dynamic_update_slice(Yr, pr.astype(Yr.dtype), (r0, c0)),
+                lax.dynamic_update_slice(Yi, pi.astype(Yi.dtype), (r0, c0)))
 
     return omk, rda, put
+
+
+def _jax_planes():
+    """The azimuth transforms at the ends of the JAX program, from the host's complex array (uploaded as its real
+    view [na, nr, 2], as quick_jax uploads) to the real and imaginary planes the blocks' programs take, and back. A
+    TPU has no complex arrays of its own and converts a complex argument or result at every call
+    (resample_jax._planes): the image and the range-Doppler array, handed whole to the program of every block of
+    rows, would be converted that many times."""
+    import jax
+    import jax.numpy as jnp
+    from jax import lax
+
+    @jax.jit
+    def first(x):
+        X = jnp.fft.fft(lax.complex(x[..., 0], x[..., 1]), axis=0)
+        return jnp.real(X), jnp.imag(X)
+
+    @functools.partial(jax.jit, donate_argnums=(0, 1))
+    def last(Yr, Yi):
+        y = jnp.fft.ifft(lax.complex(Yr, Yi), axis=0)
+        return jnp.real(y), jnp.imag(y)
+    return first, last
 
 
 _JAX = []
@@ -756,15 +985,16 @@ def _jax(data, p, blocks, algorithm, nout, *, compressed, rwin, awin, umax, src,
         ctx.enter_context(jax.default_device(device))
     with ctx:
         if not _JAX:
-            _JAX.append(_jax_kernels())
-        omk, rda, put = _JAX[0]
+            _JAX.append(_jax_kernels() + _jax_planes())
+        omk, rda, put, first, last = _JAX[0]
         fdt = jnp.float64 if x64 else jnp.float32
         rdt = np.float64 if cdt == np.complex128 else np.float32
-        jcdt = jnp.complex128 if cdt == np.complex128 else jnp.complex64
         jp = jnp.float64 if pdt == 'float64' else jnp.float32
         na, nr = data.shape
-        Xa = jnp.fft.fft(jnp.asarray(np.asarray(data).astype(cdt, copy=False)), axis=0)
-        Y = jnp.zeros((na, nout), jcdt)
+        x = np.ascontiguousarray(data, cdt)
+        Xp = first(jnp.asarray(x.view(rdt).reshape(na, nr, 2)))                # the planes of the image's spectrum
+        del x
+        Y = (jnp.zeros((na, nout), rdt), jnp.zeros((na, nout), rdt))
         h = taps // 2
         beta = 2.2 * h
         atab = jnp.asarray(_window_table(awin), fdt)
@@ -775,37 +1005,77 @@ def _jax(data, p, blocks, algorithm, nout, *, compressed, rwin, awin, umax, src,
 
         def X(a):
             return jnp.asarray(np.asarray(a).astype(cdt))
-        for b in blocks:
+        mode = _read_mode(device.platform if device is not None else plat)        # the device that runs it
+        shift = 'barrel' if JAX_SHIFT == 'auto' else JAX_SHIFT
+        if shift not in ('barrel', 'slice'):
+            raise ValueError(f"_wk.JAX_SHIFT: 'auto', 'barrel' or 'slice', got {JAX_SHIFT!r}")
+
+        def block(Y, Xp, b, windows):
+            """Block b's columns of the range-Doppler image Y (real planes), one block of rows at a time: -> (Y, the
+            windowed reads' checks, one device scalar per block of rows)."""
             n = fft_size(p, b.nin, algorithm, compressed)
             v = vectors(p, b, algorithm, na, n, compressed=compressed, rwin=rwin, src=src, umax=umax, band=True)
             ka = v['ka'] / umax
             kb = (jnp.asarray(v['klo'], jnp.int32), jnp.asarray(v['khi'], jnp.int32))
             tap = b.taper()
             tapj = jnp.asarray(np.ones(b.nin) if tap is None else tap, rdt)
-            per = n * np.dtype(cdt).itemsize * (12 if algorithm == 'rda' else 8) + 16 * h * nout
+            nk = n if algorithm == 'omegak' else b.nc                 # the read's output columns
+            plan = _read_plan(p, v, algorithm, n, nk, h) if windows else None
+            per = n * np.dtype(cdt).itemsize * (12 if algorithm == 'rda' else 8)
+            if plan is None:                                          # the gathers' indices and weights
+                per += 16 * h * nout
+            else:                                                     # the windows and a shifted copy (the weights
+                nt = -(-nk // plan['T'])                              # are fused with the read)
+                Rg = _read_origins(plan, 0, na)[1]
+                per += 2 * np.dtype(cdt).itemsize * nt * (plan['stride'] * plan['T'] + plan['D'] + 2 * h + Rg)
             m = _xp.jax_rows(na, per, 'omega-k' if algorithm == 'omegak' else 'RDA')
             if plat == 'cpu':
                 m = min(m, max(1, int((512 << 20) // per)))
             starts = sorted({min(r, na - m) for r in range(0, na, m)})
+            if algorithm == 'omegak':
+                fn = omk
+                args = (b.jin0, b.c0 - b.jin0, tapj, F(v['av']), F(v['Dv']), F(v['fr']), X(v['ea']), X(v['eb']),
+                        X(v['wb']), F(v['s1']), F(v['s2']), F(v['dr']), X(v['pr']), X(v['ezj']), F(v['az']), *kb, atab,
+                        jnp.asarray(v['rtab'], fdt), F([p.fc, p.fs, v['kR'], p.prf, b.v, v['sin_s'], ka, v['kr'],
+                                                        beta, np.i0(beta)]))
+                static = dict(rkey=_window_key(rwin if not compressed else None))
+            else:
+                fn = rda
+                args = (b.jin0, tapj, F(v['av']), F(v['fr']), X(v['ea']), X(v['eb']), F(v['ks']), F(v['mu']),
+                        jnp.asarray(v['ip'], jnp.int32), F(v['fpv']), F(v['q']), jnp.asarray(v['pin'], jnp.int32),
+                        F(v['s2']), F(v['dr']), X(v['pr']), X(v['ezj']), F(v['az']), *kb, atab,
+                        F([p.fc, p.prf, b.v, v['sin_s'], ka, beta, np.i0(beta)]))
+                static = {}
+            checks = []
             for r0 in starts:
-                if algorithm == 'omegak':
-                    sc = F([p.fc, p.fs, v['kR'], p.prf, b.v, v['sin_s'], ka, v['kr'], beta, np.i0(beta)])
-                    piece = omk(Xa, r0, b.jin0, b.c0 - b.jin0, tapj, F(v['av']), F(v['Dv']), F(v['fr']), X(v['ea']),
-                                X(v['eb']), X(v['wb']), F(v['s1']), F(v['s2']), F(v['dr']), X(v['pr']), X(v['ezj']),
-                                F(v['az']),
-                                *kb, atab, jnp.asarray(v['rtab'], fdt), sc, m=m, n=n, nin=b.nin, nc=b.nc, h=h, pdt=jp,
-                                akey=akey, rkey=_window_key(rwin if not compressed else None))
-                else:
-                    sc = F([p.fc, p.prf, b.v, v['sin_s'], ka, beta, np.i0(beta)])
-                    piece = rda(Xa, r0, b.jin0, tapj, F(v['av']), F(v['fr']), X(v['ea']), X(v['eb']), F(v['ks']),
-                                F(v['mu']), jnp.asarray(v['ip'], jnp.int32), F(v['fpv']), F(v['q']),
-                                jnp.asarray(v['pin'], jnp.int32), F(v['s2']), F(v['dr']), X(v['pr']), X(v['ezj']),
-                                F(v['az']), *kb, atab, sc, m=m, n=n, nin=b.nin, nc=b.nc, h=h, pdt=jp, akey=akey)
-                Y = put(Y, piece.astype(jcdt), r0, b.c0)
-        del Xa
-        img = jnp.fft.ifft(Y, axis=0)
-        out = np.empty(img.shape, cdt)
-        _xp.to_host(out, (slice(None), slice(None)), img)
+                rd, org = None, None
+                if plan is not None:
+                    org, R = _read_origins(plan, r0, m)
+                    rd = (plan['stride'], plan['T'], plan['D'], R, shift)
+                    org = jnp.asarray(org)
+                pr, pi, ok = fn(*Xp, r0, *args, org, m=m, n=n, nin=b.nin, nc=b.nc, h=h, pdt=jp, akey=akey, rd=rd,
+                                **static)
+                Y = put(*Y, pr, pi, r0, b.c0)
+                if plan is not None:
+                    checks.append(ok)
+            return Y, checks
+
+        checks = []
+        for i, b in enumerate(blocks):
+            Y, ck = block(Y, Xp, b, mode != 'gather')
+            checks += [(i, c) for c in ck]
+        if checks and mode == 'window':
+            # one transfer after all blocks are queued; a block whose reads left the windows (the host's bounds were
+            # wrong) is formed again with the gathers, its columns being its own
+            ok = np.asarray(jnp.stack([c for _, c in checks]))
+            for i in sorted({i for (i, _), good in zip(checks, ok) if not good}):
+                Y = block(Y, Xp, blocks[i], False)[0]
+        del Xp
+        re, im = last(*Y)
+        del Y
+        out = np.empty((na, nout), cdt)
+        out.real[...] = np.asarray(re)                # the planes: a TPU hands a complex array over far slower
+        out.imag[...] = np.asarray(im)
         return out
 
 

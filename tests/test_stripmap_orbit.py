@@ -217,3 +217,23 @@ def test_orbit_backends(scene):
         e = 10 * np.log10(np.sum(np.abs(img - ref) ** 2) / np.sum(np.abs(ref) ** 2))
         print(f'{b} against cpu: {e:.1f} dB')
         assert e < -100, (b, e)
+
+
+@pytest.mark.parametrize('algorithm', ['omegak', 'rda'])
+def test_orbit_jax_reads(scene, algorithm):
+    """The JAX engine (on JAX's default device) forms the same orbital image with its windowed reads (a TPU's) as
+    with its gathers, to more than 120 dB: blocks of 400 columns with their tapers, guards and inputs beyond the
+    data, each with its own effective track."""
+    from fastsar import _wk
+    kw = dict(algorithm=algorithm, compressed=True, awin='hann', block=400)
+    imgs = {}
+    old = _wk.JAX_READ
+    try:
+        for mode in ('gather', 'window-only'):
+            _wk.JAX_READ = mode
+            imgs[mode] = sm.focus_orbit(scene['data'], scene['p'], scene['ant'], backend='jax', **kw)['image']
+    finally:
+        _wk.JAX_READ = old
+    e = 10 * np.log10(np.sum(np.abs(imgs['window-only'] - imgs['gather']) ** 2) / np.sum(np.abs(imgs['gather']) ** 2))
+    print(f'{algorithm}: windowed reads against gathers {e:.1f} dB')
+    assert e < -120, (algorithm, e)

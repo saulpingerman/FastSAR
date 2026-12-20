@@ -155,6 +155,24 @@ def test_tops_reversed_steering(tops, tops_focused):
     assert pb < 0.3 * pk
 
 
+@pytest.mark.parametrize('alg', ['omegak', 'rda'])
+def test_tops_jax_reads(tops, alg):
+    """TOPS's fine focusing on the JAX engine (JAX's default device; an upsampled PRF and the whole Doppler band): the
+    windowed reads (a TPU's) and the gathers form the same image to more than 120 dB."""
+    from fastsar import _wk
+    imgs = {}
+    old = _wk.JAX_READ
+    try:
+        for mode in ('gather', 'window-only'):
+            _wk.JAX_READ = mode
+            imgs[mode] = bm.focus_burst(tops.raw, tops.b, alg, rwin=RWIN, backend='jax')[0]
+    finally:
+        _wk.JAX_READ = old
+    e = rel_db(imgs['window-only'], imgs['gather'])
+    print(f'\nTOPS {alg}: windowed reads against gathers {e:.1f} dB')
+    assert e < -120, (alg, e)
+
+
 # ------------------------------------------------------------------ ScanSAR, two subswaths
 
 ALGS = (('omega-k', 'omegak', {}), ('RDA+SRC', 'rda', {}))               # images have far sidelobes
