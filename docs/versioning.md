@@ -50,8 +50,9 @@ behaviour available through an argument.
 
 Defaults freeze at 1.0, the factorized former's default plan per device class among them
 ([precision.md](precision.md#the-default-plan)): the table's entries for the listed device classes change only in
-a major release. A minor release may add a class (a device that took the common plan then takes its own), with a
-changelog line. `pmax=<number>` pins the plan on every device and version.
+a major release, and so do the cases in which `'auto'` keeps 0.5.0's plan instead (a former with an aperture
+weight, a short aperture). A minor release may add a class (a device that took the common plan then takes its
+own), with a changelog line. `pmax=<number>` pins the plan on every device and version.
 
 ## Deprecation
 

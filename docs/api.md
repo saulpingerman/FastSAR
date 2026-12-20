@@ -166,11 +166,13 @@ experimental warn on first use ([below](#experimental)). The calls of 0.4 that 0
   ref=None, range_gate='auto')`: plans and compiles once; `former(S)` forms each image. `pmax`: the passband
   fraction of the decimation filters (70 dB), `'auto'` (default) the default plan of the device class (the CPU's
   architecture, the GPU's compute capability, the TPU's generation; a device not listed takes the common default:
-  [precision.md](precision.md#the-default-plan)), or a number between 0 and 1, that passband on every device and
-  version (`pmax=0.4` gives 0.5.0's images, the default plan of 0.5); anything else raises `ValueError`. Where
-  `backend='auto'` falls back to the `cpu` backend (below) it takes the cpu's default plan.
+  [precision.md](precision.md#the-default-plan)), but 0.5.0's 0.4 with an `aperture_weight` and where the device's
+  passband would leave a level's pulses undecimated (a short aperture); or a number between 0 and 1, that passband
+  on every device and version (`pmax=0.4` gives 0.5.0's images, the default plan of 0.5); anything else raises
+  `ValueError`. Where `backend='auto'` falls back to the `cpu` backend (below) it takes the cpu's default plan.
   Attributes `pmax` (the passband taken), `plan` (`dict(pmax, atten, device_class, source)`, `source` being
-  `'table'`, `'common'` or `'explicit'`), `plan_note` (the plan in words), `T`, `predicted_error_db`, `range_gate`
+  `'table'`, `'common'`, `'weighted'`, `'guard'` or `'explicit'`), `plan_note` (the plan in words), `T`,
+  `predicted_error_db`, `range_gate`
   (None, or what the gate kept), `fallback` (None, or a note: `backend='auto'` took the `cpu` backend where the
   `cuda` final stage cannot hold the plan, more than about 200 frequency samples per final tile; or a `float16`
   image overflowed the half range and was formed again at `float32` on the same backend, with the same plan). `range_gate`: the history gated in range to the image's swath before formation: `'auto'` where the
@@ -589,7 +591,8 @@ this release), and `'auto'` takes the GPU where CuPy has one and otherwise the C
   `umax` serve a patch. `amask`: the azimuth window is zero beyond `umax` instead of held at its edge value.
   `receive`, `troposphere`: a raw reader's `meta['receive']` and `meta['troposphere']`, each patch then formed with
   the receiver at its center's echo time and the troposphere delay of its own center removed. `pmax`:
-  `ImageFormer`'s, for every patch.
+  `ImageFormer`'s, for every patch (`'auto'`: 0.4 for patches with the azimuth window in their final stage, which
+  is how a beam and `awin` form them); `info`'s dicts carry each patch's `plan`.
 - `form_stripmap(data, p, *, ...)`: mosaic of straight-track echoes; returns `(image, r, x)`.
 - `echoes_to_fx(data, p, compressed=False, rwin=None)`, `stripmap_beam(p, ant, direction=(1.0, 0.0, 0.0))`,
   `straight_track(p, height=0.0)`, `simulate(p, ant, targets, amp=None, beam=None)`, `backproject(data, p, ant,

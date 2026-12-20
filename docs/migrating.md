@@ -37,10 +37,10 @@ gives the measurements):
 - `stripmap.omegak`, `rda`, `focus_stripmap` and `burst.focus_burst` take `backend='auto'` (a GPU or a TPU where
   there is one) and run wholly on the device.
 - `quicklook(backend='auto')` and polar format's `'auto'` choose the device by a cost model.
-- Factorized backprojection takes the default plan of its device class (`pmax='auto'`,
-  [precision.md](precision.md#the-default-plan)), so its images differ from 0.5's where that passband is not 0.4;
-  `pmax=0.4` gives 0.5's images (`form_image`, `ImageFormer`, and since 1.0 `form_cphd`, `process_cphd`,
-  `process_stack` and `patches.form_mosaic`).
+- Factorized backprojection takes the default plan of its device class (`pmax='auto'`, 0.6;
+  [precision.md](precision.md#the-default-plan)), so its whole images differ from 0.5's (mosaics, with their
+  aperture weight, and short apertures keep 0.4); `pmax=0.4` gives 0.5's images (`form_image`, `ImageFormer`, and
+  since 1.0 `form_cphd`, `process_cphd`, `process_stack` and `patches.form_mosaic`).
 
 ## From 0.4 to 0.5
 
