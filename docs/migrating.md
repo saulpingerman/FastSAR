@@ -42,8 +42,9 @@ gives the measurements):
   where 0.5 raised it from the first call.
 - Factorized backprojection takes the default plan of its device class (`pmax='auto'`: 0.6, 0.65 on x86-64 CPUs, 0.7 on a TPU v5e;
   [precision.md](precision.md#the-default-plan)), so its whole images differ from 0.5's (mosaics, with their
-  aperture weight, and short apertures keep 0.4); `pmax=0.4` gives 0.5's images (`form_image`, `ImageFormer`, and
-  since 1.0 `form_cphd`, `process_cphd`, `process_stack` and `patches.form_mosaic`).
+  aperture weight, and plans that would decimate the pulses less in all keep 0.4); `pmax=0.4` gives 0.5's images
+  (`form_image`, `ImageFormer`, and since 1.0 `form_cphd`, `process_cphd`, `process_stack` and
+  `patches.form_mosaic`).
 
 ## From 0.4 to 0.5
 

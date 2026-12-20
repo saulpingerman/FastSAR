@@ -228,9 +228,9 @@ def form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spac
         of the unambiguous range, False never (fastsar.ImageFormer).
     pmax: the plan of factorized backprojection (fastsar.ImageFormer's, given to every former of the image: the
         spotlight's, the autofocus's, each patch of a moving beam's): 'auto' (default) the device's default plan
-        (0.5.0's, 0.4, for a moving beam's patches, which apply the azimuth window in their final stage, and on a
-        short aperture), a number between 0 and 1 that passband on every device (0.4: 0.5.0's images). A note
-        states the plan taken.
+        (0.5.0's, 0.4, for a moving beam's patches, which apply the azimuth window in their final stage, and where
+        the device's passband would decimate the pulses less in all), a number between 0 and 1 that passband on
+        every device (0.4: 0.5.0's images). A note states the plan taken.
     -> dict(image [nx, ny] complex64, origin [3] (local, pixel (0, 0)), e1, e2 (unit axes, local), spx, spy, mode,
     band (first and last frequency, Hz), bandwidth (spatial frequency support along e1 and e2, cycles/m), window,
     phase_error (autofocus: per pulse, rad, else None), meta (read_cphd's), notes, and the geometry of the grid:
