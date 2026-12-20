@@ -1129,24 +1129,31 @@ def _read_tropo(case, name, twin=False, **kw):
     return io.read_collection(case['path0' if twin else 'path'], **opts)
 
 
-def _range_peak(col, meta, X, backend, troposphere):
-    """The image's peak near the point X (local) along the line of sight from the middle pulse: on a grid 0.25 m
-    apart along the track (2 m either side) by 5 cm along the line of sight (1.5 m either side), the range profiles
-    upsampled 128 times (backproject reads them linearly: 16 times leaves centimeters on these 10 m resolution
-    look-alikes), the row of the peak read by a parabola: its distance from X (m, positive away from the radar)."""
+def _range_peaks(col, meta, pts, backend, troposphere):
+    """The image's peak near each point pts [m, 3] (local) along the line of sight from the middle pulse: on a grid
+    0.25 m apart along the track (2 m either side) by 5 cm along the line of sight (1.5 m either side), the range
+    profiles upsampled 128 times (backproject reads them linearly: 16 times leaves centimeters on these 10 m
+    resolution look-alikes), all the points in one call and 16 pulses at a time (the profiles of 256, at 128 times
+    the wide swath's samples, held 9 GB on ERS's look-alike), the row of each peak read by a parabola: its distance
+    from the point (m, positive away from the radar) [m]."""
     k = len(meta['tx']) // 2
-    u = (X - meta['tx'][k]) / np.linalg.norm(X - meta['tx'][k])
-    v = meta['tx'][k + 1] - meta['tx'][k - 1]
-    v -= (v @ u) * u
-    v /= np.linalg.norm(v)
     a, s = np.arange(-2.0, 2.001, 0.25), np.arange(-1.5, 1.5001, 0.05)
-    img = np.abs(backproject(col['S'], meta['tx'], col['fmin'], col['df'], X + a[:, None, None] * v + s[None, :, None] * u,
-                             rcv=meta['rcv'], ref=meta['ref'], backend=backend, upsample=128, receive=meta['receive'],
-                             troposphere=troposphere))
-    i, j = np.unravel_index(np.argmax(img), img.shape)
-    assert 0 < j < len(s) - 1
-    r = img[i]
-    return s[j] + 0.05 * 0.5 * (r[j - 1] - r[j + 1]) / (r[j - 1] - 2 * r[j] + r[j + 1])
+    grids = []
+    for X in pts:
+        u = (X - meta['tx'][k]) / np.linalg.norm(X - meta['tx'][k])
+        v = meta['tx'][k + 1] - meta['tx'][k - 1]
+        v -= (v @ u) * u
+        v /= np.linalg.norm(v)
+        grids.append(X + a[:, None, None] * v + s[None, :, None] * u)
+    imgs = np.abs(backproject(col['S'], meta['tx'], col['fmin'], col['df'], np.stack(grids), rcv=meta['rcv'], ref=meta['ref'],
+                              backend=backend, upsample=128, chunk=16, receive=meta['receive'], troposphere=troposphere))
+    out = []
+    for img in imgs:
+        i, j = np.unravel_index(np.argmax(img), img.shape)
+        assert 0 < j < len(s) - 1
+        r = img[i]
+        out.append(s[j] + 0.05 * 0.5 * (r[j - 1] - r[j + 1]) / (r[j - 1] - 2 * r[j] + r[j + 1]))
+    return np.array(out)
 
 
 @pytest.mark.parametrize('backend', ['cpu', 'jax', pytest.param('cuda', marks=pytest.mark.cuda)])
@@ -1161,7 +1168,7 @@ def test_troposphere_at_each_pixel(tropo_swath, name, backend, request):
         request.getfixturevalue('jax_cpu')
     case = tropo_swath[name]
     col0, meta0 = _read_tropo(case, name, twin=True)
-    base = np.array([_range_peak(col0, meta0, (p - meta0['origin']) @ meta0['R'].T, backend, None) for p in case['truth']])
+    base = _range_peaks(col0, meta0, (case['truth'] - meta0['origin']) @ meta0['R'].T, backend, None)
     for shift in (0.0, 60e3):
         kw = {}
         if shift:
@@ -1169,8 +1176,8 @@ def test_troposphere_at_each_pixel(tropo_swath, name, backend, request):
         col, meta = _read_tropo(case, name, **kw)
         pts = np.array([(p - meta['origin']) @ meta['R'].T for p in case['truth']])
         pred = io._troposphere_offset(meta['troposphere'], meta['tx'], pts, meta['rcv'])[0]
-        old = np.array([_range_peak(col, meta, X, backend, None) for X in pts]) - base
-        new = np.array([_range_peak(col, meta, X, backend, meta['troposphere']) for X in pts]) - base
+        old = _range_peaks(col, meta, pts, backend, None) - base
+        new = _range_peaks(col, meta, pts, backend, meta['troposphere']) - base
         print(f'  {name} {backend} reference +{shift / 1e3:.0f} km: per pulse {np.round(old, 3)} m (predicted {np.round(pred, 3)}), '
               f'per pixel {np.round(new, 3)} m')
         assert np.abs(old - pred).max() < 0.015 and pred[1] < -0.3
