@@ -144,8 +144,8 @@ def test_vmem_retry(scene, monkeypatch):
     lim = [None]
     monkeypatch.setattr(pallas_ffbp, 'fused_rotate_dec_k3', tight)
     monkeypatch.setattr(api, '_WIN_CAPS', {})
-    # one plan for both formers (pmax given): the default plans differ by device class since 1.0 (a TPU v5e takes
-    # 0.7, jax on a TPU the common 0.6), and this test compares the images
+    # one plan for both formers (pmax given): the default plans may differ by device class (a release may give the
+    # TPU v5e a wider plan than jax's common one), and this test compares the images
     f = fastsar.ImageFormer(col.ant, col.fmin, col.df, S.shape[1], 128, 128, 0.5, 0.5, backend='tpu', pmax=0.6)
     wmax = max(b['win'] for b in f._fn.stages['bands'].values())
     lim[0] = 32 * wmax                       # the third cap (128, 64, 32 times the widest window) fits
