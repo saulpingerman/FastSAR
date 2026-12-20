@@ -271,10 +271,11 @@ def test_the_short_aperture_guard(short_aperture, monkeypatch):
 def _track(P):
     """A straight 6 km track of P pulses 640 km from a 512-pixel grid with 400 MHz of band (test_jax_stream's
     test_gpu_limited_by_xla geometry, with 500 frequency samples): the pulse plan depends on the band's top and the
-    geometry, not on K."""
+    geometry, not on K. The tile is given (T=32), since the cpu backend's own choice depends on the machine (16 on
+    64-bit ARM), and with it the levels' decimations."""
     ant = np.stack([np.full(P, -5e5), np.linspace(-3e3, 3e3, P), np.full(P, 4e5)], 1)
     sp = 0.6 * 299792458.0 / (2 * 20000 * 2e4)
-    return (ant, 9.5e9, 8e5, 500), dict(nx=512, ny=512, spx=sp, spy=sp)
+    return (ant, 9.5e9, 8e5, 500), dict(nx=512, ny=512, spx=sp, spy=sp, T=32)
 
 
 @pytest.mark.parametrize('P, wide, base, source', [
