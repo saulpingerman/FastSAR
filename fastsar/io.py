@@ -2164,7 +2164,9 @@ def read_palsar(path, *, polarization=None, meta=False, height=None, band_margin
     of palsar_bursts and meta['mode'] 'SCANSAR'. fastsar.form_scansar forms and mosaics all bursts.
     Format: JAXA, ALOS/PALSAR Level 1.0 product format description (signal data record: the scan number of a
     ScanSAR line in bytes 61 to 64, its pixel count in bytes 25 to 28, PRF in bytes 57 to 60, slant range to the
-    first sample in bytes 117 to 120); JAXA EORC, ALOS/PALSAR Level 1.1/1.5 product format description
+    first sample in bytes 117 to 120, in whole meters, and the data window position in bytes 121 to 124, in whole
+    nanoseconds, from which the first sample's range is taken: raw.palsar_first_range); JAXA EORC, ALOS/PALSAR
+    Level 1.1/1.5 product format description
     (NEB-070062B) for the leader records shared with the processed products."""
     return _read_palsar(_PalsarScene(path, polarization), meta=meta, height=height, band_margin=band_margin, block=block,
                         troposphere=troposphere, reference_range=reference_range, burst=burst)
@@ -2206,7 +2208,7 @@ def _read_palsar(scene, meta=False, height=None, band_margin=1.0, block=512, tro
     ut, notes_time = scene.times, scene.time_note
     fields = {k_: v[lo:hi] for k_, v in fields.items()}
     ut, P = ut[lo:hi], hi - lo
-    sr0 = fields['slant_range']
+    sr0 = fields['first_range']                      # from the window position (raw.palsar_first_range), not whole meters
     # the echo a line records is of the pulse sent one window delay (2 r0 / c, about 12 PRIs) before the line's
     # time, less one PRI: the time (the 1PPS microsecond counter 'to this PRI') falls a pulse interval after the
     # pulse it is counted from. Without the interval, the thirteen Rosamond reflectors facing an ascending FBD pass
