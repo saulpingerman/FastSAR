@@ -71,8 +71,8 @@ def deprecated(message, since, removal):
 EXPERIMENTAL = {
     'ers': 'reading ERS-1/2 raw data (io.read_ers) is experimental: its images have not been compared with an ESA '
            'or ASF processed product',
-    'radarsat1': 'reading RADARSAT-1 raw data is experimental and outside the public API (io.read_collection reads it '
-                 'with an internal reader): it has not been run on a real file, only on look-alikes written from the '
+    'radarsat1': 'reading RADARSAT-1 raw data is experimental and outside the public API (an internal reader that '
+                 'io.read_collection refuses): it has not been run on a real file, only on look-alikes written from the '
                  'format documents',
     'toa': 'reading a time-of-arrival (TOA) CPHD file is experimental: the transform to frequency samples is checked '
            "only against FastSAR's own writer, since no public TOA file exists",

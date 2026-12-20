@@ -950,7 +950,7 @@ def test_read_radarsat1(radarsat):
     print(f'RADARSAT-1 look-alike: transmitter positions within {d:.3f} m, level across the attenuation step {ratio:.3f}, '
           f'chirp {meta["chirp_rate"] / 1e11:.4f}e11 Hz/s over {meta["pulse_length"] * 1e6:.2f} us')
     assert d < 0.05 and abs(ratio - 1.0) < 0.1 and any('nominal chirp' in n for n in m_raw['notes'])
-    c2, m2 = io.read_collection(info['data'], meta=True, height=h0, pulses=(8, 108), doppler=None)
+    c2, m2 = _read_internal_radarsat1(info['data'], meta=True, height=h0, pulses=(8, 108), doppler=None)   # the data file
     assert c2['S'].shape[0] == 100 and m2['collector'] == 'RADARSAT-1'
     _, m3 = io._read_radarsat1(radarsat['dir'], meta=True, height=h0)                  # the centroid by the echoes and the geometry
     assert any('PRF ambiguity from the broadside geometry' in n for n in m3['notes'])
@@ -963,7 +963,23 @@ def test_radarsat1_scansar_refused(tmp_path):
         io._read_radarsat1(str(tmp_path))
 
 
-def test_form_radarsat1(radarsat):
+def _read_internal_radarsat1(path, **kw):
+    """io.read_collection's keyword filtering with the internal RADARSAT-1 reader, which read_collection refuses."""
+    import inspect
+    allowed = set(inspect.signature(io._read_radarsat1).parameters)
+    return io._read_radarsat1(path, **{k: v for k, v in kw.items() if k in allowed})
+
+
+def test_read_collection_refuses_radarsat1(radarsat):
+    with pytest.raises(ValueError, match='RADARSAT-1'):
+        io.read_collection(radarsat['dir'], meta=True)
+    with pytest.raises(ValueError, match='RADARSAT-1'):
+        fastsar.form_cphd(radarsat['dir'], backend='cpu', spacing=5.0, height=h0, extent=(2600.0, 2600.0))
+
+
+def test_form_radarsat1(radarsat, monkeypatch):
+    # the internal reader through form_cphd's formation (read_collection refuses RADARSAT-1 since 1.0)
+    monkeypatch.setattr(io, 'read_collection', _read_internal_radarsat1)
     out = fastsar.form_cphd(radarsat['dir'], backend='cpu', spacing=5.0, height=h0, extent=(2600.0, 2600.0),
                             reader_options=dict(reference_range=850e3, doppler=None))
     worst, pk = _target_errors(out, radarsat['truth'])
@@ -1019,6 +1035,8 @@ def _read_wide(case, name):
     opts = dict(meta=True, height=case['height'], troposphere=False)
     if name in ('ers', 'radarsat1'):
         opts['doppler'] = 0.0
+    if name == 'radarsat1':
+        return _read_internal_radarsat1(case['path'], **opts)
     return io.read_collection(case['path'], **opts)
 
 
@@ -1126,6 +1144,8 @@ def _read_tropo(case, name, twin=False, **kw):
         opts['doppler'] = 0.0
     if name == 'nisar':
         opts['doppler'] = None                       # the look-alike has no beam
+    if name == 'radarsat1':
+        return _read_internal_radarsat1(case['path0' if twin else 'path'], **opts)
     return io.read_collection(case['path0' if twin else 'path'], **opts)
 
 

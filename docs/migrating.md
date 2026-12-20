@@ -21,7 +21,7 @@ python -W error::DeprecationWarning your_script.py
 | `ImageFormer(..., padded=...)` | nothing: it served `patches.form_mosaic` alone |
 | `FFBP_CPU_FLAGS=...` | `FASTSAR_CPU_FLAGS=...` (the old name is no longer read) |
 | `FASTSAR_PFA_PROGRAM=jax` (0.3.0's polar format program), `FASTSAR_PFA_CZT`, `FASTSAR_PFA_GATHER` | nothing: polar format forms by its stages on every backend, and the variables are no longer read |
-| `io.read_radarsat1(path)`, `sim.write_radarsat1(...)` (experimental) | `io.read_collection(path)` still reads a RADARSAT-1 product, with an internal reader outside the public API (experimental: never run on a real frame) |
+| `io.read_radarsat1(path)`, `sim.write_radarsat1(...)` (experimental) | nothing: RADARSAT-1 raw data are not read in 1.0 (the reader never ran on a real frame), and `io.read_collection` refuses them with a `ValueError` |
 
 Python 3.11 or later: 1.0.0 drops Python 3.10.
 

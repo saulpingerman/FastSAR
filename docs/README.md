@@ -10,8 +10,7 @@ Using FastSAR:
 - [API reference](api.md)
 - [Versioning, deprecation and experimental features](versioning.md)
 - [Real data](real-data.md): the CPHD reader (frequency and time-of-arrival domains), Umbra, Capella and ICEYE
-  collections, NISAR, Sentinel-1, ALOS PALSAR (stripmap and ScanSAR) and ERS raw data (and the internal RADARSAT-1
-  reader)
+  collections, NISAR, Sentinel-1, ALOS PALSAR (stripmap and ScanSAR) and ERS raw data
 - [Sentinel-1 IW and EW](sentinel1.md): whole datatakes from Level-0 on a ground plane or ESA's SLC grid, beta
   nought from ESA's auxiliary files, the noise floor
 - [Platforms](platforms.md): what is supported, experimental and out, and how each is tested

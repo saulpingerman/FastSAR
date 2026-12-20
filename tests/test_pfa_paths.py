@@ -103,13 +103,10 @@ def test_auto_takes_the_host_on_a_tpu_host(scene, monkeypatch, request):
             mp.setattr(quick, '_CUDA', started)
             n = quick._crossover(start)
             if n > 1:
-                mp.setattr(quick, '_HOST_EXCESS', [0.0])
                 assert api._pfa_stages('auto', 'union', n - 1) == 'cpu'
-            mp.setattr(quick, '_HOST_EXCESS', [0.0])
             assert api._pfa_stages('auto', 'union', n) == 'cuda'
     with monkeypatch.context() as mp:                                   # any machine, the device not started
         mp.setattr(quick, '_CUDA', {})
-        mp.setattr(quick, '_HOST_EXCESS', [0.0])
         assert api._pfa_stages('auto', 'union', S.size) == 'cpu'
     with pytest.raises(ValueError, match='size'):
         api._pfa_stages('auto', 'union')

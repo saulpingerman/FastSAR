@@ -675,12 +675,14 @@ goes to the GPU from about 4.4e7 samples of an FX cut (3.2e7 with CuPy imported)
 vectors cost 1.5 ns a sample on the host and 0.3 ns on the GPU. A started GPU takes every cut; it was as fast as the
 host or faster from the smallest.
 
-A single quick look goes where it ends sooner, so a first look that the host forms faster stays there. A process
-that keeps making such looks adds up what they cost on the host beyond the started GPU. Once that sum reaches the
-start, the process takes the GPU, and it then pays at most about the start more than the better choice would.
-0.5.0 kept every look of such a process on the host. This was the known issue of 0.5.0: on the host of an L4
-instance, 1,024-pixel quick looks of 10,000-pulse cuts of two Capella spotlights rewritten as TOA took 0.24 to
-0.26 s against 0.09 s on the GPU, at the second call as at the first.
+Each quick look goes where it ends sooner, by itself. A look that the host forms faster than the GPU with its start
+stays on the host, and so does every later look of the same cut while the GPU has not started: a process that makes
+many such looks pays up to the difference on each, where starting the GPU would have paid once, but no look is slower
+than the other path would have made it. A cut that the host forms slower than the GPU by more than the start goes to
+the GPU at once, and a process that has started the GPU takes it for every cut it forms faster. 0.5.0 kept a
+process's looks on the host below 1e8 samples until the GPU had started. This was the known issue of 0.5.0: on the
+host of an L4 instance, 1,024-pixel quick looks of 10,000-pulse cuts of two Capella spotlights rewritten as TOA took
+0.24 to 0.26 s against 0.09 s on the GPU, at the second call as at the first.
 
 The host's side of the model assumes 8 threads, as measured. Fewer threads are slower (as the workers to the power
 -0.6, measured between 4 and 8). The model is not extrapolated to more threads, so on a larger host it takes the
