@@ -783,7 +783,8 @@ def backproject(S, ant, fmin, df, points, *, rcv=None, ref=None, backend='auto',
     much farther along the line of sight). Without it a point away from the reference range or height keeps the
     difference: 0.11 m of slant range at NISAR's reflectors at Rosamond with the reference at mid swath, 0.38 m with
     it 100 km beyond them. On 'cuda' and 'jax' the offset is taken per block of 256 points, at the block's center
-    with its first-order change across the block (_troposphere_blocks), the CPU's per point."""
+    with its first-order change across the block (io._troposphere_blocks), on the device (on 'jax' the centers' part
+    on the host); on 'cpu' per point."""
     from .api import _backend, _check_history, _check_positions
     backend = 'jax' if backend == 'tpu' else _backend(backend)
     S = _check_history(np.asarray(S))
@@ -835,11 +836,20 @@ def backproject(S, ant, fmin, df, points, *, rcv=None, ref=None, backend='auto',
         return _run_cpu(S, tx, rcv, ref, points.reshape(-1, 3), nfft, inv_dr, kcyc, chunk, beam, span).reshape(shape)
     index, mask, cen, d = _order(points)
     if troposphere is not None:
+        # each block's troposphere on the device: on the GPU all of it (float64 for the centers), with JAX the
+        # points' term (the centers' in float64 on the host); the moved centers back on the host for the pulse spans
         from .io import _troposphere_blocks
-        cen, d = _troposphere_blocks(troposphere, tx, cen, d, rcv)
+        if backend == 'cuda':
+            import cupy as cp
+            cen, d = _troposphere_blocks(troposphere, tx, cp.asarray(cen), cp.asarray(d), rcv)
+            cen = cp.asnumpy(cen)
+        else:
+            import jax.numpy as jnp
+            cen, d = _troposphere_blocks(troposphere, tx, cen, jnp.asarray(d), rcv)
     if backend == 'cuda':
         span = (None if beam is None or beam.get('open') or os.environ.get('FASTSAR_BEAM_GATE', '1') == '0'
-                else _beam_span(beam, tx, rcv, cen, np.abs(d).max(1).max(1) * np.sqrt(3)))
+                else _beam_span(beam, tx, rcv, cen, (abs(d).max(1).max(1).get() if hasattr(d, 'get')      # on the GPU
+                                                     else np.abs(d).max(1).max(1)) * np.sqrt(3)))
         flat = _run_cuda(S, tx, rcv, ref, cen, d, nfft, inv_dr, kcyc, chunk, beam, span)
     elif backend == 'jax':
         flat = _run_jax(S, tx, rcv, ref, cen, d, nfft, inv_dr, kcyc, chunk, beam)

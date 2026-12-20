@@ -1129,24 +1129,31 @@ def _read_tropo(case, name, twin=False, **kw):
     return io.read_collection(case['path0' if twin else 'path'], **opts)
 
 
-def _range_peak(col, meta, X, backend, troposphere):
-    """The image's peak near the point X (local) along the line of sight from the middle pulse: on a grid 0.25 m
-    apart along the track (2 m either side) by 5 cm along the line of sight (1.5 m either side), the range profiles
-    upsampled 128 times (backproject reads them linearly: 16 times leaves centimeters on these 10 m resolution
-    look-alikes), the row of the peak read by a parabola: its distance from X (m, positive away from the radar)."""
+def _range_peaks(col, meta, pts, backend, troposphere):
+    """The image's peak near each point pts [m, 3] (local) along the line of sight from the middle pulse: on a grid
+    0.25 m apart along the track (2 m either side) by 5 cm along the line of sight (1.5 m either side), the range
+    profiles upsampled 128 times (backproject reads them linearly: 16 times leaves centimeters on these 10 m
+    resolution look-alikes), all the points in one call and 16 pulses at a time (the profiles of 256, at 128 times
+    the wide swath's samples, held 9 GB on ERS's look-alike), the row of each peak read by a parabola: its distance
+    from the point (m, positive away from the radar) [m]."""
     k = len(meta['tx']) // 2
-    u = (X - meta['tx'][k]) / np.linalg.norm(X - meta['tx'][k])
-    v = meta['tx'][k + 1] - meta['tx'][k - 1]
-    v -= (v @ u) * u
-    v /= np.linalg.norm(v)
     a, s = np.arange(-2.0, 2.001, 0.25), np.arange(-1.5, 1.5001, 0.05)
-    img = np.abs(backproject(col['S'], meta['tx'], col['fmin'], col['df'], X + a[:, None, None] * v + s[None, :, None] * u,
-                             rcv=meta['rcv'], ref=meta['ref'], backend=backend, upsample=128, receive=meta['receive'],
-                             troposphere=troposphere))
-    i, j = np.unravel_index(np.argmax(img), img.shape)
-    assert 0 < j < len(s) - 1
-    r = img[i]
-    return s[j] + 0.05 * 0.5 * (r[j - 1] - r[j + 1]) / (r[j - 1] - 2 * r[j] + r[j + 1])
+    grids = []
+    for X in pts:
+        u = (X - meta['tx'][k]) / np.linalg.norm(X - meta['tx'][k])
+        v = meta['tx'][k + 1] - meta['tx'][k - 1]
+        v -= (v @ u) * u
+        v /= np.linalg.norm(v)
+        grids.append(X + a[:, None, None] * v + s[None, :, None] * u)
+    imgs = np.abs(backproject(col['S'], meta['tx'], col['fmin'], col['df'], np.stack(grids), rcv=meta['rcv'], ref=meta['ref'],
+                              backend=backend, upsample=128, chunk=16, receive=meta['receive'], troposphere=troposphere))
+    out = []
+    for img in imgs:
+        i, j = np.unravel_index(np.argmax(img), img.shape)
+        assert 0 < j < len(s) - 1
+        r = img[i]
+        out.append(s[j] + 0.05 * 0.5 * (r[j - 1] - r[j + 1]) / (r[j - 1] - 2 * r[j] + r[j + 1]))
+    return np.array(out)
 
 
 @pytest.mark.parametrize('backend', ['cpu', 'jax', pytest.param('cuda', marks=pytest.mark.cuda)])
@@ -1161,7 +1168,7 @@ def test_troposphere_at_each_pixel(tropo_swath, name, backend, request):
         request.getfixturevalue('jax_cpu')
     case = tropo_swath[name]
     col0, meta0 = _read_tropo(case, name, twin=True)
-    base = np.array([_range_peak(col0, meta0, (p - meta0['origin']) @ meta0['R'].T, backend, None) for p in case['truth']])
+    base = _range_peaks(col0, meta0, (case['truth'] - meta0['origin']) @ meta0['R'].T, backend, None)
     for shift in (0.0, 60e3):
         kw = {}
         if shift:
@@ -1169,8 +1176,8 @@ def test_troposphere_at_each_pixel(tropo_swath, name, backend, request):
         col, meta = _read_tropo(case, name, **kw)
         pts = np.array([(p - meta['origin']) @ meta['R'].T for p in case['truth']])
         pred = io._troposphere_offset(meta['troposphere'], meta['tx'], pts, meta['rcv'])[0]
-        old = np.array([_range_peak(col, meta, X, backend, None) for X in pts]) - base
-        new = np.array([_range_peak(col, meta, X, backend, meta['troposphere']) for X in pts]) - base
+        old = _range_peaks(col, meta, pts, backend, None) - base
+        new = _range_peaks(col, meta, pts, backend, meta['troposphere']) - base
         print(f'  {name} {backend} reference +{shift / 1e3:.0f} km: per pulse {np.round(old, 3)} m (predicted {np.round(pred, 3)}), '
               f'per pixel {np.round(new, 3)} m')
         assert np.abs(old - pred).max() < 0.015 and pred[1] < -0.3
@@ -1207,6 +1214,40 @@ def test_factorized_troposphere_per_patch(tropo_swath, name):
     d = errs[False] - errs[True]
     print(f'  {name}: slant-range offsets {np.round(errs[False], 3)} m, the twin without a troposphere {np.round(errs[True], 3)} m')
     assert np.abs(d).max() < 0.02
+
+
+@pytest.mark.parametrize('backend', ['jax', pytest.param('cuda', marks=pytest.mark.cuda)])
+def test_troposphere_blocks_on_device(backend, request):
+    """backproject's per-block troposphere on 'cuda' (all of it on the GPU, float64 for the block centers) and 'jax'
+    (the points' term on the device) gives the host's values to rounding: the centers within a micrometer, each
+    point's offset within two float32 steps of its value (a fused multiply-add may round once less), on 65,536
+    points of hilly ground (0 to 300 m)."""
+    from fastsar.bp import _order
+    P = 512
+    origin = np.ravel(io.geodetic_to_ecf(34.8, -118.1, 700.0))
+    east, north, up = sim.enu_axes(34.8, -118.1)
+    R = np.stack([north, -east, up])
+    tx = np.stack([np.linspace(-3000, 3000, P), np.full(P, -600e3), np.full(P, 500e3)], 1)
+    trop = dict(delay=io.troposphere_delay(tx @ R + origin, tx @ R + origin, np.repeat(origin[None], P, 0)), origin=origin, R=R)
+    g = (np.arange(256) - 128) * 2.0
+    rng = np.random.default_rng(4)
+    pts = np.stack(list(np.meshgrid(g, g, indexing='ij')) + [rng.uniform(0.0, 300.0, (256, 256))], -1)
+    _, _, cen, d = _order(pts)
+    ch, dh = io._troposphere_blocks(trop, tx, cen, d.copy())
+    if backend == 'jax':
+        request.getfixturevalue('jax_cpu')
+        import jax.numpy as jnp
+        cdv, ddv = io._troposphere_blocks(trop, tx, cen, jnp.asarray(d))
+    else:
+        import cupy as cp
+        cdv, ddv = io._troposphere_blocks(trop, tx, cp.asarray(cen), cp.asarray(d))
+        cdv = cp.asnumpy(cdv)
+    ddv = np.asarray(ddv.get() if hasattr(ddv, 'get') else ddv)
+    moved = np.abs(dh - d).max()
+    print(f'  {backend}: centers {np.abs(np.asarray(cdv) - ch).max():.1e} m, points {np.abs(ddv - dh).max():.1e} m apart '
+          f'(the term per point moves them up to {moved * 1e3:.1f} mm)')
+    assert np.abs(np.asarray(cdv) - ch).max() < 1e-6 and moved > 1e-3
+    assert np.all(np.abs(ddv - dh) <= 2 * np.spacing(np.abs(dh)))
 
 
 def test_troposphere_offset_reference():
