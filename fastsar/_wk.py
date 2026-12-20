@@ -875,8 +875,8 @@ def _jax_kernels():
         y = lax.dynamic_slice_in_dim(jnp.fft.ifft(Y, axis=1), j0, nc, axis=1)
         ph = (rows_of(az, r0, m).astype(pdt)[:, None] * dr[nc:].astype(pdt)[None, :]
               + ramp(s2, r0, m, jnp.arange(nc), pdt))
-        y = y * (pr[None, :] * rows_of(ez, r0, m)[:, None]) * cis(ph, cdt)
-        return jnp.real(y), jnp.imag(y), ok
+        y = lax.optimization_barrier(y * (pr[None, :] * rows_of(ez, r0, m)[:, None]) * cis(ph, cdt))
+        return jnp.real(y), jnp.imag(y), ok             # (the barrier: XLA's CPU fused the read into both planes)
 
     @functools.partial(jax.jit, static_argnames=('m', 'n', 'nin', 'nc', 'h', 'pdt', 'akey', 'rd'))
     def rda(Xr, Xi, r0, jin0, tap, av, fr, ea, eb, ks, mu, ip, fpv, q, pin, s2, dr, pr, ez, az, klo, khi, atab, sc, org=None,
@@ -910,8 +910,8 @@ def _jax_kernels():
         y, ok = read(Z, i0, e, (dl - fl).astype(rdt), live, org, h, beta.astype(rdt), i0b.astype(rdt), rd)
         ph = (rows_of(az, r0, m).astype(pdt)[:, None] * dr[nc:].astype(pdt)[None, :]
               + ramp(s2, r0, m, jnp.arange(nc), pdt))
-        y = y * (pr[None, :] * rows_of(ez, r0, m)[:, None]) * cis(ph, cdt)
-        return jnp.real(y), jnp.imag(y), ok
+        y = lax.optimization_barrier(y * (pr[None, :] * rows_of(ez, r0, m)[:, None]) * cis(ph, cdt))
+        return jnp.real(y), jnp.imag(y), ok             # (the barrier: XLA's CPU fused the read into both planes)
 
     @functools.partial(jax.jit, donate_argnums=(0, 1))
     def put(Yr, Yi, pr, pi, r0, c0):
