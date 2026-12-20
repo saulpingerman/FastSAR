@@ -89,6 +89,10 @@ was published on PyPI.
   round 27's window about zero Doppler gave the reflectors 1.0 m of spread along the track, one about the beam
   0.06 m). `read_ers` and `read_radarsat1` take their centroid's fraction of the PRF from the same estimator
   (unchanged in value).
+- Sentinel-1 EW is supported, no longer experimental, on its bursts' agreement with ESA's SLCs: `form_sentinel1`
+  and `io.read_sentinel1` read EW bursts without an `ExperimentalWarning`. No EW corner reflector has been measured,
+  and Sentinel-1A EW seams at high latitude are still open ([sentinel1.md](docs/sentinel1.md#status-and-known-limits)).
+  Wave mode stays experimental.
 
 ### Removed
 

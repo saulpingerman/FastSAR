@@ -2703,8 +2703,6 @@ def read_sentinel1(path, *, polarization=None, meta=False, height=None, band_mar
         swath = int(vals[np.argmax(counts)])
     swath = int(swath)
     tops = swath in s1.SWATH_NAMES
-    if tops and s1.SWATH_NAMES[swath].startswith('EW'):
-        _warnings.experimental('sentinel1_ew')
     # wave mode (ESA's names: S1A_WV_RAW__0S..., s1a-wv1-raw-s-vv-...): no wave Level-0 product is distributed, so none
     # has been compared with ESA's WV SLC; its imagettes are read as one stripmap swath
     if '-wv' in base.lower() or '_wv_' in os.path.basename(str(path).rstrip('/')).lower():
