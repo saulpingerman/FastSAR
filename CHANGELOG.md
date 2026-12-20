@@ -122,12 +122,11 @@ unchanged.
   each path's seconds fitted to measured quick looks ([performance](docs/performance.md#quick-look)). The model
   counts the cut's samples, and for a time-of-arrival file also the samples of the whole vectors its read
   transforms. A process that has not started the GPU also pays the device's start: 0.37 s on the workstation
-  measured, 0.27 s where CuPy is already imported. When a process keeps forming cuts on the host that the started
-  GPU would form faster, it moves to the GPU once their excess reaches that start. 0.5.0 kept a process's first
-  quick look on the host below 1e8 samples, and every later one too while the GPU had not started. On the
-  measured cuts, the model took the faster path in all 42 cases against 36 for the rule of 0.5.0, whose worst
-  miss cost 0.36 s. A process making repeated 1,024-pixel looks of a TOA cut (0.27 s each on the host, 0.06 s on
-  the GPU) now moves to the GPU at its second look. `form_image(algorithm='pfa', backend='auto')` uses the same
+  measured, 0.27 s where CuPy is already imported. Each look is chosen by itself: a look that the host forms
+  faster than the GPU with its start stays on the host, as do repeated looks of that cut until the GPU has
+  started. 0.5.0 kept a process's first quick look on the host below 1e8 samples, and every later one too while
+  the GPU had not started. On the measured cuts, the model took the faster path in all 42 cases against 36 for the
+  rule of 0.5.0, whose worst miss cost 0.36 s. `form_image(algorithm='pfa', backend='auto')` uses the same
   model. `quick.AUTO_CUDA_SAMPLES` and `quick.AUTO_CUDA_FIRST_SAMPLES` are gone; `quick.AUTO_HOST_*` and
   `quick.AUTO_CUDA_*` hold the model.
 - `precision='float16'` no longer checks each image for non-finite pixels on the host. The cuda former's own

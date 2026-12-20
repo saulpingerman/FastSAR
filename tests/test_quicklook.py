@@ -1045,8 +1045,8 @@ def test_factorized_former_on_jax(spot, request, monkeypatch):
 def test_auto_backend_by_the_cost_of_the_cut(spot, monkeypatch):
     """K11: 'auto' takes the path the model says ends the quick look soonest (quick._seconds): the warm GPU from the
     cut whose host time exceeds the GPU's on; in a process whose CUDA stages have not run, from where the host's
-    excess pays the device's start (AUTO_CUDA_START_IMPORTED with CuPy imported, AUTO_CUDA_START without), the
-    excess that cuts formed on the host have run up counting toward it. A time-of-arrival cut counts its read's
+    excess over the GPU pays the device's start (AUTO_CUDA_START_IMPORTED with CuPy imported, AUTO_CUDA_START
+    without), each look by itself: repeated looks below that cut stay on the host. A time-of-arrival cut counts its read's
     transforms (the whole vectors), so a TOA cut goes to the GPU from fewer samples than an FX one. No device is asked
     for where the host is taken, and JAX is asked only where a TPU may be present."""
     import importlib.util
@@ -1065,7 +1065,6 @@ def test_auto_backend_by_the_cost_of_the_cut(spot, monkeypatch):
     saved = sys.modules.pop('jax', None)
     try:
         monkeypatch.setattr(quick, '_CUDA', {'cols': None})                     # the device has formed a look here
-        monkeypatch.setattr(quick, '_HOST_EXCESS', [0.0])
         warm = quick._crossover(0.0)
         if warm > 1:
             assert quick._auto(warm - 1) == 'cpu' and not asked
@@ -1076,30 +1075,27 @@ def test_auto_backend_by_the_cost_of_the_cut(spot, monkeypatch):
         assert first > warm
         asked.clear()
         assert quick._auto(first - 1) == 'cpu' and not asked
-        monkeypatch.setattr(quick, '_HOST_EXCESS', [0.0])
         assert quick._auto(first) == 'cuda' and asked
         # a TOA cut of the same samples whose whole vectors are ten times longer goes from fewer samples
         toa = quick._crossover(quick.AUTO_CUDA_START_IMPORTED, 10.0)
         assert toa < first
-        monkeypatch.setattr(quick, '_HOST_EXCESS', [0.0])
         assert quick._auto(toa - 1, None, 10 * (toa - 1)) == 'cpu' and quick._auto(toa, None, 10 * toa) == 'cuda'
-        # repeated cuts below the first-look crossover: the host until its excess pays the start
-        monkeypatch.setattr(quick, '_HOST_EXCESS', [0.0])
+        # repeated cuts below the first-look crossover: each look by itself, so every one stays on the host while
+        # the GPU has not started
         n = (warm + first) // 2
         host, gpu, start = quick._seconds(n)
+        assert host > gpu and host - gpu < start
         k = int(np.ceil(start / (host - gpu)))
-        took = [quick._auto(n) for _ in range(k + 1)]
-        assert took[:k - 1] == ['cpu'] * (k - 1) and took[k] == 'cuda', (k, took)
+        took = [quick._auto(n) for _ in range(k + 2)]
+        assert took == ['cpu'] * (k + 2), (k, took)
         # without CuPy imported the start is AUTO_CUDA_START: a larger crossover, and nothing is imported below it
         monkeypatch.delitem(sys.modules, 'cupy')
         monkeypatch.setattr(quick, '_cupy_installed', lambda: True)
-        monkeypatch.setattr(quick, '_HOST_EXCESS', [0.0])
         cold = quick._crossover(quick.AUTO_CUDA_START)
         assert cold >= first and quick._auto(cold - 1) == 'cpu' and 'cupy' not in sys.modules
     finally:
         if saved is not None:
             sys.modules['jax'] = saved
-    monkeypatch.setattr(quick, '_HOST_EXCESS', [0.0])
     out = fastsar.quicklook(spot['path'], size=64)              # a few hundred thousand samples, the device not started
     assert out['backend'] == 'cpu'
     with pytest.raises(ValueError):

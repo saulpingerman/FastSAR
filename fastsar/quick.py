@@ -103,9 +103,8 @@ READ_KAISER = 6.0
 # a later look): AUTO_CUDA_START where CuPy is not yet imported (0.48 s more than a later look: CuPy's import 0.10 s,
 # the driver 0.06 s, the context 0.11 s, the kernels and the cuFFT library 0.02 s, the first pinned buffers and
 # reads), AUTO_CUDA_START_IMPORTED where it is (0.38 s), and nothing once the quick look's CUDA stages have run
-# (_CUDA). A process that forms a cut on the host where the started GPU would have been faster adds the difference
-# to _HOST_EXCESS, and takes the GPU once that sum, this cut's included, reaches the start: a single look goes where
-# it ends sooner, and a process that makes many pays at most about the start more than the better choice would.
+# (_CUDA). Each look goes where it ends sooner, by itself: a process that has not started the GPU takes it only for a
+# cut whose host time exceeds the GPU's by the start, and once the GPU has started every cut that it forms faster.
 # On the 14 cuts measured, as a process's first look (CuPy imported or not) and as a later one, the model took the
 # faster path every time (42 of 42). The rule of 0.5.0 (the GPU from 5e5 samples, and before the process had started
 # it from 1e8, counting a TOA cut by its whole vectors) took the slower one 6 times, up to 0.36 s slower (an FX cut
@@ -121,7 +120,6 @@ AUTO_CUDA_SAMPLE = 3.5e-10
 AUTO_CUDA_TOA = 3.1e-10
 AUTO_CUDA_START = 0.37
 AUTO_CUDA_START_IMPORTED = 0.27
-_HOST_EXCESS = [0.0]        # seconds this process's host looks took beyond the started GPU's, by the model (_auto)
 _NO_GPU = []                # CuPy found without a device (_auto): not asked again
 # On a TPU host the C++ polar format on the host's cores is taken below this size and the device from it on.
 # Measured on a v6e VM (44 vCPUs) at 2.2e8 samples, the Panama image from the arrays in memory: 1.28 s on the cores,
@@ -2689,8 +2687,8 @@ def _cupy_installed():
 def _auto(samples, notes=None, vectors=0):
     """backend='auto' for a cut of `samples` samples (pulses by samples; vectors: the samples of a time-of-arrival
     file's whole vectors, which its read transforms, _cut_work): the path that ends the quick look soonest by the
-    model above, on a GPU where CuPy has one, the start of the device included; a process's excess on the host
-    (_HOST_EXCESS) counts toward the start. No device is asked for where the host is chosen: importing CuPy or JAX
+    model above, on a GPU where CuPy has one, the start of the device included (each look by itself: what earlier
+    looks of the process cost does not count). No device is asked for where the host is chosen: importing CuPy or JAX
     takes longer than a small quick look. JAX is asked for a TPU only where one may be present (_tpu_host), and
     from AUTO_TPU_SAMPLES on, counted as 0.5.0 counts (a time-of-arrival file's whole vectors). notes: a list that
     receives, on such a machine, which of the TPU and the host's cores was taken and why."""
@@ -2708,7 +2706,7 @@ def _auto(samples, notes=None, vectors=0):
             pass
     if _cupy_installed():
         host, gpu, start = _seconds(samples, vectors)
-        if host > gpu and host - gpu + _HOST_EXCESS[0] >= start:
+        if host > gpu and host - gpu >= start:
             try:
                 import cupy
                 if cupy.cuda.runtime.getDeviceCount() > 0:
@@ -2716,8 +2714,6 @@ def _auto(samples, notes=None, vectors=0):
             except Exception:
                 pass
             _NO_GPU.append(True)                    # (not asked again in this process)
-        elif host > gpu:
-            _HOST_EXCESS[0] += host - gpu
     if tpu and notes is not None and count < AUTO_TPU_SAMPLES:
         notes.append(f"backend 'auto': formed on the host's cores (a cut of {count:.3g} samples; a TPU is taken from "
                      f"{AUTO_TPU_SAMPLES:.3g} on, quick.AUTO_TPU_SAMPLES; backend='tpu' forms on the device)")
