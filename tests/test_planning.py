@@ -189,8 +189,8 @@ def test_tpu_need_is_the_layout(small, monkeypatch):
                       f'{n["total"] / 1e6:.1f} MB (bare planes {8.0 * plan["levels"][0]["P"] * K / 1e6:.2f} MB)')
                 check(bad, f'{name}, groups of {ng}: the need\'s history is the layout\'s planes', abs(n['history'] - planes), 0)
                 check(bad, f'{name}, groups of {ng}: the total holds the parts',
-                      abs(n['total'] - (n['history'] + n['arrays'] + max(n['first_level'], n['later_levels']) + n['image']
-                                        + n['reserve'])), 1.0)
+                      abs(n['total'] - (n['history'] + n['arrays'] + max(max(n['first_level'], n['later_levels'])
+                                                                       + n['image'], n['upload']) + n['reserve'])), 1.0)
     done(bad)
 
 

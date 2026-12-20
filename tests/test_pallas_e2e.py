@@ -67,6 +67,38 @@ def test_tpu_kernels_vs_dense(scene, pol, monkeypatch):
     assert not bad, 'FAILED: ' + '; '.join(bad)
 
 
+def test_prepare_bounds_the_blocks_in_flight(scene, monkeypatch):
+    """prepare's block-wise upload waits for the oldest block once more than UPLOAD_INFLIGHT are on their way (the
+    device holds every block it has been handed while the host fills the next): every block waited for in order but the
+    last UPLOAD_INFLIGHT, none waited for before its turn; the planes those of the upload without waits."""
+    import warnings
+    import jax
+    S, plan, coll = scene
+    fn = ffbp2.make_ffbp('fp32_high', plan, 'pallas2', 1 << 24, 'direct', pallas_pb=128, pallas_nc=4, pallas_ng=2)
+    monkeypatch.setattr(ffbp2, '_blocked_upload', lambda: True)
+    monkeypatch.setattr(ffbp2, 'UPLOAD_ROWS', 32)
+    monkeypatch.setattr(ffbp2, 'UPLOAD_MIN_BYTES', 0)
+    nblk, k = -(-S.shape[0] // 32), ffbp2.UPLOAD_INFLIGHT
+    puts, waits = [], []
+    real_put, real_wait = jax.device_put, jax.block_until_ready
+    monkeypatch.setattr(jax, 'device_put', lambda x, *a, **k: (puts.append(id(x)), real_put(x, *a, **k))[1])
+
+    def wait(x):
+        waits.append(len(puts) // 2)              # blocks handed over when the oldest is waited for
+        return real_wait(x)
+    monkeypatch.setattr(jax, 'block_until_ready', wait)
+    with warnings.catch_warnings():
+        warnings.filterwarnings('ignore', message='Some donated buffers were not usable')
+        a = ffbp2.prepare('fp32_high', S, fn.layout)
+        monkeypatch.setattr(ffbp2, 'UPLOAD_INFLIGHT', 10 ** 9)
+        b = ffbp2.prepare('fp32_high', S, fn.layout)
+    print(f'  {nblk} blocks: waited for {len(waits[:nblk - k])} of them, after blocks {waits[:nblk - k]}')
+    assert len(puts) == 4 * nblk
+    assert waits[:nblk - k] == list(range(k + 1, nblk + 1))
+    for x, y in zip(a[:2], b[:2]):
+        assert np.array_equal(np.asarray(x), np.asarray(y))
+
+
 @pytest.mark.parametrize('pol', ['fp32_high', 'bf16'])
 def test_prepare_into_layout(scene, pol, monkeypatch):
     """prepare's block-wise upload into the first-level kernel's padded planes (form.layout) gives the planes that

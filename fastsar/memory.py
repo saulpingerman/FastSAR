@@ -256,14 +256,16 @@ def tpu_need(plan, K, ng=1, win_cap=None, seg_cap=None):
       final stage's tables.
     image: the tiles of the image formed so far (8 bytes a pixel of the padded grid), beside the last group's
       temporaries or the image the tiles are joined into (8 bytes a pixel), whichever is larger.
+    upload: the blocks of the history the device holds while it is uploaded (ffbp2.UPLOAD_INFLIGHT + 2 of each plane),
+      before the program runs.
 
     The history, arrays and temporaries are XLA's own count of the compiled program (its memory analysis) within -1 and
     +6 percent for a Capella spotlight's cuts of 38,575 to 94,300 pulses at 1,024 to 16,384 pixels, groups of 1 to 4,
     on a v6e and a v5e.
 
-    -> dict(total, history, arrays, first_level, later_levels, image, reserve) in bytes: total is the history, the
-    arrays, the image's tiles, the largest of first_level, later_levels (which do not live at once) and the joined
-    image, and TPU_RESERVE."""
+    -> dict(total, history, arrays, first_level, later_levels, image, upload, reserve) in bytes: total is the history
+    and the arrays, the larger of the upload and the program's own (the larger of first_level and later_levels, which
+    do not live at once, and the image), and TPU_RESERVE."""
     from . import ffbp2
     levels = plan['levels']
     lv = levels[0]
@@ -312,9 +314,11 @@ def tpu_need(plan, K, ng=1, win_cap=None, seg_cap=None):
     later = max(later, 8.0 * n_par * (8 * -(-fin['K'] // 8) + 2 * T) * 128 * -(-fin['P'] // 128) * 2)
     tiles, joined = 8.0 * plan['Nx'] * plan['Ny'], 8.0 * plan['nx'] * plan['ny']
     image = tiles + max(0.0, joined - max(temps, later))
-    total = hist + arrays + max(temps, later) + image + TPU_RESERVE
+    # the upload's blocks on their way to the device (ffbp2.prepare), before the program runs
+    upload = 0.0 if first is None else 8.0 * (ffbp2.UPLOAD_INFLIGHT + 2) * ffbp2.UPLOAD_ROWS * first['band']['Kpad']
+    total = hist + arrays + max(max(temps, later) + image, upload) + TPU_RESERVE
     return dict(total=total, history=hist, arrays=arrays, first_level=temps, later_levels=later, image=image,
-                reserve=TPU_RESERVE)
+                upload=upload, reserve=TPU_RESERVE)
 
 
 def child_bytes(plan, backend='cpu'):

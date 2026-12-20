@@ -428,6 +428,9 @@ def device_arrays(policy, plan, coll, static):
 
 
 UPLOAD_ROWS = 4096       # pulses per block when prepare uploads a host history to a TPU
+UPLOAD_INFLIGHT = 1      # blocks of each plane handed to the device and not yet arrived while the host fills the next
+                         # (prepare): the device then holds at most UPLOAD_INFLIGHT + 2 blocks of each plane beside the
+                         # planes (2.9 blocks measured on a v5e and a v6e, against 2.3 and 3.9 without the wait)
 UPLOAD_MIN_BYTES = 1 << 30   # prepare uploads block-wise only above this many bytes per plane: the stall it avoids was
                              # seen on 5 GB planes, and the blocks cost a stripmap mosaic of small patches 7 percent
 
@@ -510,10 +513,21 @@ def prepare(policy, S, layout=None):
         cast = (lambda x: x) if ew == jnp.float32 else (lambda x: jnp.asarray(x).astype(ew))   # the values form.pad gets
     else:
         hre, him, i0, j0, cast = jnp.zeros(S.shape, h), jnp.zeros(S.shape, h), 0, 0, (lambda x: x)
+    # the host fills blocks faster than they cross to the device, which holds every block it has been handed until it is
+    # written into the planes: the host waits for a block's arrival once UPLOAD_INFLIGHT later ones are on their way
+    # (without the wait the blocks held grew with the host's speed: 2.3 blocks of each plane on a v5e, 3.9 on a v6e);
+    # the planes are the same
+    pending = []
     for i in range(0, P, UPLOAD_ROWS):
         bre, bim = host_planes(S[i:i + UPLOAD_ROWS], scale, h)
-        hre = _put_rows(hre, cast(bre), i0 + i, j0)
-        him = _put_rows(him, cast(bim), i0 + i, j0)
+        dre, dim = jax.device_put(bre), jax.device_put(bim)
+        hre = _put_rows(hre, cast(dre), i0 + i, j0)
+        him = _put_rows(him, cast(dim), i0 + i, j0)
+        pending.append((dre, dim))
+        del bre, bim, dre, dim
+        if len(pending) > UPLOAD_INFLIGHT:
+            jax.block_until_ready(pending.pop(0))
+    del pending
     if layout is not None:
         return hre, him, scale
     return hre.astype(p['ew']), him.astype(p['ew']), scale
