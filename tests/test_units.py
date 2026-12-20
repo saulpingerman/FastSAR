@@ -43,6 +43,18 @@ E1, E2 = np.array(GRID['e1']), np.array(GRID['e2'])
 ORIGIN = -32.0 * E1 - 32.0 * E2
 
 
+@pytest.fixture(scope='module', autouse=True)
+def one_plan():
+    """Every former of this module at 0.5.0's plan, the passband make_plan takes by default: the tests compare formers
+    of different backends, with and without an aperture weight and on grids of other sizes, and with make_plan's own
+    plans, while the default plans differ by device class and keep 0.4 with an aperture weight or on a short
+    aperture (tests/test_plans.py)."""
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(ffbp2, '_DEFAULT_PLANS', {k: ffbp2._BASE_PLAN for k in ffbp2._DEFAULT_PLANS})
+        mp.setattr(ffbp2, '_COMMON_PLAN', ffbp2._BASE_PLAN)
+        yield
+
+
 def rel_db(a, b):
     return 10 * np.log10(np.sum(np.abs(a - b) ** 2) / np.sum(np.abs(b) ** 2) + 1e-300)
 
