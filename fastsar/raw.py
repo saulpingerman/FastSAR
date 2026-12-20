@@ -318,10 +318,11 @@ def palsar_image_header(data):
 def palsar_lines(mm, header, lo, hi, samples=True):
     """Signal data records lo to hi of an ALOS PALSAR level 1.0 image file (a memory map or bytes): the per-line
     fields (line number, pixels of the line, year, day of year, milliseconds of day, PRF in Hz, the ScanSAR scan
-    (beam) number, chirp length in s, slant range to the first sample in m, window position in s, microseconds
-    since the 1PPS pulse) and the samples as complex64 [hi - lo, samples] (8-bit I and Q, the DC bias not removed;
-    a ScanSAR line holds `pixels` samples and fill after them). samples=False: the fields alone (None for the
-    samples)."""
+    (beam) number, chirp length in s, slant range to the first sample in m as the record states it, window position
+    in s, microseconds since the 1PPS pulse, and first_range: the slant range to the first sample from the window
+    position, palsar_first_range) and the samples as complex64 [hi - lo, samples] (8-bit I and Q, the DC bias not
+    removed; a ScanSAR line holds `pixels` samples and fill after them). samples=False: the fields alone (None for
+    the samples)."""
     L = header['record_length']
     n = header['samples']
     recs = np.frombuffer(mm, np.uint8, count=(hi - lo) * L, offset=720 + lo * L).reshape(hi - lo, L)
@@ -331,6 +332,7 @@ def palsar_lines(mm, header, lo, hi, samples=True):
                   # PALSAR auxiliary data (bytes 289 to 388): item 2, the microseconds since the 1PPS pulse, 20 bits of the
                   # second word (Appendix A-2)
                   pps_us=(b4(297) >> 8) & 0xFFFFF)
+    fields['first_range'] = palsar_first_range(fields)
     if not samples:
         return fields, None
     raw_iq = recs[:, header['prefix']:header['prefix'] + 2 * n].reshape(hi - lo, n, 2).astype(np.float32)
@@ -338,6 +340,30 @@ def palsar_lines(mm, header, lo, hi, samples=True):
     z.real = raw_iq[:, :, 0]
     z.imag = raw_iq[:, :, 1]
     return fields, z
+
+
+def palsar_first_range(fields):
+    """The slant range (m) [n] to the first sample of each line of a PALSAR level 1.0 image file from its prefix
+    fields (palsar_lines' slant_range, window and prf): c / 2 times the data window position (whole nanoseconds,
+    bytes 121 to 124) plus the whole pulse intervals that precede it, which the stated slant range to the first
+    sample (bytes 117 to 120) tells. The stated range is in whole meters, rounded from this one, so it misplaces each
+    window by up to half a meter of slant range (about a meter on the ground at ScanSAR's incidence) and by another
+    amount wherever the window steps: on a WB2 scene beam 2's stated range was 0.57 m beyond the window's and beam 3's
+    0.32 m short of it, and the two beams' images lay 1.04 m apart across the track where they overlap (0.15 m with
+    the window's). The pulse interval is 1 / PRF, taken as the whole multiple of 10 ns that the PRF field (whole
+    millihertz) rounds where there is one (PALSAR's intervals are whole microseconds: 598 us is 1672.241 Hz). A line
+    whose window position is zero, or gives a range more than a meter from the stated one, keeps the stated range."""
+    sr = np.asarray(fields['slant_range'], np.float64)
+    w = np.asarray(fields['window'], np.float64)
+    prf = np.asarray(fields['prf'], np.float64)
+    with np.errstate(divide='ignore', invalid='ignore', over='ignore'):
+        pri = 1.0 / prf
+        whole = np.round(pri * 1e8) * 1e-8
+        pri = np.where(np.abs(whole - pri) <= 0.5e-3 / prf ** 2, whole, pri)
+        rank = np.round((2.0 * sr / C - w) / pri)
+        r = 0.5 * C * (w + rank * pri)
+    ok = np.isfinite(r) & (w > 0) & (rank >= 0) & (np.abs(r - sr) <= 1.0)
+    return np.where(ok, r, sr)
 
 
 def palsar_line_times(fields, day):
@@ -364,7 +390,8 @@ def palsar_burst_table(fields):
     """The bursts of an ALOS PALSAR ScanSAR (WB1, WB2) level 1.0 image file from the prefix fields of all its lines
     (palsar_lines): one dict per run of lines of one scan (beam) number, in file order, with index, beam (the scan
     number, 1 nearest), first (line index), lines, prf (Hz), samples (pixels per line), slant_range (m, to the first
-    sample, of the burst's valid lines), rank (the pulse intervals an echo spans, floor(2 r PRF / c)) and valid
+    sample, of the burst's valid lines: palsar_first_range), rank (the pulse intervals an echo spans, floor(2 r PRF
+    / c)) and valid
     ((first, last + 1) line indices of the echoes of the burst's own pulses). The radar switches beam and PRF from
     one line to the next, and a line records the echo of the pulse sent `rank` intervals before it: the first
     `rank` lines of a burst hold echoes of the previous beam's pulses through the new beam and are left out."""
@@ -375,7 +402,7 @@ def palsar_burst_table(fields):
     for i, (a, e) in enumerate(zip(cuts[:-1], cuts[1:])):
         a, e = int(a), int(e)
         prf = float(fields['prf'][a])
-        r0 = float(fields['slant_range'][e - 1])
+        r0 = float((fields['first_range'] if 'first_range' in fields else palsar_first_range(fields))[e - 1])
         rank = int(np.floor(2.0 * r0 / C * prf))
         out.append(dict(index=i, beam=int(scan[a]), first=a, lines=e - a, prf=prf, samples=int(fields['pixels'][a]),
                         slant_range=r0, rank=rank, valid=(min(a + rank, e), e)))

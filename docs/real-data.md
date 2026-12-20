@@ -553,10 +553,13 @@ WB1 scenes held out for 0.4.0 lie +1.0 and 0.0 m along and +9.3 and +11.5 m acro
 the nearest beam) from the shaded terrain. FastSAR's PALSAR ScanSAR mosaics therefore lie within 15 m along and 35 m
 across the track of the terrain in the median of each beam at 50 m pixels (the limits of that check are below), and
 within 10 m of surveyed reflectors.
-The beams agree with each other. Formed apart on one 10 m grid, beam 5 lies within 0.2 m of beam 4, along and
-across the track, where their swaths overlap (2,260 and 2,311 tiles on the 2008 scene and a 2009 one), and beam 4
-within 0.2 m of beam 3. Ground seen by beam 5 of one pass and by beams 2 or 3 of another lies within 1.1 m along the
-track in both mosaics. The terrain check reads the farthest beam 4 to 15 m along the track on three scenes. That
+The beams agree with each other. Formed apart on one 10 m grid, each beam lies within 0.4 m along and 0.25 m across
+the track of the next where their swaths overlap, on the 2008 scene and a 2009 one (551 to 2,313 tiles a pair), and
+within 0.4 m along and 0.16 m across on a WB2 scene (ALPSRS054783450). Up to 0.5.0 the reader placed each beam's
+first sample by the slant range that JAXA's records give in whole meters, which put pairs up to 1.04 m apart across
+the track (that WB2 scene's beams 2 and 3); it now takes the window position, given in whole nanoseconds. Ground
+seen by beam 5 of one pass and by beams 2 or 3 of another lies within 1.1 m along the track in both mosaics. The
+terrain check reads the farthest beam 4 to 15 m along the track on three scenes. That
 offset is the simulated references': it comes from that beam's few tiles of low relief, where the radar image
 shows land cover that an image simulated from the DEM does not.
 Against JAXA's level 1.5 images (zero height) they lie 41 m west and 25 to 31 m south in the median, the

@@ -223,6 +223,15 @@ unchanged.
   last rows; every plan the old layout held gets the same layout, so those images are unchanged. A filter too long
   for the kernel's two column blocks now raises a `ValueError` that says so (none of the plans `pmax` 0.3 to 0.85
   give does). `pmax=0.4`, the default up to 0.5.0, was not affected on the record collections.
+- ALOS PALSAR level 1.0 (`read_palsar`, `form_scansar`, `form_cphd`): each line's first sample is placed by its data
+  window position, which JAXA's signal data record gives in whole nanoseconds, plus the whole pulse intervals before
+  it (`raw.palsar_first_range`). Up to 0.5.0 it was placed by the record's slant range to the first sample, which
+  JAXA rounds to whole meters, so each ScanSAR beam's window lay up to half a meter of slant range off, by a
+  different amount in each beam and wherever the window steps along the scene. On a WB2 scene of 2007-02-03
+  (ALPSRS054783450) beam 3 lay 1.04 m across the track from beam 2 where they overlap, and beam 2 0.81 m from
+  beam 1; now every adjacent pair lies within 0.16 m. On two WB1 scenes the largest pair offset across the track
+  goes from 0.60 and 0.66 m to 0.19 and 0.23 m; the along-track offsets do not change. A stripmap scene, read
+  through one window, moves by its one rounding: 0.07 m of slant range on an FBS scene of 2008.
 
 ## [0.5.0] - 2026-12-19
 

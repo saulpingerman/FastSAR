@@ -263,6 +263,28 @@ def test_palsar_header_blank_samples():
     assert h['samples'] == 10344 and h['record_length'] == 21100
 
 
+def test_palsar_first_range():
+    """The first sample's slant range comes from the data window position (whole nanoseconds) and the whole pulse
+    intervals before it, not from the stated slant range, which JAXA rounds to whole meters. The prefix fields of a
+    WB2 scene's beams 2 and 3 (ALPSRS054783450): their stated ranges lie 0.571 m beyond and 0.316 m short of the
+    window's, which put the two beams' images 1.04 m apart across the track; PALSAR's pulse intervals are whole
+    microseconds (421 us: 2375.297 Hz in the millihertz field). A PRF that is no whole number of 10 ns intervals
+    (the look-alikes') keeps 1 / PRF; a window position of zero, or one that disagrees with the stated range by more
+    than a meter, keeps the stated range."""
+    from fastsar import raw
+    C = 299792458.0
+    f = dict(slant_range=np.array([767272.0, 803546.0, 767421.0, 845218.0, 803546.0, 803546.0, 700000.0]),
+             window=np.array([66684e-9, 122684e-9, 67684e-9, 106684e-9, 0.0, 122684e-9 + 20e-9, 2.0 * 700000.25 / C - 11 / 2400.0]),
+             prf=np.array([2375.297, 1718.213, 2375.297, 2169.197, 1718.213, 1718.213, 2400.0]))
+    r = raw.palsar_first_range(f)
+    want = 0.5 * C * (f['window'][:4] + np.array([12 * 421e-6, 9 * 582e-6, 12 * 421e-6, 12 * 461e-6]))
+    assert np.allclose(r[:4], want, rtol=0, atol=1e-6)
+    assert np.allclose(f['slant_range'][:4] - r[:4], [0.571, -0.316, -0.325, 0.532], atol=2e-3)
+    assert r[4] == 803546.0 and r[5] == 803546.0                        # no window; 3 m from the stated range
+    assert r[6] == pytest.approx(700000.25, abs=1e-6)                   # 11 intervals of 1 / 2400 s, not of 416.67 us
+    assert raw.palsar_burst_table(dict(f, scan=np.array([2, 3, 2, 4, 3, 3, 1]), pixels=np.full(7, 4720)))[0]['slant_range'] == r[0]
+
+
 def test_read_palsar(palsar):
     col, meta = io.read_palsar(palsar['dir'], meta=True)
     S = col['S']
@@ -533,7 +555,9 @@ def test_palsar_bursts(scansar, palsar):
     assert meta['mode'] == 'SCANSAR' and meta['burst']['beam'] == 2 and meta['fixed_ref'] and meta['pulses'] == (lo, hi)
     assert any('ScanSAR burst 3 of 24, beam 2' in n for n in meta['notes'])
     assert np.abs(io.local_to_ecf(meta['tx'], meta) - info['tx'][lo:hi]).max() < 1e-2
-    assert meta['slant_range'][0] == pytest.approx(info['beams'][1]['near'], abs=0.6)       # the prefix holds whole meters
+    # from the window position (whole nanoseconds, 0.15 m), not the prefix's slant range in whole meters
+    assert meta['slant_range'][0] == pytest.approx(info['beams'][1]['near'], abs=0.08)
+    assert abs(info['beams'][1]['near'] - round(info['beams'][1]['near'])) > 0.1                # which that would miss
     assert np.abs(np.linalg.norm(meta['tx_velocity'], axis=1) - 7500.0).max() < 1e-3
 
 
