@@ -227,8 +227,10 @@ def form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spac
         backend's first level could not hold it otherwise (a note says so), True wherever the swath is under half
         of the unambiguous range, False never (fastsar.ImageFormer).
     pmax: the plan of factorized backprojection (fastsar.ImageFormer's, given to every former of the image: the
-        spotlight's, the autofocus's, each patch of a moving beam's): 'auto' (default) the device's default plan, a
-        number between 0 and 1 that passband on every device (0.4: 0.5.0's images). A note states the plan taken.
+        spotlight's, the autofocus's, each patch of a moving beam's): 'auto' (default) the device's default plan
+        (0.5.0's, 0.4, for a moving beam's patches, which apply the azimuth window in their final stage, and on a
+        short aperture), a number between 0 and 1 that passband on every device (0.4: 0.5.0's images). A note
+        states the plan taken.
     -> dict(image [nx, ny] complex64, origin [3] (local, pixel (0, 0)), e1, e2 (unit axes, local), spx, spy, mode,
     band (first and last frequency, Hz), bandwidth (spatial frequency support along e1 and e2, cycles/m), window,
     phase_error (autofocus: per pulse, rad, else None), meta (read_cphd's), notes, and the geometry of the grid:
@@ -249,7 +251,7 @@ def _form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spa
                azimuth_window=None, band=None, grid=None, shift=None, range_gate='auto', pmax='auto', _plan=None):
     """form_cphd's work. _plan: a caller's own grid (process_cphd, stack.process_stack): a function of the
     collection's geometry returning a dict of the grid's settings, or None."""
-    from .api import ImageFormer, _backend, _pmax_arg, _plan_note, _resolve_plan
+    from .api import ImageFormer, _backend, _pmax_arg, _plans_note
     from . import patches
     pmax = _pmax_arg(pmax)
     if mode not in ('auto', 'spotlight', 'moving'):
@@ -542,12 +544,16 @@ def _form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spa
         pp = (patch, patch)
         if plan.get('fit_patch'):                     # a grid smaller than a patch as one patch, in whole tiles of 32
             pp = tuple(int(min(patch, 32 * -(-n // 32))) for n in (nx, ny))
+        pinfo = [] if info is None else info              # (each patch's plan, for the note)
+        n0 = len(pinfo)
         img = patches.form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1, e2, patch=pp, beam=beam, precision=precision,
                                   awin='none' if awin == 'uniform' else awin, amask=awin in ('taylor', 'uniform'),
                                   umax=1.0 + float(plan.get('azimuth_pad') or 0.0), backend=backend,
-                                  target_db=target_db, info=info, receive=meta.get('receive'),
+                                  target_db=target_db, info=pinfo, receive=meta.get('receive'),
                                   troposphere=meta.get('troposphere'), pmax=pmax)
-        notes.append(_plan_note(_resolve_plan(backend, pmax), 'plan of every patch'))    # (the patches' formers')
+        pn = _plans_note([q.get('plan') for q in pinfo[n0:]])
+        if pn:
+            notes.append(pn)
         ksub = np.unique(np.linspace(0, P - 1, min(P, 513)).astype(np.int64))
 
         center_pulse = lambda pts: _center_pulse(beam, ksub, pts)

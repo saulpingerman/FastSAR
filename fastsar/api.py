@@ -54,9 +54,10 @@ drop to 16. The prediction is kept as ImageFormer.predicted_error_db.
 
 Plan: pmax='auto' (default) takes the passband fraction of the decimation filters (70 dB) that is the default of the
 device class (_device_class: the CPU's architecture, the GPU's compute capability, the TPU's generation;
-ffbp2._DEFAULT_PLANS, docs/precision.md), the common default for a device not listed; a number between 0 and 1 is
-that passband on every device (0.4 gives 0.5.0's images). The plan taken is kept as ImageFormer.pmax,
-ImageFormer.plan and ImageFormer.plan_note.
+ffbp2._DEFAULT_PLANS, docs/precision.md), the common default for a device not listed, and 0.5.0's 0.4 for a former
+with an aperture weight (a mosaic's patches) or a short aperture (ImageFormer); a number between 0 and 1 is that
+passband on every device (0.4 gives 0.5.0's images). The plan taken is kept as ImageFormer.pmax, ImageFormer.plan
+and ImageFormer.plan_note.
 """
 import numbers
 import os
@@ -240,16 +241,20 @@ def _pmax_arg(pmax):
     raise ValueError(f"pmax must be 'auto' or a passband fraction between 0 and 1 (0.4 is 0.5.0's plan), got {pmax!r}")
 
 
-def _resolve_plan(backend, pmax='auto'):
+def _resolve_plan(backend, pmax='auto', weighted=False):
     """The factorized former's plan on a backend: dict(pmax: the passband fraction of its decimation filters, atten:
     their attenuation (dB), device_class (_device_class), source: 'table' (the class's entry of
-    ffbp2._DEFAULT_PLANS), 'common' (ffbp2._COMMON_PLAN, a class the table does not list) or 'explicit' (pmax given
-    as a number, which every device takes as it is))."""
+    ffbp2._DEFAULT_PLANS), 'common' (ffbp2._COMMON_PLAN, a class the table does not list), 'weighted'
+    (ffbp2._BASE_PLAN, 0.5.0's plan, which 'auto' keeps for a former with an aperture weight: weighted=True) or
+    'explicit' (pmax given as a number, which every former takes as it is)). ImageFormer may then take 0.5.0's plan
+    on a short aperture as well (source 'guard', _guarded_plan)."""
     from . import ffbp2
     pmax = _pmax_arg(pmax)
     cls = _device_class(backend)
     if pmax != 'auto':
         value, source = pmax, 'explicit'
+    elif weighted:
+        value, source = float(ffbp2._BASE_PLAN), 'weighted'
     elif cls in ffbp2._DEFAULT_PLANS:
         value, source = float(ffbp2._DEFAULT_PLANS[cls]), 'table'
     else:
@@ -257,25 +262,66 @@ def _resolve_plan(backend, pmax='auto'):
     return dict(pmax=value, atten=float(ffbp2._PLAN_ATTEN), device_class=cls, source=source)
 
 
-def _plan_note(plan, what='plan'):
-    """A plan of _resolve_plan in words, e.g. 'plan: passband 0.4, 70 dB filters (cuda, compute capability 8.9; the
-    default of this device class)'; `what` names it ('plan of every patch': a mosaic's)."""
-    cls = plan['device_class']
+def _guarded_plan(plan, wide, base):
+    """The short-aperture guard: (plan record, levels) for a plan record of the table or the common plan whose plan
+    `wide` leaves a level's pulses undecimated (make_plan's D = 1 where that level's pulse filter, longer at a wider
+    passband, exceeds its axis) where the plan `base` at 0.5.0's passband decimates them: 0.5.0's plan then, with
+    source 'guard' and the levels so lost; (plan, []) otherwise. On a short aperture (a 2,048-pulse cut of the
+    Panama collection) such a plan was slower than 0.5.0's on every device timed."""
+    from . import ffbp2
+    lost = [k for k, (a, b) in enumerate(zip(wide['levels'], base['levels'])) if a['Dp'] == 1 < b['Dp']]
+    if not lost:
+        return plan, []
+    return dict(plan, pmax=float(ffbp2._BASE_PLAN), source='guard'), lost
+
+
+_PLAN_WHY = dict(table='the default of this device class',
+                 common='the common default, for a device class without an entry of its own',
+                 weighted="0.5.0's plan, the default with an aperture weight",
+                 guard="0.5.0's plan, the default where the device's passband would leave a level's pulses "
+                       'undecimated (a short aperture)',
+                 explicit='pmax given')
+
+
+def _plan_where(cls):
     kind, _, rest = cls.partition('-')
     if kind == 'cpu':
-        where = 'cpu, ' + ('x86-64' if rest == 'x86_64' else rest)
-    elif kind == 'cuda':
-        where = f'cuda, compute capability {rest}'
-    elif kind == 'tpu':
-        where = f'tpu kernels on {rest[3:]}' if rest.startswith('on-') else f'tpu, TPU {rest}'
-    elif kind == 'jax':
-        where = f'jax on {rest}'
-    else:
-        where = cls
-    why = dict(table='the default of this device class',
-               common='the common default, for a device class without an entry of its own',
-               explicit='pmax given')[plan['source']]
-    return f"{what}: passband {plan['pmax']:g}, {plan['atten']:g} dB filters ({where}; {why})"
+        return 'cpu, ' + ('x86-64' if rest == 'x86_64' else rest)
+    if kind == 'cuda':
+        return f'cuda, compute capability {rest}'
+    if kind == 'tpu':
+        return f'tpu kernels on {rest[3:]}' if rest.startswith('on-') else f'tpu, TPU {rest}'
+    if kind == 'jax':
+        return f'jax on {rest}'
+    return cls
+
+
+def _plan_note(plan, what='plan', declined=None, lost=()):
+    """A plan of _resolve_plan in words, e.g. 'plan: passband 0.6, 70 dB filters (cuda, compute capability 8.9; the
+    default of this device class)'; `what` names it ('plan of every patch': a mosaic's). declined, lost: the
+    guard's (the device's passband it did not take, the levels that would have lost their pulse decimation)."""
+    why = _PLAN_WHY[plan['source']]
+    if plan['source'] == 'guard' and declined is not None:
+        why = (f"0.5.0's plan: at this device's passband, {declined:g}, the pulse filter of level "
+               f"{', '.join(str(k + 1) for k in lost)} would be longer than its axis and leave its pulses "
+               'undecimated (a short aperture)')
+    return f"{what}: passband {plan['pmax']:g}, {plan['atten']:g} dB filters ({_plan_where(plan['device_class'])}; {why})"
+
+
+def _plans_note(plans):
+    """The plans of a mosaic's patches (ImageFormer.plan of each; None for none formed) in one note: the plan of
+    every patch, or how many patches took each passband."""
+    plans = [p for p in plans if p is not None]
+    if not plans:
+        return None
+    groups = {}
+    for p in plans:
+        groups.setdefault((p['pmax'], p['source']), []).append(p)
+    if len(groups) == 1:
+        return _plan_note(plans[0], 'plan of every patch')
+    parts = [f"{len(v)} at passband {pm:g} ({_PLAN_WHY[src]})" for (pm, src), v in sorted(groups.items())]
+    return (f"plans of the patches, {plans[0]['atten']:g} dB filters ({_plan_where(plans[0]['device_class'])}): "
+            + '; '.join(parts))
 
 
 def _check_history(S, P=None, name='phase history', finite=True):
@@ -528,9 +574,13 @@ class ImageFormer:
     ValueError that names the other backends.
     pmax: the passband fraction of the decimation filters (70 dB). 'auto' (default): the default of the device class
     (_device_class; the cpu backend's where backend='auto' takes the cpu as above), or the common default for a
-    device class without an entry of its own (ffbp2._DEFAULT_PLANS, ffbp2._COMMON_PLAN); a number between 0 and 1:
-    that passband on every device (0.4 gives 0.5.0's images). former.pmax: the passband taken; former.plan:
-    dict(pmax, atten, device_class, source: 'table', 'common' or 'explicit'); former.plan_note: the plan in words."""
+    device class without an entry of its own (ffbp2._DEFAULT_PLANS, ffbp2._COMMON_PLAN); but 0.5.0's plan, 0.4, with
+    an aperture_weight (applied per final subaperture, whose span in pulses a wider passband lengthens: on a 2025
+    Capella stripmap 0.6 lost 1.5 dB against 0.4, 0.7 4.7 dB), and where the device's passband would leave a level's
+    pulses undecimated that 0.4 decimates (a level's pulse filter longer than its axis: a short aperture, which such a
+    plan forms more slowly). A number between 0 and 1: that passband on every device (0.4 gives 0.5.0's images).
+    former.pmax: the passband taken; former.plan: dict(pmax, atten, device_class, source: 'table', 'common',
+    'weighted', 'guard' or 'explicit'); former.plan_note: the plan in words."""
 
     _padded = None              # _MosaicFormer's padded= (patches.form_mosaic)
 
@@ -557,6 +607,7 @@ class ImageFormer:
         nx, ny, e1, e2 = _check_grid(nx, ny, spx, spy, e1, e2)
         b = _backend(backend)
         self.backend = 'cpu' if b == 'metal' else b          # no Metal kernels for the factorized former
+        self._weighted = aperture_weight is not None
         self._take_plan(pmax)
         self.precision = precision
         self.predicted_error_db = None
@@ -592,17 +643,30 @@ class ImageFormer:
             raise ValueError('padded=(first, count, pulse) goes with an aperture_weight, the levels of the plan that '
                              f'pulse is from and an aperture within the {self.P} pulses, got {padded!r}')
 
-        def planned(col, nlev):
+        def planned(col, nlev, pm=None):
             while True:
                 try:
-                    return ffbp2.make_plan(col, nx, ny, spx, spy, T=T, nlev=nlev, pmax=self.pmax, e1=e1, e2=e2,
-                                           pulse=padded and padded[2]), nlev
+                    return ffbp2.make_plan(col, nx, ny, spx, spy, T=T, nlev=nlev, pmax=self.pmax if pm is None else pm,
+                                           e1=e1, e2=e2, pulse=padded and padded[2]), nlev
                 except ValueError as e:
                     if levels is not None or 'cannot split' not in str(e) or nlev >= 8:
                         raise
                     nlev += 1
-        plan, nlev = planned(col, nlev)
-        ungated = (col, plan, nlev)                          # (a cuda-only gate is undone where 'auto' takes the cpu)
+
+        def guarded(col, nlev):
+            # the plan taken, or 0.5.0's where a passband of the table (or the common plan) wider than 0.5.0's would
+            # leave a level's pulses undecimated that 0.5.0's plan decimates (_guarded_plan): decided on this plan
+            plan, nlev = planned(col, nlev)
+            if (self.plan['source'] in ('table', 'common') and self.pmax > ffbp2._BASE_PLAN
+                    and any(lv['Dp'] == 1 for lv in plan['levels'])):
+                base, nb = planned(col, nlev, ffbp2._BASE_PLAN)
+                rec, lost = _guarded_plan(self.plan, plan, base)
+                if lost:
+                    self._set_plan(rec, declined=self.pmax, lost=lost)
+                    return base, nb
+            return plan, nlev
+        plan, nlev = guarded(col, nlev)
+        ungated = col                                        # (a cuda-only gate is undone where 'auto' takes the cpu)
         self.range_gate = None
         why = None
         if range_gate == 'auto' and self.backend == 'cuda' and aperture_weight is None:
@@ -615,7 +679,7 @@ class ImageFormer:
             kept = g['k1'] - g['k0']
             if g['N'] < g['Kp'] and kept < (self.K if why else self.K // 2):
                 col = Collect(fmin=g['fmin'], df=g['df'], K=kept, ant=self.ant, res=0.5)
-                plan, nlev = planned(col, 3 if levels is None else levels)
+                plan, nlev = guarded(col, 3 if levels is None else levels)
                 self.range_gate = dict(g, K=self.K, kept=kept, note=(
                     f'range gate: each pulse cut to the {g["N"]} range bins about the image before formation, '
                     f'{kept} samples for {self.K}' + (f' ({why})' if why else '')))
@@ -626,20 +690,18 @@ class ImageFormer:
             from . import ffbp_cuda
             if not ffbp_cuda.final_fits(plan):
                 self.backend = 'cpu'
-                was = self.pmax
                 self._take_plan(pmax)                        # 'auto': the cpu's default plan
                 if self.range_gate is not None and range_gate == 'auto':
                     # the gate was for the cuda first level's shared memory: the cpu former takes the history whole
-                    col, plan, nlev = ungated
+                    col = ungated
                     self.range_gate = None
                 if tile_auto and precision == 'float16':
                     # T = 32 was for cuda float16's tensor-core final stage: the cpu former's own tile, as it chooses
                     T, err = ffbp2.choose_T(self.ant, float(fmin) + self.K * float(df), nx, ny, spx, spy, e1, e2,
                                             target_db)
                     self.T, self.predicted_error_db = T, float(err)
-                    plan, nlev = planned(col, 3 if levels is None else levels)
-                elif self.pmax != was:
-                    plan, nlev = planned(col, 3 if levels is None else levels)
+                # planned again at the cpu's plan (with its guard); at an unchanged passband and tile, the same plan
+                plan, nlev = guarded(col, 3 if levels is None else levels)
                 f32 = precision != 'float32'
                 precision = self.precision = 'float32'
                 self.fallback = (f"backend 'auto': the cuda final stage's tables for {plan['final']['K']} frequency "
@@ -701,11 +763,16 @@ class ImageFormer:
             raise ValueError(f'unknown backend {backend!r}')
 
     def _take_plan(self, pmax):
-        """The plan of pmax ('auto' or a number) on this former's backend (_resolve_plan): former.plan, .pmax,
-        .plan_note, and the passband of the float32 former a float16 overflow builds (_float32)."""
-        self.plan = _resolve_plan(self.backend, pmax)
-        self.pmax = self.plan['pmax']
-        self.plan_note = _plan_note(self.plan)
+        """The plan of pmax ('auto' or a number) on this former's backend, 0.5.0's for 'auto' with an aperture
+        weight (_resolve_plan)."""
+        self._set_plan(_resolve_plan(self.backend, pmax, weighted=self._weighted))
+
+    def _set_plan(self, plan, declined=None, lost=()):
+        """former.plan, .pmax, .plan_note (declined, lost: the guard's, _plan_note), and the passband of the float32
+        former a float16 overflow builds (_float32), which so takes this plan."""
+        self.plan = plan
+        self.pmax = plan['pmax']
+        self.plan_note = _plan_note(plan, declined=declined, lost=lost)
         self._rebuild[1]['pmax'] = self.pmax
 
     def stage(self, S):

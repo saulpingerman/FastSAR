@@ -1,9 +1,12 @@
 """The factorized former's default plan per device class (ImageFormer(pmax='auto'); docs/precision.md, the default
-plan): the device classes, the table's entry or the common plan, an explicit passband (0.4 gives the images of
-0.5.0's plan), the cuda former's fallback to the cpu backend with the cpu's entry, the float32 former of a float16
+plan): the device classes, the table's entry or the common plan, 0.5.0's plan (0.4) for a former with an aperture
+weight and on a short aperture (the guard), an explicit passband (0.4 gives the images of 0.5.0's plan) that neither
+overrides, the cuda former's fallback to the cpu backend with the cpu's entry, the float32 former of a float16
 overflow with the passband already taken, pmax through form_cphd, process_cphd, process_stack and form_mosaic, and
 the error for a pmax that is neither 'auto' nor a passband. The table is replaced in these tests (monkeypatch), so
-that they check the lookup whatever numbers it holds."""
+that they check the lookup whatever numbers it holds. The passbands make_plan is given include the guard's look at
+0.5.0's plan wherever a level of the plan does not decimate its pulses, so the tests read the first or check the
+former's plan."""
 import sys
 from types import SimpleNamespace
 
@@ -121,6 +124,7 @@ def test_the_table_lists_the_record_device_classes():
     assert set(ffbp2._DEFAULT_PLANS) == set(LISTED)
     assert all(isinstance(v, float) and 0 < v < 1 for v in ffbp2._DEFAULT_PLANS.values())
     assert isinstance(ffbp2._COMMON_PLAN, float) and 0 < ffbp2._COMMON_PLAN < 1 and ffbp2._PLAN_ATTEN == 70.0
+    assert ffbp2._BASE_PLAN == 0.4
 
 
 # ------------------------------------------------------------------------------------------------ resolution
@@ -139,6 +143,11 @@ def test_auto_takes_the_class_entry_or_the_common_plan(monkeypatch, cls):
     assert note.startswith(f"plan: passband {plan['pmax']:g}, 70 dB filters (")
     assert ('default of this device class' in note) == listed and ('common default' in note) == (not listed)
     assert api._resolve_plan('cpu', 0.4) == dict(pmax=0.4, atten=70.0, device_class=cls, source='explicit')
+    # with an aperture weight 'auto' keeps 0.5.0's plan; a number stays as given
+    assert api._resolve_plan('cpu', 'auto', weighted=True) == dict(pmax=0.4, atten=70.0, device_class=cls,
+                                                                   source='weighted')
+    assert api._resolve_plan('cpu', 0.55, weighted=True)['source'] == 'explicit'
+    assert "0.5.0's plan, the default with an aperture weight" in api._plan_note(api._resolve_plan('cpu', weighted=True))
 
 
 def test_the_former_takes_its_plan(scene, monkeypatch, passbands):
@@ -148,7 +157,7 @@ def test_the_former_takes_its_plan(scene, monkeypatch, passbands):
     monkeypatch.setattr(ffbp2, '_DEFAULT_PLANS', {cls: 0.55, 'cuda-8.9': 0.7})
     monkeypatch.setattr(ffbp2, '_COMMON_PLAN', 0.45)
     f = fastsar.ImageFormer(*scene.args, **GRID, backend='cpu')
-    assert passbands == [0.55] and f.pmax == 0.55
+    assert passbands[0] == 0.55 and set(passbands) <= {0.55, 0.4} and f.pmax == 0.55
     assert f.plan == dict(pmax=0.55, atten=70.0, device_class=cls, source='table')
     assert 'passband 0.55, 70 dB filters (cpu, ' in f.plan_note and 'default of this device class' in f.plan_note
     g = fastsar.ImageFormer(*scene.args, **GRID, backend='cpu', pmax=0.55)
@@ -156,7 +165,7 @@ def test_the_former_takes_its_plan(scene, monkeypatch, passbands):
     assert ffbp2.plan_signature(f._plan) == ffbp2.plan_signature(g._plan)
     monkeypatch.setattr(ffbp2, '_DEFAULT_PLANS', {'cuda-8.9': 0.7})
     h = fastsar.ImageFormer(*scene.args, **GRID, backend='cpu')
-    assert h.plan == dict(pmax=0.45, atten=70.0, device_class=cls, source='common') and passbands[-1] == 0.45
+    assert h.plan == dict(pmax=0.45, atten=70.0, device_class=cls, source='common') and 0.45 in passbands
     # a wider passband decimates more: the plan differs from 0.5.0's
     assert ffbp2.plan_signature(h._plan) != ffbp2.plan_signature(
         fastsar.ImageFormer(*scene.args, **GRID, backend='cpu', pmax=0.7)._plan)
@@ -192,6 +201,71 @@ def test_pmax_0_4_is_auto_where_the_entry_is_0_4(scene, monkeypatch, passbands, 
                                                              pmax=0.4)))
 
 
+# ------------------------------------------------------------------------------------------------ split, guard
+
+def test_an_aperture_weight_keeps_0_4(scene, monkeypatch, passbands):
+    """A former with an aperture weight (a mosaic's patch) takes 0.5.0's plan for 'auto', whatever the device's entry:
+    the weight is applied per final subaperture, whose span in pulses a wider passband lengthens. A number given is
+    taken as it is."""
+    cls = api._device_class('cpu')
+    monkeypatch.setattr(ffbp2, '_DEFAULT_PLANS', {cls: 0.6})
+    monkeypatch.setattr(ffbp2, '_COMMON_PLAN', 0.6)
+
+    def weight(points, pulses):
+        return np.ones((len(pulses), len(points)))
+    w = fastsar.ImageFormer(*scene.args, **GRID, backend='cpu', aperture_weight=weight)
+    assert w.plan == dict(pmax=0.4, atten=70.0, device_class=cls, source='weighted') and passbands == [0.4]
+    assert w.plan_note.startswith('plan: passband 0.4, 70 dB filters (cpu, ') and 'aperture weight' in w.plan_note
+    assert w._rebuild[1]['pmax'] == 0.4
+    plain = fastsar.ImageFormer(*scene.args, **GRID, backend='cpu')
+    assert plain.plan['source'] in ('table', 'guard')
+    del passbands[:]
+    e = fastsar.ImageFormer(*scene.args, **GRID, backend='cpu', aperture_weight=weight, pmax=0.6)
+    assert e.plan == dict(pmax=0.6, atten=70.0, device_class=cls, source='explicit') and passbands == [0.6]
+
+
+@pytest.fixture(scope='module')
+def short_aperture():
+    """A pulse train dense for its grid (1 m resolution over a 2.4 km scene, 4,244 pulses, a 256-pixel grid at T=16):
+    0.5.0's plan decimates its pulses by 26, 2 and 2 at the three levels; at 0.6 the first level takes 39 and the
+    third level's pulse filter is then longer than its axis, so make_plan leaves that level undecimated."""
+    c = sim.make_collect(res=1.0, scene=2400.0, r0=5e3)
+    return c, dict(nx=256, ny=256, spx=1.0, spy=1.0, e1=(0.0, 1.0, 0.0), e2=(1.0, 0.0, 0.0), T=16)
+
+
+def test_the_short_aperture_guard(short_aperture, monkeypatch):
+    """Where the device's passband (the table's or the common plan) would leave a level's pulses undecimated that
+    0.5.0's plan decimates, the former takes 0.5.0's plan, decided when it plans, and says so; a number given is not
+    overridden, and a former whose passband keeps every level's decimation takes it."""
+    c, G = short_aperture
+    args = (c.ant, c.fmin, c.df, c.K)
+    cls = api._device_class('cpu')
+    wide = fastsar.ImageFormer(*args, **G, backend='cpu', pmax=0.6)
+    base = fastsar.ImageFormer(*args, **G, backend='cpu', pmax=0.4)
+    dp = [lv['Dp'] for lv in wide._plan['levels']], [lv['Dp'] for lv in base._plan['levels']]
+    assert dp == ([39, 2, 1], [26, 2, 2]), dp
+    assert wide.plan['source'] == 'explicit' and wide.pmax == 0.6               # a number: not overridden
+    for table, common, source in (({cls: 0.6}, 0.5, 'table'), ({}, 0.6, 'common')):
+        monkeypatch.setattr(ffbp2, '_DEFAULT_PLANS', table)
+        monkeypatch.setattr(ffbp2, '_COMMON_PLAN', common)
+        f = fastsar.ImageFormer(*args, **G, backend='cpu')
+        assert f.plan == dict(pmax=0.4, atten=70.0, device_class=cls, source='guard'), (source, f.plan)
+        assert ffbp2.plan_signature(f._plan) == ffbp2.plan_signature(base._plan) and f._rebuild[1]['pmax'] == 0.4
+        assert f.plan_note.startswith('plan: passband 0.4, 70 dB filters (cpu, ')
+        assert "this device's passband, 0.6" in f.plan_note and 'level 3' in f.plan_note, f.plan_note
+    # a passband that keeps every level's decimation here is taken (0.45: [26, 2, 2] as well)
+    monkeypatch.setattr(ffbp2, '_DEFAULT_PLANS', {cls: 0.45})
+    g = fastsar.ImageFormer(*args, **G, backend='cpu')
+    assert g.plan['source'] == 'table' and g.pmax == 0.45 and min(lv['Dp'] for lv in g._plan['levels']) > 1
+    # and the guard's former forms 0.5.0's image, bit for bit (noise for a history: 144 MB)
+    monkeypatch.setattr(ffbp2, '_DEFAULT_PLANS', {cls: 0.6})
+    f = fastsar.ImageFormer(*args, **G, backend='cpu')
+    rng = np.random.default_rng(3)
+    S = (rng.standard_normal((len(c.ant), c.K), np.float32)
+         + 1j * rng.standard_normal((len(c.ant), c.K), np.float32)).astype(np.complex64)
+    assert f.plan['source'] == 'guard' and np.array_equal(bits(f(S)), bits(base(S)))
+
+
 # ------------------------------------------------------------------------------------------------ fallback, rebuild
 
 def test_the_cuda_fallback_takes_the_cpu_entry(scene, monkeypatch, passbands):
@@ -211,7 +285,7 @@ def test_the_cuda_fallback_takes_the_cpu_entry(scene, monkeypatch, passbands):
         del passbands[:]
         f = fastsar.ImageFormer(*scene.args, **GRID, backend='auto', precision=precision)
         assert f.backend == 'cpu' and f.precision == 'float32' and "backend 'auto'" in f.fallback
-        assert passbands[0] == 0.7 and passbands[-1] == 0.55, passbands       # checked at cuda's, formed at cpu's
+        assert passbands[0] == 0.7 and 0.55 in passbands, passbands           # checked at cuda's, formed at cpu's
         assert f.plan == dict(pmax=0.55, atten=70.0, device_class=cpu, source='table')
         assert 'passband 0.55' in f.plan_note and '(cpu, ' in f.plan_note
         want = fastsar.ImageFormer(*scene.args, **GRID, backend='cpu', T=f.T)
@@ -219,7 +293,7 @@ def test_the_cuda_fallback_takes_the_cpu_entry(scene, monkeypatch, passbands):
         assert np.array_equal(bits(f(scene.S)), bits(want(scene.S)))
     del passbands[:]
     f = fastsar.ImageFormer(*scene.args, **GRID, backend='auto', pmax=0.5)
-    assert f.backend == 'cpu' and passbands == [0.5] and f.plan == dict(pmax=0.5, atten=70.0, device_class=cpu,
+    assert f.backend == 'cpu' and set(passbands) == {0.5} and f.plan == dict(pmax=0.5, atten=70.0, device_class=cpu,
                                                                          source='explicit')
 
 
@@ -287,7 +361,7 @@ def test_form_cphd_and_process_cphd_take_pmax(spotlight, monkeypatch, passbands)
     monkeypatch.setattr(ffbp2, '_DEFAULT_PLANS', {api._device_class('cpu'): 0.45})
     del passbands[:]
     d = fastsar.form_cphd(spotlight, backend='cpu')
-    assert set(passbands) == {0.45}
+    assert passbands[0] == 0.45 and set(passbands) <= {0.45, 0.4}
     assert sum(n.startswith('plan: passband 0.45') and 'default of this device class' in n for n in d['notes']) == 1
 
 
@@ -315,7 +389,8 @@ def test_form_mosaic_and_moving_beams_take_pmax(scene, monkeypatch, passbands, t
     info, passbands[:] = [], []
     patches.form_mosaic(fx, c.ant, -16.0 * e1 - 16.0 * e2, 64, 64, 0.5, 0.5, e1, e2, patch=(32, 32), backend='cpu',
                         info=info)
-    assert set(passbands) == {0.45} and all(q['plan']['source'] == 'table' for q in info)
+    assert passbands[0] == 0.45 and all(q['plan'] == dict(pmax=0.45, atten=70.0, device_class=api._device_class('cpu'),
+                                                         source='table') for q in info)
     # a moving beam through form_cphd (the scene reference point follows the antenna)
     col = sim.make_collect(res=0.5, scene=60.0, r0=6e3, graze_deg=35.0)
     srp = np.zeros_like(col.ant)
@@ -330,14 +405,19 @@ def test_form_mosaic_and_moving_beams_take_pmax(scene, monkeypatch, passbands, t
                           pmax=0.55)
     assert o['mode'] == 'moving' and passbands and set(passbands) == {0.55}
     assert sum(n.startswith('plan of every patch: passband 0.55, 70 dB filters') for n in o['notes']) == 1, o['notes']
+    # 'auto': a moving beam's patches apply the azimuth window in their final stage, so they keep 0.5.0's plan
+    info = []
+    w = fastsar.form_cphd(path, backend='cpu', grid=stack.ground_grid((LAT, LON, H0), 30.0, 0.5, azimuth=120.0),
+                          info=info)
+    assert info and all(q['plan']['source'] == 'weighted' and q['plan']['pmax'] == 0.4 for q in info)
+    assert sum(n.startswith('plan of every patch: passband 0.4, 70 dB filters') and 'aperture weight' in n
+               for n in w['notes']) == 1, w['notes']
     # on jax with a window that steps at the band's edge, the patch's own pulse plan (form_mosaic's make_plan) is
-    # made with the passband the padded former takes: the jax class's entry
-    monkeypatch.setattr(ffbp2, '_DEFAULT_PLANS', {api._device_class('jax'): 0.45})
-    monkeypatch.setattr(ffbp2, '_COMMON_PLAN', 0.45)
+    # made with the passband the padded former takes (a number given: that number)
     passbands[:] = []
     j = fastsar.form_cphd(path, backend='jax', grid=stack.ground_grid((LAT, LON, H0), 30.0, 0.5, azimuth=120.0),
-                          azimuth_window='taylor')
-    assert j['mode'] == 'moving' and len(passbands) >= 2 and set(passbands) == {0.45}, passbands
+                          azimuth_window='taylor', pmax=0.55)
+    assert j['mode'] == 'moving' and len(passbands) >= 2 and set(passbands) == {0.55}, passbands
 
 
 def test_pmax_must_be_auto_or_a_passband(scene, tmp_path):

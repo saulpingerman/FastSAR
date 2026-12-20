@@ -715,7 +715,9 @@ def form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
     exact backprojection (fastsar.backproject, cpu) instead, to separate FFBP's error from the patching.
     info: a list to which a dict per patch is appended (center, pulse range, K, T, sub, levels, predicted error,
     number of weight terms, and plan: the patch former's, ImageFormer.plan, None with exact). pmax: ImageFormer's,
-    for every patch: 'auto' (default) the device's default plan, or a passband between 0 and 1. receive: a raw
+    for every patch: 'auto' (default) 0.5.0's plan, 0.4, for a patch formed with the azimuth window in its final
+    stage (beam and awin), else the device's default plan (or 0.4 on a short aperture); or a passband between 0 and
+    1, taken as given. receive: a raw
     reader's meta['receive'] (the receiver's velocity [P, 3] in the frame of
     ant and the delay [P] after each pulse's transmit time at which its position was taken): each patch is formed
     with the receiver at its own center's echo time, ant moved by vel (2 |c - ant| / c - delay) / 2, so that a
@@ -750,8 +752,9 @@ def form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
             raise ValueError(f"receive: vel must be [{len(ant)}, 3] and delay [{len(ant)}], got {rv.shape} and {rd.shape}")
 
     def resolved_pmax():
-        """The passband the patches' formers take on this backend (their plan's)."""
-        return _resolve_plan(backend, pmax)['pmax']
+        """The passband the patches' formers take on this backend: with the aperture weight that a stepped weight
+        implies, 0.5.0's for 'auto'."""
+        return _resolve_plan(backend, pmax, weighted=True)['pmax']
 
     def ant_at(c):
         """The antenna positions of a patch centered at c: the receiver at the center's echo time."""

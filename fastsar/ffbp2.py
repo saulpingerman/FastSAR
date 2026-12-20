@@ -193,19 +193,22 @@ def fir(F, D, m):
 
 # The factorized former's default plan (ImageFormer(pmax='auto')): the passband fraction of the decimation filters
 # for each device class (api._device_class), with the filters at _PLAN_ATTEN dB. A class not in the table takes
-# _COMMON_PLAN. The entries of the listed classes change only in a major release; a minor release may add a class
+# _COMMON_PLAN. A former with an aperture weight (a mosaic's patches), and one whose plan at its class's passband
+# would leave a level's pulses undecimated where _BASE_PLAN decimates them (a short aperture), takes _BASE_PLAN.
+# The entries of the listed classes change only in a major release; a minor release may add a class
 # (docs/versioning.md). pmax=<number> pins the plan on every device (0.4 gives 0.5.0's images).
-# TODO(1.0 gate): the entries are 0.5.0's plan until the timings on the record devices fill them (docs/precision.md).
+# TODO(1.0 gate): cpu-x86_64 and tpu-v5e are the common plan's until their reruns decide them.
 _DEFAULT_PLANS = {
-    'cpu-x86_64': 0.4,
-    'cpu-arm64': 0.4,
-    'cuda-8.0': 0.4,          # A100
-    'cuda-8.9': 0.4,          # L4
-    'cuda-9.0': 0.4,          # H100
-    'tpu-v5e': 0.4,
-    'tpu-v6e': 0.4,
+    'cpu-x86_64': 0.6,
+    'cpu-arm64': 0.6,
+    'cuda-8.0': 0.6,          # A100
+    'cuda-8.9': 0.6,          # L4
+    'cuda-9.0': 0.6,          # H100
+    'tpu-v5e': 0.6,
+    'tpu-v6e': 0.6,
 }
-_COMMON_PLAN = 0.4
+_COMMON_PLAN = 0.6
+_BASE_PLAN = 0.4              # 0.5.0's plan: aperture-weighted formers and short apertures (above)
 _PLAN_ATTEN = 70.0            # dB: the attenuation of every plan ImageFormer takes (make_plan's default)
 
 
