@@ -514,7 +514,10 @@ def test_the_device_test_of_jax_images_is_the_host_test():
             re, im = jnp.asarray(x[0]), jnp.asarray(x[1])
             want = ((np.asarray(re) + 1j * np.asarray(im)) * scale).astype(np.complex64)     # 0.5.0's image
             img, finite = api._jax_image(re, im, scale, True)
-            assert np.array_equal(img.view(np.uint32), want.view(np.uint32)), (dtype, scale)
+            # (bits of contiguous copies: on a TPU host the parts come back in a device layout that NumPy keeps,
+            # so the image, like 0.5.0's, need not be C-contiguous, and a view by a narrower dtype needs that)
+            assert np.array_equal(np.ascontiguousarray(img).view(np.uint32), np.ascontiguousarray(want).view(np.uint32)), \
+                (dtype, scale)
             assert finite == bool(np.isfinite(want).all()), (dtype, scale, finite)
             assert api._jax_image(re, im, scale, False)[1] is None
 
