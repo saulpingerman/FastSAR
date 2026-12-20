@@ -654,11 +654,17 @@ def test_experimental_toa(fresh, tmp_path):
     _experimental(lambda: io.read_cphd(str(tmp_path / 'toa.cphd')), 'toa')
 
 
-def test_experimental_sentinel1_ew(fresh, tmp_path):
+def test_sentinel1_ew_supported(fresh, tmp_path):
+    """Sentinel-1 EW left "experimental" at 1.0: an EW burst reads without an ExperimentalWarning, in a process that
+    has warned about nothing yet (wave mode stays experimental: test_raw.py)."""
     p = str(tmp_path / 's1z-ew-raw-s-hh-api.dat')
     sim.write_sentinel1_tops(p, np.zeros((1, 3)), np.ones(1, complex), 34.8, -118.07, 660.0, 193.0,
                              bursts=((20, 300),), range_decimation=0)
-    _experimental(lambda: io.read_sentinel1(p, swath='EW1', burst=0), 'sentinel1_ew')
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', fastsar.ExperimentalWarning)
+        col = io.read_sentinel1(p, swath='EW1', burst=0)
+    assert col['S'].shape[0] > 0
+    assert 'sentinel1_ew' not in _warnings.EXPERIMENTAL and not _warnings._SEEN
 
 
 def test_metal_experimental_and_not_auto(fresh, monkeypatch):

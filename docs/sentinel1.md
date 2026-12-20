@@ -5,11 +5,11 @@ ESA's Level-0 products: every complete burst of every subswath, by exact backpro
 by the steered beam that saw it. Stripmap and wave products are read as before (`io.read_sentinel1`, one swath
 at a time).
 
-IW is supported; it left "experimental" in 0.4.1. EW is experimental. In both modes the reader, the kernels and
-the bursts' agreement with ESA's SLCs passed on datatakes that played no part in the development, and on such IW
-datatakes FastSAR's images place surveyed corner reflectors within 0.7 m of their positions along the track
-([accuracy](#accuracy)). EW has no corner-reflector measurement yet, and Sentinel-1A EW seams at high latitude are
-open ([status and known limits](#status-and-known-limits)).
+IW and EW are supported. IW left "experimental" in 0.4.1, and EW in 1.0 on its bursts' agreement with ESA's SLCs.
+In both modes the reader, the kernels and the bursts' agreement with ESA's SLCs passed on datatakes that played no
+part in the development, and on such IW datatakes FastSAR's images place surveyed corner reflectors within 0.7 m of
+their positions along the track ([accuracy](#accuracy)). EW has no corner-reflector measurement yet, and
+Sentinel-1A EW seams at high latitude are open ([status and known limits](#status-and-known-limits)).
 
 ## What is supported
 
@@ -186,8 +186,8 @@ An IW datatake of 34 bursts is 1.3 gigapixels at 10 by 4 m; on the workstation G
 
 ## Status and known limits
 
-- **IW is supported; EW is experimental.** EW passed the checks above but for the next two points, and its behavior
-  may still change.
+- **IW and EW are supported.** EW left "experimental" in 1.0 on its bursts' agreement with ESA's SLCs; it passed
+  the checks above but for the next two points, which still hold.
 - Subswath seams at high latitude. On the last draw a Sentinel-1A EW datatake at 79 degrees north steps by +0.57 dB
   between EW4 and EW5 (ESA's own SLC +0.71 dB there). ESA reads Sentinel-1A's elevation patterns at the angle
   counted from the Earth's center, and FastSAR follows it; at high latitude that angle departs from the antenna's

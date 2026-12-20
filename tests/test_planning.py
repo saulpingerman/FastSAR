@@ -5,7 +5,12 @@
   memory (CUDA sizing)         full_speed('cuda') is the least free memory at which ffbp_cuda's sizing (streaming
                                threshold, group size, image) runs at full speed, for float32 and float16 storage
   memory (TPU sizing)          _jax_group from the device's limit, not its free memory; full_speed('tpu')
-  ImageFormer.memory()         full_speed against the free memory reported for cuda and tpu (patched)
+  TPU memory limit             a history whose planes and one first-level child exceed the device's limit (patched)
+                               raises MemoryError when the tpu former is built, before a program is compiled or an
+                               array uploaded, through ImageFormer, form_image, form_cphd and process_cphd; the mosaic's
+                               patch formers take the same check; at the limit nothing is refused; the jax backend
+                               (which streams) is not refused
+  ImageFormer.memory()        full_speed against the free memory reported for cuda and tpu (patched)
   TPU out-of-memory retry      a program that raises RESOURCE_EXHAUSTED (at once, or when its result is read) is
                                rebuilt for half its effective group, with a MemoryWarning; groups of 1 raise
                                MemoryError; other errors pass through
@@ -153,6 +158,112 @@ def test_tpu_sizing(monkeypatch):
     check(bad, 'groups of TPU_GROUP at the full-speed limit', abs(g_full - fmem.TPU_GROUP), 0)
     check(bad, 'smaller groups below it', float(g_short >= fmem.TPU_GROUP), 0)
     check(bad, 'groups of 1 when nothing fits', abs(g_none - 1), 0)
+    done(bad)
+
+
+# ---------------------------------------------------------------------------------------------- TPU memory limit
+
+@pytest.fixture
+def tpu_calls(monkeypatch):
+    """backend='tpu' on this machine (FFBP_FORCE_TPU_KERNELS, as the interpret-mode tests take it), the programs made
+    here not kept, and the calls that size, build a TPU program or put arrays on the device recorded: -> that list."""
+    monkeypatch.setenv('FFBP_FORCE_TPU_KERNELS', '1')
+    monkeypatch.setattr(api, '_JAX_PROGRAMS', {})
+    calls = []
+    for mod, name in ((ffbp2, 'make_ffbp'), (ffbp2, 'static_arrays'), (ffbp2, 'device_arrays'), (ffbp2, 'prepare'),
+                      (api, '_jax_group')):
+        real = getattr(mod, name)
+        monkeypatch.setattr(mod, name, lambda *a, _r=real, _n=name, **k: (calls.append(_n), _r(*a, **k))[1])
+    return calls
+
+
+@pytest.fixture(scope='module')
+def small():
+    col = sim.make_collect(res=0.5, scene=60.0, r0=5e3)
+    tg = np.array([[0.0, 0.0, 0.0], [10.0, -5.0, 0.0]])
+    S = sim.simulate_brute(col, tg, np.ones(2)).astype(np.complex64)
+    return SimpleNamespace(col=col, S=S, args=(col.ant, col.fmin, col.df, col.K, 128, 128, 0.5, 0.5))
+
+
+def test_tpu_memory_limit(small, tpu_calls, monkeypatch):
+    print('\nthe tpu backend refuses a history beyond the device limit when the former is built')
+    bad = []
+    # the tpu former's plan is the jax former's (the same tile and levels; no range gate off cuda)
+    fj = fastsar.ImageFormer(*small.args, backend='jax')
+    need = fmem.tpu_history_bytes(fj._plan, fj._Kf) + fmem.TPU_FIXED + fmem.child_bytes(fj._plan, 'tpu')
+    tpu_calls.clear()
+    for cap, refused in ((need * (1 - 1e-9), True), (1e9, True), (need, False), (16e9, False)):
+        monkeypatch.setattr(fmem, 'tpu_capacity', lambda cap=cap: cap)
+        del tpu_calls[:]
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore', fastsar.MemoryWarning)     # (groups of 1 at the limit itself)
+                f = fastsar.ImageFormer(*small.args, backend='tpu')
+            got, msg = False, ''
+        except MemoryError as e:
+            got, msg = True, str(e)
+        print(f'  limit {cap / 1e9:.6f} GB (need {need / 1e9:.6f} GB): {"MemoryError" if got else "built"}; '
+              f'calls {tpu_calls}')
+        check(bad, f'limit {cap / need:.9f} of the need: refused as expected', float(got != refused), 0)
+        if refused:
+            named = ('as float32 planes', 'do not fit in device memory', fmem._gb(need), fmem._gb(cap), 'cuda or cpu backend')
+            check(bad, '  nothing sized, compiled or put on the device before the refusal', len(tpu_calls), 0)
+            check(bad, '  the message names the planes, the need and the limit',
+                  float(not all(s in msg for s in named) or not msg.startswith('tpu:')), 0)
+        else:
+            check(bad, '  a former that fits builds its program',
+                  float('make_ffbp' not in tpu_calls or f.backend != 'tpu'), 0)
+    # the jax backend streams what does not fit: the limit does not apply to it
+    monkeypatch.setattr(fmem, 'tpu_capacity', lambda: 1e9)
+    try:
+        fastsar.ImageFormer(*small.args, backend='jax')
+        r = 'built'
+    except MemoryError:
+        r = 'MemoryError'
+    check(bad, "backend='jax' with a limit under the need is not refused", float(r != 'built'), 0)
+    done(bad)
+
+
+def test_tpu_memory_limit_entry_points(small, tpu_calls, monkeypatch, tmp_path):
+    """form_image, form_cphd and process_cphd on a spotlight reach the check through ImageFormer before anything is
+    put on the device; a mosaic's patches (form_cphd of a moving beam) are formed by formers that take it as well."""
+    print('\nthe tpu memory limit through the public calls')
+    bad = []
+    monkeypatch.setattr(fmem, 'tpu_capacity', lambda: 1e9)            # under memory.TPU_FIXED alone: nothing fits
+    path = str(tmp_path / 'spot.cphd')
+    sim.write_cphd(path, small.col, small.S, 40.79, -77.86, 351.0, scene=40.0)
+    for name, run in (('form_image', lambda: fastsar.form_image(small.S, *small.args[:3], *small.args[4:],
+                                                                backend='tpu')),
+                      ('form_cphd', lambda: fastsar.form_cphd(path, backend='tpu')),
+                      ('process_cphd', lambda: fastsar.process_cphd(path, str(tmp_path / 'p.nitf'), backend='tpu'))):
+        del tpu_calls[:]
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore', fastsar.FastSARWarning)
+                run()
+            r = 'no error'
+        except MemoryError as e:
+            r = 'MemoryError' if 'do not fit in device memory' in str(e) else f'another MemoryError: {e}'
+        print(f'  {name}: {r}; calls before it {tpu_calls}')
+        check(bad, f'{name}: the documented MemoryError', float(r != 'MemoryError'), 0)
+        check(bad, f'{name}: nothing sized, compiled or put on the device first', len(tpu_calls), 0)
+    # a moving beam forms by patches: each patch former takes the check (stopped at the first, which would form)
+    seen = []
+
+    def stop(P, K, plan):
+        seen.append((P, K))
+        raise MemoryError('stop: the check was reached')
+    monkeypatch.setattr(api, '_tpu_refuse', stop)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', fastsar.FastSARWarning)
+            fastsar.form_cphd(path, backend='tpu', mode='moving', extent=(30.0, 30.0), patch=64)
+        r = 'no error'
+    except MemoryError as e:
+        r = str(e)
+    print(f'  form_cphd(mode="moving"): {r}; patch histories checked (pulses, samples) {seen}, the whole '
+          f'{small.S.shape}')
+    check(bad, 'a mosaic patch former takes the check', float(not seen or 'the check was reached' not in r), 0)
     done(bad)
 
 

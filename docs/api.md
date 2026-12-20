@@ -95,7 +95,7 @@ experimental warn on first use ([below](#experimental)). The calls of 0.4 that 0
   keep_image=True, image=None, progress=None, aux_cal=None, aux_ins=None, overlap='select', strip=1024, dem=None,
   aux_pp1=None, nadir=None, noise=False)`: the IW or
   EW bursts of a Sentinel-1 Level-0 product by exact backprojection, on the `'cpu'` or `'cuda'` backend
-  (EW experimental; [sentinel1.md](sentinel1.md)). The `'jax'` and `'tpu'` backends have no burst former in this
+  ([sentinel1.md](sentinel1.md)). The `'jax'` and `'tpu'` backends have no burst former in this
   release (planned for 1.1) and raise `ValueError`; `'auto'` takes the GPU where CuPy has one and otherwise the CPU,
   a TPU host's included. `troposphere`: `'auto'` removes a standard atmosphere's delay on the ground grid and none
   on the SLC grid (ESA's SLCs keep it), `'model'` on both, `False` on neither.
@@ -206,8 +206,9 @@ Backends: `'cpu'`, `'cuda'`, `'tpu'`, `'jax'`, `'metal'` (`ExactFormer` on Apple
 factorized former runs on the CPU), `'auto'`. Precision: `'float32'`, `'float16'` (CUDA, JAX),
 `'single-pass'`, `'three-pass'` (TPU) ([precision.md](precision.md)). The `cuda` and `jax` formers stream a
 history that does not fit in device memory from host memory, with a `MemoryWarning`. A TPU that cannot hold the
-history, a GPU that cannot form one first-level child, or a `jax` device that cannot hold one streamed block of
-pulses and one first-level child raises `MemoryError`.
+history (the `tpu` former refuses it when it is built, before the device is used), a GPU that cannot form one
+first-level child, or a `jax` device that cannot hold one streamed block of pulses and one first-level child raises
+`MemoryError`.
 
 Warning classes ([versioning.md](versioning.md#warnings)); filter by class, since the messages may change:
 
@@ -298,7 +299,7 @@ Warning classes ([versioning.md](versioning.md#warnings)); filter by class, sinc
   each pulse; `aux_ins` (ESA's AUX_INS) divides the receiver's gain variation out of the samples.
   `internal_delay`: the instrument's delay removed from the echoes (s), by default estimated from the calibration
   packets; the path of an ESA SLC annotation takes the delay it records (`sentinel1_slc_delay(annotation)`).
-  `fastsar.form_sentinel1` forms the product. EW bursts are experimental.
+  `fastsar.form_sentinel1` forms the product.
 - `sentinel1_manifest(path)`: the fields of a Sentinel-1 product's `manifest.safe`, `dict(anx, relative_orbit,
   absolute_orbit, mode, pass)` (`anx`: GPS seconds of the ascending node). `gps_seconds(utc)`: the GPS seconds of
   a UTC time `'YYYY-MM-DDThh:mm:ss.ffffff'` (the packets' time scale).
@@ -662,8 +663,6 @@ release ([versioning.md](versioning.md#experimental-features)):
 - Time-of-arrival CPHD files (`io.read_cphd` and everything that reads through it): checked against FastSAR's own
   writer only, since no public TOA file exists.
 - CPHD 0.3 files: checked on simulated files only.
-- Sentinel-1 EW bursts (`form_sentinel1`, `io.read_sentinel1`): checked against ESA's SLCs, without surveyed
-  reflectors.
 - Sentinel-1 wave-mode Level-0 data (`io.read_sentinel1`): ESA distributes no wave Level-0 product, so no read has
   been compared with ESA's WV SLC; the imagettes of the swath read come as one collection (`pulses=` picks one).
 - `ExactFormer(backend='metal')` (Apple GPUs): not run at every release; `'auto'` never chooses it.

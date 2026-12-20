@@ -253,6 +253,23 @@ def _jax_group(plan, K):
     return ng
 
 
+def _tpu_refuse(P, K, plan):
+    """The tpu backend's memory limit (docs/platforms.md), checked from the plan before the device is used: the
+    history's planes as the TPU program holds them (memory.tpu_history_bytes), XLA's temporaries of the later levels
+    (memory.TPU_FIXED) and one first-level child (memory.child_bytes: the smallest group, which _jax_group falls back
+    to) against the device's limit (memory.tpu_capacity). Where they do not fit it raises the MemoryError that the
+    formation would, before a program is compiled or an array uploaded. A history this model passes and the device
+    still refuses raises the same error when it is uploaded or formed (ImageFormer._upload, _form_image)."""
+    need = _mem.tpu_history_bytes(plan, K) + _mem.TPU_FIXED + _mem.child_bytes(plan, 'tpu')
+    cap = _mem.tpu_capacity()
+    if need > cap:
+        raise MemoryError(f'tpu: the phase history ({_mem._gb(8.0 * P * K)} as float32 planes) and one first-level '
+                          f'child do not fit in device memory; this needs about {_mem._gb(need)}, the device\'s limit '
+                          f'is {_mem._gb(cap)}. The tpu backend holds the whole history on the device (it does not '
+                          'stream). Use the cuda or cpu backend (both stream or read the history in place), a device '
+                          'with more memory, or fewer pulses.')
+
+
 def final_weights(plan, weight, P, grad=False, points=None, nodes=3, first=0):
     """Weight of each final subaperture at each final tile [ntiles, Pf] (float32), for ImageFormer's aperture_weight:
     weight(points [m, 3], pulses [n] int) -> [n, m], the per-pulse weights at the tile centers, averaged over the
@@ -549,6 +566,10 @@ class ImageFormer:
             if pol is None:
                 raise ValueError(f'unknown precision {precision!r}')
             filt = 'pallas2' if self.backend == 'tpu' else 'conv'
+            if filt == 'pallas2':
+                # the TPU holds the whole history: one beyond the device's limit is refused here, before a program is
+                # compiled or anything uploaded (the jax backend streams it instead)
+                _tpu_refuse(self.P, self._Kf, plan)
             self._pol = pol
             # one compiled program per plan signature: patches of a mosaic with equal shapes and filters share it
             # (with the device arrays that depend on the plan alone: filters, tile geometry)
