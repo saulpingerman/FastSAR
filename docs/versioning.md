@@ -35,7 +35,8 @@ It does not cover:
   list (`fastsar.metal`, `fastsar.pfa2`, `fastsar.ffbp2` and the other implementation modules);
 - the text of notes, warnings and error messages, and the keys of `timing`;
 - the internal environment variables;
-- which kernel, plan or tile size a call chooses, which backend `'auto'` takes, and speed;
+- which kernel, plan or tile size a call chooses, which backend `'auto'` takes, and speed, except the factorized
+  former's default plans ([below](#the-default-plan));
 - [experimental features](#experimental-features).
 
 ## Images
@@ -44,6 +45,13 @@ The backends agree to their rounding, not bit for bit ([precision.md](precision.
 image only to fix a defect, and its changelog says by how much, in dB against the previous release on the record
 collections. A minor release changes a default that alters images only with a stated reason, and keeps the former
 behaviour available through an argument.
+
+## The default plan
+
+Defaults freeze at 1.0, the factorized former's default plan per device class among them
+([precision.md](precision.md#the-default-plan)): the table's entries for the listed device classes change only in
+a major release. A minor release may add a class (a device that took the common plan then takes its own), with a
+changelog line. `pmax=<number>` pins the plan on every device and version.
 
 ## Deprecation
 

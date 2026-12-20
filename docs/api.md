@@ -14,7 +14,7 @@ experimental warn on first use ([below](#experimental)). The calls of 0.4 that 0
   remap='nrl', remap_args=None, spacing=None, extent=None, sicd=None, mode='auto', backend='auto',
   precision='float32', shadows_down=True, nesz_db=None, scene_sigma0_db=-10.0, black_sigma0_db=-10.0,
   height=None, channel=0, troposphere='auto', reader_options=None, target_db=-40.0, dem=None, geoid=None,
-  grid=None, fill=False)`: from a CPHD
+  grid=None, fill=False, pmax='auto')`: from a CPHD
   file to a SICD or SIDD ([product-options.md](product-options.md)). `plane=None` is `'ground'` for every product:
   the default SICD
   is a ground-plane SICD (`Grid.Type` PLANE, `Grid.ImagePlane` GROUND, rows along ground range away from the
@@ -37,7 +37,7 @@ experimental warn on first use ([below](#experimental)). The calls of 0.4 that 0
   ([product-options.md](product-options.md#moving-beam-collections)). `grid`: as `form_cphd`'s, the image on an
   Earth-fixed grid as the product; the quality areas, the slant plane, apodization and a `dem` are then refused,
   a SIDD whose weighting was not given is Taylor weighted with a note, and a SICD carries no `Radiometric` block
-  ([stack.md](stack.md#the-common-grid)). `troposphere`: as `form_cphd`'s. Returns the product dict (`form_cphd`'s
+  ([stack.md](stack.md#the-common-grid)). `troposphere`, `pmax`: as `form_cphd`'s. Returns the product dict (`form_cphd`'s
   entries on the product's grid) with `product`, `area`, `weighting`, `autofocus`, `autofocus_info`,
   `radiometric` (a SICD's calibration, the content of its `Radiometric` block, or `None` where the collection
   supports none; `notes` says which source was used or why there is none:
@@ -67,12 +67,12 @@ experimental warn on first use ([below](#experimental)). The calls of 0.4 that 0
 - `process_stack(cphds, output=None, *, product='mean', grid=None, reference=0, spacing=None, extent=None,
   register='fourier', equalize='mean', weights=None, window=7, weighting='taylor', aperture='auto', dem=None,
   remap='nrl', remap_args=None, shadows_down=True, backend='auto', precision='float32', max_shift=64,
-  range_gate=True, channel=0, troposphere='auto', reader_options=None, target_db=-40.0)`: several collections of
-  one scene to one product ([stack.md](stack.md)). `product`: `'mean'` (a SIDD), or of two collections as a
+  range_gate=True, channel=0, troposphere='auto', reader_options=None, target_db=-40.0, pmax='auto')`: several
+  collections of one scene to one product ([stack.md](stack.md)). `product`: `'mean'` (a SIDD), or of two collections as a
   coherent pair `'coherence'`, `'change'`, `'interferogram'` (GeoTIFFs) or `'coherent_sum'` (a SIDD); the pair is
   formed from its common support ([stack.md](stack.md#coherent-pairs)). `range_gate=True` here, where
   `form_cphd`'s `'auto'` would gate only for the cuda backend: the collections of a stack are formed on a grid
-  much narrower than their swaths. Returns the product dict of the `stack` function of that name with
+  much narrower than their swaths. `pmax`: `form_cphd`'s. Returns the product dict of the `stack` function of that name with
   `registrations`, `inputs`, `timing`, for a pair `support` and `baseline`, and, when written, `path` and
   `metadata`.
 - `form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams=None, bursts=None, polarization=None,
@@ -115,7 +115,7 @@ experimental warn on first use ([below](#experimental)). The calls of 0.4 that 0
 - `form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spacing=None, channel=0, patch=1024,
   azimuth_fraction=0.8, extent=None, height=None, precision='float32', target_db=-40.0, info=None,
   autofocus=False, troposphere='auto', reader_options=None, axes='track', aperture='auto', azimuth_window=None,
-  band=None, grid=None, shift=None, range_gate='auto')`: the image of a CPHD file
+  band=None, grid=None, shift=None, range_gate='auto', pmax='auto')`: the image of a CPHD file
   ([processing-chain.md](processing-chain.md#2-form)).
   `mode`: `'auto'`, `'spotlight'`, `'moving'`. `troposphere`: the delay of the troposphere removed from the
   echoes. `'auto'` (default): the delay the file gives per pulse (`TDTropoSRP`; none where it gives none), and for
@@ -134,9 +134,11 @@ experimental warn on first use ([below](#experimental)). The calls of 0.4 that 0
   (`stack.common_support`). `grid`: an Earth-fixed ground grid (`stack.ground_grid`, or an earlier product: its
   pixels) in place of the collection's own; the output then has `grid`, `shift`, `source`, `form_options` and
   `axes` `'grid'`. `shift`: (d1, d2) in m along the grid axes, the grid displaced by it
-  ([stack.md](stack.md#registration)). `range_gate`: `ImageFormer`'s.
+  ([stack.md](stack.md#registration)). `range_gate`: `ImageFormer`'s. `pmax`: `ImageFormer`'s, given to every
+  factorized former of the image (the spotlight's, the autofocus's, each patch of a moving beam's); `notes` states
+  the plan taken.
 - `form_image(S, ant, fmin, df, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), *, algorithm='ffbp',
-  backend='auto', precision='float32', window=True, T='auto', levels=None, pmax=0.4, pfa_guard=300.0,
+  backend='auto', precision='float32', window=True, T='auto', levels=None, pmax='auto', pfa_guard=300.0,
   pfa_support='union', target_db=-40.0, ref=None, interp=None, upsample=None, center=None, range_gate='auto',
   pfa_subimages=None, pfa_read=None)`: a
   spotlight image on a grid centered on the frame origin ([algorithms.md](algorithms.md)). `algorithm`: `'ffbp'`,
@@ -160,12 +162,18 @@ experimental warn on first use ([below](#experimental)). The calls of 0.4 that 0
   displacement polynomial takes the degree its fit needs, with or without these options
   ([algorithms.md](algorithms.md#subimages-curvature-correction)).
 - `ImageFormer(ant, fmin, df, K, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), *, backend='auto',
-  precision='float32', window=True, T='auto', levels=None, pmax=0.4, target_db=-40.0, aperture_weight=None,
-  ref=None, range_gate='auto')`: plans and compiles once; `former(S)` forms each image.
-  Attributes `T`, `predicted_error_db`, `range_gate` (None, or what the
-  gate kept), `fallback` (None, or a note: `backend='auto'` took the `cpu` backend where the `cuda` final stage
-  cannot hold the plan, more than about 200 frequency samples per final tile; or a `float16` image overflowed the
-  half range and was formed again at `float32` on the same backend). `range_gate`: the history gated in range to the image's swath before formation: `'auto'` where the
+  precision='float32', window=True, T='auto', levels=None, pmax='auto', target_db=-40.0, aperture_weight=None,
+  ref=None, range_gate='auto')`: plans and compiles once; `former(S)` forms each image. `pmax`: the passband
+  fraction of the decimation filters (70 dB), `'auto'` (default) the default plan of the device class (the CPU's
+  architecture, the GPU's compute capability, the TPU's generation; a device not listed takes the common default:
+  [precision.md](precision.md#the-default-plan)), or a number between 0 and 1, that passband on every device and
+  version (`pmax=0.4` gives 0.5.0's images, the default plan of 0.5); anything else raises `ValueError`. Where
+  `backend='auto'` falls back to the `cpu` backend (below) it takes the cpu's default plan.
+  Attributes `pmax` (the passband taken), `plan` (`dict(pmax, atten, device_class, source)`, `source` being
+  `'table'`, `'common'` or `'explicit'`), `plan_note` (the plan in words), `T`, `predicted_error_db`, `range_gate`
+  (None, or what the gate kept), `fallback` (None, or a note: `backend='auto'` took the `cpu` backend where the
+  `cuda` final stage cannot hold the plan, more than about 200 frequency samples per final tile; or a `float16`
+  image overflowed the half range and was formed again at `float32` on the same backend, with the same plan). `range_gate`: the history gated in range to the image's swath before formation: `'auto'` where the
   cuda backend's first level could not hold its filter otherwise, `True` wherever the gate keeps under half of
   the samples, `False` never ([stack.md](stack.md#the-range-gate)); `form_image` takes it too. On the cuda backend
   the gate sizes its blocks to the device memory that is free and runs on the host where the device has no room
@@ -575,12 +583,13 @@ this release), and `'auto'` takes the GPU where CuPy has one and otherwise the C
 
 - `form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), *, patch=(128, 128),
   crop=0, beam=None, umax=1.0, awin=None, ..., backend='cpu', ..., exact=False, ..., amask=False, receive=None,
-  troposphere=None)`: image on the
+  troposphere=None, pmax='auto')`: image on the
   grid `origin + i spx e1 + j spy e2`. `fx`:
   `dict(S, fmin, df, ref, band)`. `beam(idx, points) -> u`: normalized azimuth coordinate; pulses with |u| <=
   `umax` serve a patch. `amask`: the azimuth window is zero beyond `umax` instead of held at its edge value.
   `receive`, `troposphere`: a raw reader's `meta['receive']` and `meta['troposphere']`, each patch then formed with
-  the receiver at its center's echo time and the troposphere delay of its own center removed.
+  the receiver at its center's echo time and the troposphere delay of its own center removed. `pmax`:
+  `ImageFormer`'s, for every patch.
 - `form_stripmap(data, p, *, ...)`: mosaic of straight-track echoes; returns `(image, r, x)`.
 - `echoes_to_fx(data, p, compressed=False, rwin=None)`, `stripmap_beam(p, ant, direction=(1.0, 0.0, 0.0))`,
   `straight_track(p, height=0.0)`, `simulate(p, ant, targets, amp=None, beam=None)`, `backproject(data, p, ant,

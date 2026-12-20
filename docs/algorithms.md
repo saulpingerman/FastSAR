@@ -8,7 +8,9 @@ and applies a Taylor window (-35 dB, nbar 4) unless `window=False`. It plans and
 
 The image is divided recursively into tiles (three levels by default). At each level the phase history of a parent
 tile is re-referenced to each child tile's center by a phase ramp, then low-pass filtered and decimated in frequency
-and pulse index by a Kaiser-windowed sinc (70 dB design attenuation). At the last level the range to each pixel is
+and pulse index by a Kaiser-windowed sinc (70 dB design attenuation), whose passband, a fraction `pmax` of the
+level's output band, sets how far it decimates (the default plan of each device:
+[precision.md](precision.md#the-default-plan)). At the last level the range to each pixel is
 linearized about the tile center, so each final T by T tile is a product of two matrices and a per-pixel quadratic
 phase correction. 
 

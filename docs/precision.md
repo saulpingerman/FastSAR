@@ -45,7 +45,52 @@ of the difference over the whole image.
   exact backprojection. With linear interpolation at 8 times, range interpolation
   sets the error (-53.7 to -56.4 dB against the truth).
 
-On Melbourne and Iowa the factorized configurations are within 1.2 dB of the Panama values.
+On Melbourne and Iowa the factorized configurations are within 1.2 dB of the Panama values. The factorized rows
+were formed with 0.5.0's plan, the passband `pmax=0.4`, which 1.0 forms when given that number; the default plan of
+each device since 1.0 is [below](#the-default-plan).
+
+## The default plan
+
+At each level factorized backprojection low-pass filters and decimates in frequency and in pulse index with
+Kaiser-windowed sinc filters of 70 dB ([algorithms.md](algorithms.md#factorized-backprojection)). `pmax` is the
+passband those filters keep, as a fraction of each level's output band: a wider passband decimates more, leaving
+fewer samples to the later levels, and its filters are longer. Since 1.0 `pmax='auto'`, the default of
+`form_image`, `ImageFormer`, `form_cphd`, `process_cphd`, `process_stack` and `patches.form_mosaic`, takes the
+passband of the device class the former runs on:
+
+<!-- TODO(1.0 gate): the passbands below are 0.5.0's plan, placeholders until the timings on the record devices
+fill them (with fastsar.ffbp2._DEFAULT_PLANS and _COMMON_PLAN); add each plan's error and time there, and check the
+paragraph after the table against the selection as made. -->
+
+| Device class (`former.plan['device_class']`) | Devices | Passband | Filters |
+|---|---|---|---|
+| `cpu-x86_64` | x86-64 CPUs | 0.4 | 70 dB |
+| `cpu-arm64` | 64-bit ARM CPUs, Apple silicon | 0.4 | 70 dB |
+| `cuda-8.0` | Nvidia A100 (compute capability 8.0) | 0.4 | 70 dB |
+| `cuda-8.9` | Nvidia L4 (compute capability 8.9) | 0.4 | 70 dB |
+| `cuda-9.0` | Nvidia H100 (compute capability 9.0) | 0.4 | 70 dB |
+| `tpu-v5e` | TPU v5e | 0.4 | 70 dB |
+| `tpu-v6e` | TPU v6e | 0.4 | 70 dB |
+| any other: `cuda-<capability>`, `tpu-<kind>`, `jax-gpu`, `jax-cpu`, `jax-tpu` | the common plan | 0.4 | 70 dB |
+
+Each class's plan was chosen from timings of the record collections on its record device: the fastest plan whose
+images keep half the interferometric grade-1 thresholds (amplitude 99th percentile at most 0.05 dB, phase at most
+1.15 degrees) and are no more than 0.5 dB less accurate than 0.5.0's plan on any record image, where it is at least
+5% faster than 0.5.0's plan on every scene; a class whose own choice is within 3% of the common plan's time takes
+the common plan.
+
+- The former states the plan it took: `former.pmax`, `former.plan` (`dict(pmax, atten, device_class, source)`,
+  `source` `'table'` for the class's own entry, `'common'`, or `'explicit'` for a number given) and
+  `former.plan_note`, which `form_cphd` and `process_cphd` add to their `notes`, for example "plan: passband 0.4,
+  70 dB filters (cuda, compute capability 8.9; the default of this device class)".
+- A number between 0 and 1 pins the plan: that passband, at 70 dB, on every device and every 1.x release.
+  `pmax=0.4` gives 0.5.0's images.
+- `backend='auto'` on a GPU whose final stage cannot hold the plan forms on the `cpu` backend (`former.fallback`)
+  and takes the cpu's plan. `precision='float16'` on `cuda` takes its class's plan (with `T=32` as before), and a
+  float16 image that overflows is formed again at float32 with the plan the float16 former took.
+- The class is detected once per process: the host's architecture, the compute capability of CuPy's current
+  device, JAX's device kind of the TPU (`'TPU v5 lite'`, `'TPU v6 lite'`), and for the `jax` backend the platform of
+  JAX's default device.
 
 ## Polar format with subimages
 
@@ -153,7 +198,10 @@ non-finite image.
 ## The backends against each other
 
 The `cpu`, `cuda`, `jax` and `tpu` backends compute in float32 with kernels of their own, so their images agree to
-rounding, not bit for bit. Measured before the 0.4.0 release on collections that played no part in the
+rounding, not bit for bit, at one plan. Since 1.0 two devices of different classes may take different default plans
+([above](#the-default-plan)); their default images then differ by the plans' own errors against exact
+backprojection, and the same `pmax` given to both makes them agree to rounding again. Measured before the 0.4.0
+release on collections that played no part in the
 development (energy of the difference over the first image's, or its largest value over the peak):
 
 - `cpu` against `cuda`, the images of `form_cphd` on an L4: -80.2 to -84.5 dB in energy on Capella spotlights

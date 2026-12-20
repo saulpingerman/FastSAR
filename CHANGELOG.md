@@ -89,6 +89,19 @@ was published on PyPI.
   round 27's window about zero Doppler gave the reflectors 1.0 m of spread along the track, one about the beam
   0.06 m). `read_ers` and `read_radarsat1` take their centroid's fraction of the PRF from the same estimator
   (unchanged in value).
+- Factorized backprojection takes a default plan per device class: `ImageFormer(pmax='auto')` and
+  `form_image(pmax='auto')` are the defaults (0.4 through 0.5). `'auto'` takes the passband of the decimation
+  filters (70 dB) of the device class the former runs on: x86-64 and 64-bit ARM CPUs, Nvidia GPUs of compute
+  capability 8.0 (A100), 8.9 (L4) and 9.0 (H100), TPU v5e and v6e; other devices take the common plan
+  ([precision.md](docs/precision.md#the-default-plan)). A number keeps its meaning on every device, so `pmax=0.4`
+  gives 0.5.0's images. The former states the plan it took (`former.pmax`, `former.plan`, `former.plan_note`), and
+  `form_cphd` and `process_cphd` add it to their notes; where `backend='auto'` falls back from a GPU to the `cpu`
+  backend, the cpu's plan is taken. `form_cphd`, `process_cphd`, `process_stack` and `patches.form_mosaic` take a
+  keyword-only `pmax='auto'`, given to every former of the image, and each patch of `form_mosaic`'s `info` records
+  its plan. A `pmax` that is neither `'auto'` nor a number between 0 and 1 raises `ValueError`. The entries freeze
+  with 1.0 ([versioning.md](docs/versioning.md#the-default-plan)).
+  <!-- TODO(1.0 gate): the passbands per device and, measured, how much faster and how much more or less accurate
+  each device's default images are than 0.5.0's (Panama and the record collections). -->
 
 ### Removed
 
