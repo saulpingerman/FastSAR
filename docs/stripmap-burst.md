@@ -49,6 +49,30 @@ pts = res['points'](rows[:, None], cols[None, :])                      # the pix
 print(res['notes'])
 ```
 
+Evenly spaced pulses. Omega-k and RDA transform along the pulses, so `focus_orbit` takes pulse i to leave at `eta0 +
+i / prf`. A CPHD file's pulse interval can change within the collection, and then its pulses must be resampled first.
+On a Capella stripmap of 2024-12-15 the interval grows by 5.3 ns partway through 13,000 pulses, which puts pulses up
+to 0.11 m off an even spacing. Taken as they are, they give -42.7 to -42.9 dB against float64 backprojection.
+Resampled as below, they give -61.4 to -61.8 dB (omega-k, at 0 and +-1.5 km). `focus_orbit` warns where the antenna
+positions depart from a smooth track by more than a hundredth of a wavelength; its predicted error leaves that
+departure out.
+
+```python
+from dataclasses import replace
+from fastsar import resample
+from scipy.interpolate import CubicSpline
+t = p.eta                                              # the pulses' times: meta['tx_time'] of io.read_cphd(meta=True)
+even = np.linspace(t[0], t[-1], len(t))
+pos = np.interp(even, t, np.arange(len(t)))            # where each even time lies among the pulses
+echoes = resample.lines(echoes.T, np.broadcast_to(pos, (p.nr, len(t)))).T
+ant = CubicSpline(t, ant)(even)
+p = replace(p, prf=(len(t) - 1) / (t[-1] - t[0]), eta0=t[0])
+```
+
+The echoes must lie about zero Doppler for this, as a stripmap steered to zero Doppler does: take a squinted beam's
+Doppler centroid out before the interpolation and put it back after it. Images by backprojection (`form_cphd`,
+`patches`) use each pulse's own position and need none of it.
+
 Omega-k and RDA model a straight track. An orbit's range history R(t) is close to the hyperbola
 R^2 = r^2 + V^2 (t - t0)^2 of an effective straight track, but the effective speed V depends on the range: on a
 circular orbit at 525 km over a non-rotating Earth d(V^2)/dr = -Omega^2 r, and on a real Capella stripmap Earth
