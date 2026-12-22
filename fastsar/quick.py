@@ -142,9 +142,11 @@ AUTO_THREAD_EXPONENT_TOA = 0.6
 #           (the PCIe and NVL cards not measured: the H100 machine's choices stay the same with the GPU's terms up
 #           to 2.5 times those fitted, the host's terms being far larger);
 #   'L4'    g2-standard-4 (4 vCPUs of a Cascade Lake) and g2-standard-32 (32 vCPUs): the host's terms fitted on
-#           both at once, at 4 threads with a power for each term; the GPU's and the start g2-standard-4's. Without
-#           the host's scaling (taken as at 4 vCPUs) the g2-standard-32 machine took the GPU in 6 of its 40 cases
-#           where its host was faster.
+#           both at once, at 4 threads with a power for each term; the GPU's terms and the start with CuPy imported
+#           g2-standard-4's. CUDA_START is the median start over the cuts of both machines, 0.52 s (g2-standard-4's
+#           own 0.65 s, with which g2-standard-32 kept the first look at two Capella cuts of 7.3e7 and 7.5e7 samples
+#           on the host: 1.16 and 1.11 s, against 0.91 and 0.89 s on the GPU). Without the host's scaling (taken as
+#           at 4 vCPUs) the g2-standard-32 machine took the GPU in 6 of its 40 cases where its host was faster.
 # The A100 and H100 machines were measured at one count of threads; below it their hosts scale with the L4
 # machines' powers (cloud vCPUs, as theirs), and the model is not extrapolated above it.
 # The class is the GPU model the NVIDIA driver names in /proc/driver/nvidia/gpus/*/information (_gpu_class), read
@@ -158,7 +160,7 @@ AUTO_BY_GPU = {
                  CUDA_TOA=2.7e-10, CUDA_START=0.46, CUDA_START_IMPORTED=0.34, THREADS=26, THREADS_MAX=26,
                  THREAD_EXPONENT=0.86, THREAD_EXPONENT_TOA=0.53),
     'L4': dict(HOST_BASE=0.054, HOST_SAMPLE=5.31e-8, HOST_TOA=5.86e-9, CUDA_BASE=0.051, CUDA_SAMPLE=1.31e-9,
-               CUDA_TOA=7.2e-10, CUDA_START=0.65, CUDA_START_IMPORTED=0.31, THREADS=4, THREADS_MAX=32,
+               CUDA_TOA=7.2e-10, CUDA_START=0.52, CUDA_START_IMPORTED=0.31, THREADS=4, THREADS_MAX=32,
                THREAD_EXPONENT=0.86, THREAD_EXPONENT_TOA=0.53),
 }
 _AUTO_KEYS = ('HOST_BASE', 'HOST_SAMPLE', 'HOST_TOA', 'CUDA_BASE', 'CUDA_SAMPLE', 'CUDA_TOA', 'CUDA_START',

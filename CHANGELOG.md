@@ -154,7 +154,9 @@ unchanged.
   cloud machine (`quick.AUTO_BY_GPU`, by the GPU model the NVIDIA driver names, found without importing CuPy), with
   the host's terms scaled to the quick look's threads up to the most measured on the class (the L4's on machines of
   4 and 32 vCPUs). The workstation's constants took the slower path in 1 of 40 cases on an H100 instance and 4 of 41
-  on an L4 instance; each machine's own took the faster path in every case.
+  on an L4 instance; each machine's own took the faster path in every case. The model counts samples, not the
+  picture's pixels, so near the size where the two paths cost the same it can take the slower one
+  ([performance.md](docs/performance.md)).
 - `precision='float16'` no longer checks each image for non-finite pixels on the host. The cuda former's own
   check on the device stands, and the jax and tpu backends check their image's parts on the device before they
   come to the host. The float32 fallback works as before, and the images are bit for bit those of 0.5.0. On the
