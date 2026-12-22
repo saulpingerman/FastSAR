@@ -15,7 +15,9 @@ was published on PyPI.
   for the scene, as a single call of `omegak` or `rda` has it. The result's notes say which was used and the
   predicted error. Against float64 backprojection at the pixels' points: -74.0 to -75.2 dB at every offset from
   -2.5 to +5 km on a simulated orbit (one velocity: -70.7 dB at the scene center, -37.9 dB at 2.5 km), and -65.0 to
-  -65.7 dB at 0 and +-1.5 km on a 2021 Capella stripmap (one velocity: -31.1 and -31.8 dB at +-1.5 km).
+  -65.7 dB at 0 and +-1.5 km on a 2021 Capella stripmap (one velocity: -31.1 and -31.8 dB at +-1.5 km). Where the
+  antenna positions depart from a smooth track by more than a hundredth of a wavelength, usually because the pulses
+  are not evenly spaced in time, a `FastSARWarning` says that the predicted error does not include it.
 - `backend=` for `stripmap.omegak`, `stripmap.rda`, `stripmap.focus_stripmap` and `burst.focus_burst`: `'auto'`
   (default, as `form_image`'s), `'cpu'`, `'cuda'`, `'jax'` or `'tpu'`.
 - Polar format with its wavefront curvature corrected: `form_image(..., algorithm='pfa', pfa_subimages=...)` forms

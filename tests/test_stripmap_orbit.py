@@ -52,8 +52,22 @@ def _range_window(n):
     return np.hanning(n)
 
 
+def pulse_times(eta, step, at):
+    """The times eta of an even train with its mean rate and its first pulse kept, the interval longer by step (s) from
+    pulse at * P on."""
+    if step == 0:
+        return eta
+    d = np.where(np.arange(len(eta) - 1) < int(at * len(eta)), 0.0, step)
+    return eta + np.concatenate([[0.0], np.cumsum(d - d.mean())])
+
+
 @pytest.fixture(scope='module')
 def scene():
+    return make_scene()
+
+
+def make_scene(step=0.0, at=0.35):
+    """step, at: pulse_times' (0: the even train that focus_orbit is given in p in any case)."""
     orb = Orbit()
     tg = np.array([orb.point(R0 + d) for d in OFFSETS])
     Vs = float(np.linalg.norm(orb.vel(0.0)))
@@ -61,8 +75,9 @@ def scene():
     P = int(sm._fast(int(np.ceil((T + 0.4) * PRF))))
     eta0 = -(P // 2) / PRF
     eta = eta0 + np.arange(P) / PRF
-    ant = orb.pos(eta)
-    vh = orb.vel(eta)
+    eta_tx = pulse_times(eta, step, at)
+    ant = orb.pos(eta_tx)
+    vh = orb.vel(eta_tx)
     vh /= np.linalg.norm(vh, axis=1, keepdims=True)
     fs = 1.28 * B
     lo, hi = R0 + min(OFFSETS) - 300.0, R0 + max(OFFSETS) + 300.0
@@ -217,6 +232,30 @@ def test_orbit_backends(scene):
         e = 10 * np.log10(np.sum(np.abs(img - ref) ** 2) / np.sum(np.abs(ref) ** 2))
         print(f'{b} against cpu: {e:.1f} dB')
         assert e < -100, (b, e)
+
+
+def test_orbit_uneven_pulses_warn(scene):
+    """An even pulse train does not warn. One whose interval grows by 5.3 ns partway, as a 2024 Capella stripmap's does,
+    warns once at the caller's line, with the departure in meters, and the note says what the prediction leaves out;
+    the image is far from the prediction."""
+    import warnings
+
+    import fastsar
+    kw = dict(compressed=True, awin='hann', backend='cpu')
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', fastsar.FastSARWarning)
+        even = sm.focus_orbit(scene['data'], scene['p'], scene['ant'], **kw)
+    assert even['track_residual_m'] < LAM / 100 and not any('smooth track' in n for n in even['notes'])
+    sc = make_scene(step=5.3e-9)
+    with pytest.warns(fastsar.FastSARWarning, match='not evenly spaced in time') as w:
+        res = sm.focus_orbit(sc['data'], sc['p'], sc['ant'], **kw)
+    w = [x for x in w if issubclass(x.category, fastsar.FastSARWarning)]
+    assert len(w) == 1 and w[0].filename == __file__
+    assert f"{res['track_residual_m']:.3g} m" in str(w[0].message) and res['track_residual_m'] > LAM / 100
+    assert any('predicted_error_db does not include the departure' in n for n in res['notes'])
+    e = max(err_db(img, reference(sc, pts)) for img, pts in patches(sc, res))
+    print(f"departure {res['track_residual_m'] * 1e3:.2f} mm: worst error {e:.1f} dB, predicted {res['predicted_error_db']:.1f} dB")
+    assert e > res['predicted_error_db'] + 10
 
 
 @pytest.mark.parametrize('algorithm', ['omegak', 'rda'])

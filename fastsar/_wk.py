@@ -25,6 +25,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from . import _warnings
+
 C = 299792458.0
 TAB = 8192                 # intervals of a window's table over [-1, 1]
 KTAB = 2048                # intervals per sample of the Kaiser table over [-h, h]
@@ -1314,8 +1316,13 @@ def orbit_plan(p, ant, *, algorithm, velocity, target_db, block, height, awin, u
         notes.append(f'the processed aperture ({Tap:.3f} s) reaches beyond the pulses ({eta[-1] - eta[0]:.3f} s): the '
                      'effective velocities are fitted to the track extrapolated there')
     if track.fit_residual_m > lam / 100:
-        notes.append(f'the antenna positions depart from a smooth track (degree-{track.deg} fit) by '
-                     f'{track.fit_residual_m:.3g} m; effective velocities model a smooth orbit only')
+        off = (f'the antenna positions depart from a smooth track (degree-{track.deg} fit) by {track.fit_residual_m:.3g} m, '
+               'more than a hundredth of a wavelength; effective velocities model a smooth orbit only, and '
+               'predicted_error_db does not include the departure')
+        notes.append(off)
+        _warnings.warn(f'focus_orbit: {off}. The usual cause is pulses that are not evenly spaced in time, as in some '
+                       'Capella files, whose pulse interval changes within the collection: focus_orbit takes pulse i to '
+                       'leave at eta0 + i / prf, so resample the echoes and the antenna positions to even times first')
     zd = float(np.max(np.abs(tmid + np.array([r_cols[0], r_cols[-1]]) * tq - tmid)))
     if zd > (eta[-1] - eta[0]) / 2:
         notes.append(f'the zero-Doppler times lie up to {zd:.2f} s from the middle pulse, beyond the pulses: the track '

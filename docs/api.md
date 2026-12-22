@@ -623,7 +623,9 @@ or given on an orbit ([stripmap-burst.md](stripmap-burst.md)).
   block widths from the quadratic-phase error model at `target_db`) or one for the scene (`'scene'`). Returns
   `dict(image, eta, r, points, velocity, blocks, predicted_error_db, velocity_gradient, aperture_s,
   track_residual_m, notes)`: row `i` at the true zero-Doppler time `eta[i]`, column `j` at the slant range `r[j]`,
-  `points(rows, cols)` the pixels' points on the plane `z = height`.
+  `points(rows, cols)` the pixels' points on the plane `z = height`. `predicted_error_db` is the velocity model's
+  error alone; where `track_residual_m` is above a hundredth of a wavelength it does not hold, and a
+  `FastSARWarning` says so (usually the pulses are not evenly spaced in time).
 - `burst.make_bursts(mode='tops', *, nburst=1, ...)` builds `burst.BurstParams`, a `StripParams` with the steering
   rate; `burst.simulate(bp, targets, amp=None)`, `burst.focus_burst(raw, bp, algorithm='omegak', *, ...)` returning
   `(image, r, x)` (`backend=` as `omegak`'s), `burst.mosaic(images, bursts, r_ref=None, umax=1.0)`; also `burst.backproject(data, bp, x, r,

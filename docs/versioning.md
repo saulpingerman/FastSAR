@@ -100,7 +100,7 @@ Every warning FastSAR raises at run time is a `fastsar.FastSARWarning`, a `UserW
 | `fastsar.TerrainWarning` | a DEM disagrees with the collection's scene height |
 | `fastsar.DataWarning` | the input file departs from its format or from its producer's other files, and the reader works around it (a band off its sample grid, a grid wider than the band its samples hold, a delay window wider than the frequency spacing allows, a Capella moving beam of processor 3.10 to 3.19, an ERS-2 Doppler centroid that may lie beyond half a PRF, an orbit far from the pulses) |
 | `fastsar.ExperimentalWarning` | the first use in a process of an experimental feature |
-| `fastsar.FastSARWarning` itself | other conditions worth a look: a tile size that misses its predicted error, a polar-format grid whose range axis is far from the line of sight |
+| `fastsar.FastSARWarning` itself | other conditions worth a look: a tile size that misses its predicted error, a polar-format grid whose range axis is far from the line of sight, a track that `stripmap.focus_orbit` finds uneven |
 
 `fastsar.FastSARDeprecationWarning` is not a `FastSARWarning`, so that silencing the run-time warnings leaves the
 deprecations visible:
