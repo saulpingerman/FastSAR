@@ -57,11 +57,16 @@ Resampled as below, they give -68.5 to -68.7 dB (omega-k, at 0 and +-1.5 km; -61
 taps). `focus_orbit` warns where the antenna positions depart from a smooth track by more than a hundredth of a
 wavelength; its predicted error leaves that departure out.
 
+`t` must be the measured transmit times, one for each row of `echoes`: `meta['tx_time']` of
+`io.read_cphd(..., meta=True)`, read with the same `pulses=` as the echoes. `p.eta` is not it: it is `eta0 + i / prf`,
+even by construction, and resampling by it changes nothing.
+
+<!-- snippet: uneven-orbit -->
 ```python
 from dataclasses import replace
 from fastsar import resample
 from scipy.interpolate import CubicSpline
-t = p.eta                                              # the pulses' times: meta['tx_time'] of io.read_cphd(meta=True)
+t = meta['tx_time']                                    # measured, one per row of echoes (not p.eta)
 even = np.linspace(t[0], t[-1], len(t))
 pos = np.interp(even, t, np.arange(len(t)))            # where each even time lies among the pulses
 echoes = resample.lines(echoes.T, np.broadcast_to(pos, (p.nr, len(t))), taps=16).T
