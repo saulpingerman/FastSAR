@@ -399,7 +399,7 @@ is free when the next block is written into it, and every block is checked acros
 of a subsample of its rows, on the host and on the device): a block that did not arrive as it was raises an
 error instead of entering an image. The image equals that of the whole history: -68 dB on a simulated collection with
 clutter outside the gate (cpu and cuda), and -63 dB for a 2 km image of a 76,032-sample collection on the cuda backend
-against the cpu backend ungated (-56 to -62 dB on four spotlights:
+against the cpu backend ungated (-56 to -62 dB on six spotlights:
 [precision.md](precision.md#the-backends-against-each-other)).
 
 ## Tests

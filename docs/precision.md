@@ -230,12 +230,14 @@ compare factorized backprojection (the grid the `cuda` former takes, from 1,024 
 slant plane with its axes along the mid-aperture line of sight, the aperture of square resolution, 2,048 or 1,024
 pixels, no window) with exact backprojection of the same history.
 
-- Factorized backprojection: -59 to -64 dB on nearly every other collection of the held-out rounds since 0.2.0, in
-  float32 and float16. The exception is the ship scene [above](#measured-on-the-umbra-panama-collection): -58.1 to
-  -62.3 dB in float32, and in float16 -57.2 to -60.5 dB on `cuda` and -55.6 to -59.3 dB on `jax`. The 2026 Capella
-  spotlight that gave -42.6 dB through 0.4.1 (-45.7 dB on the 1,024 grid at 0.4.1) leaves out 7,776 slots of its pulse
-  train; read with an empty pulse in each slot (0.5.0, [real-data.md](real-data.md)) it gives -64.1 dB in float32 and
-  -62.4 dB in float16, and polar format -39.1 dB (-10.6 dB at 0.4.1).
+- Factorized backprojection: -59 to -64 dB in float32 on nearly every other collection of the held-out rounds since
+  0.2.0. Float16 loses 1 to 2 dB on `cuda` and 2 to 3 dB on `jax`: on the five other spotlights of the 1.0 checks it
+  gave -58.8 to -62.4 dB and -57.8 to -61.1 dB, the worst at 8,192 pixels. The exception is the ship scene
+  [above](#measured-on-the-umbra-panama-collection): -58.1 to -62.3 dB in float32, and in float16 -57.2 to -60.5 dB on
+  `cuda` and -55.6 to -59.3 dB on `jax`. The 2026 Capella spotlight that gave -42.6 dB through 0.4.1 (-45.7 dB on the
+  1,024 grid at 0.4.1) leaves out 7,776 slots of its pulse train; read with an empty pulse in each slot (0.5.0,
+  [real-data.md](real-data.md)) it gives -64.1 dB in float32 and -62.4 dB in float16, and polar format -39.1 dB (-10.6
+  dB at 0.4.1).
 - Polar format: -32.2 to -34.7 dB on the 15 Capella spotlights of rounds 20 to 23. Two 2023 Umbra spotlights over
   Myra, North Dakota (UMBRA-04 and UMBRA-05) gave -24.9 and -24.4 dB there, a known issue of 0.3.0. They give
   -34.4 and -34.3 dB since 0.3.1, whose default polar format runs the quick look's stages, and two more Umbra
@@ -263,13 +265,13 @@ both would make them agree to rounding again.
 
 Small grids on `cuda`. Where an image is narrow in range against the swath the samples span, the first level's range
 filter does not fit the GPU's shared memory, and `range_gate='auto'` cuts the history to the image's range swath
-first ([stack.md](stack.md#the-range-gate)); the `cpu` backend takes the history whole. On four Capella and Umbra
-spotlights of 20,000 to 284,000 pulses this happens at 1,024 and 2,048 pixels (0.6 of the slant-range resolution).
-There the two default images differ by -56.4 to -62.2 dB in energy, against -81 to -91 dB at 4,096 and 8,192 pixels,
-where neither gates. With `range_gate=True` on both they agree to -90 to -94 dB (one of the four whole, and the central
-60,000 pulses of two more). Neither image is wrong. Against exact backprojection the gated one was closer in seven of
-the eight cases, by 0.1 to 1.9 dB, and 0.03 dB farther in the eighth. Give `range_gate=True` to both backends to
-compare or to difference their images. `former.range_gate` says whether a former gates, and `form_cphd` adds a note.
+first ([stack.md](stack.md#the-range-gate)); the `cpu` backend takes the history whole. On six Capella and Umbra
+spotlights of 20,000 to 329,000 pulses this happens at 1,024 and 2,048 pixels (0.6 of the slant-range resolution). There
+the two default images differ by -56.4 to -62.2 dB in energy, against -81 to -91 dB at 4,096 and 8,192 pixels, where
+neither gates. With `range_gate=True` on both they agree to -90 to -96 dB (one of the six whole, and the central 60,000
+pulses of four more). Neither image is wrong. Against exact backprojection the gated one was closer in eleven of the
+twelve cases, by 0.1 to 1.9 dB, and 0.03 dB farther in the twelfth. Give `range_gate=True` to both backends to compare
+or to difference their images. `former.range_gate` says whether a former gates, and `form_cphd` adds a note.
 
 Measured before the 0.4.0
 release on collections that played no part in the
