@@ -397,9 +397,10 @@ that fails, it runs on the host, and the image is that of a free device to the f
 history crosses to the device block by block through one page-locked buffer by synchronous copies, so the buffer
 is free when the next block is written into it, and every block is checked across the transfer (a weighted sum
 of a subsample of its rows, on the host and on the device): a block that did not arrive as it was raises an
-error instead of entering an image. The image equals that of the whole history: -68 dB on a simulated collection with clutter outside the gate (cpu and cuda),
-and -63 dB for a 2 km image of a 76,032-sample collection on the cuda backend against the cpu backend ungated
-(-56 to -62 dB on four spotlights: [precision.md](precision.md#the-backends-against-each-other)).
+error instead of entering an image. The image equals that of the whole history: -68 dB on a simulated collection with
+clutter outside the gate (cpu and cuda), and -63 dB for a 2 km image of a 76,032-sample collection on the cuda backend
+against the cpu backend ungated (-56 to -62 dB on four spotlights:
+[precision.md](precision.md#the-backends-against-each-other)).
 
 ## Tests
 

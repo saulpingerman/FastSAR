@@ -21,11 +21,12 @@ m = quality.point_target(img, ij, d_az=x[1] - x[0], d_rg=r[1] - r[0])     # reso
 
 The simulator is exact in float64. Omega-k uses the exact reference phase and Stolt mapping; RDA corrects the
 exact migration by sinc interpolation, with optional secondary range compression (SRC). Both run in float32 by
-default (`dtype='float64'` for float64). Float64 backprojection (`'bp'`) is the reference; all three share the zero-Doppler grid and complex scale.
-Omega-k and RDA run on every backend (`backend=`: `'auto'`, `'cpu'`, `'cuda'`, `'jax'`, `'tpu'`): one azimuth
-transform, the range processing of each block of Doppler rows on the device, one inverse azimuth transform. Their
-phases are split so that float32 devices keep float64 accuracy ([precision.md](precision.md#omega-k-and-the-range-doppler-algorithm));
-times are in [performance.md](performance.md#omega-k-and-rda).
+default (`dtype='float64'` for float64). Float64 backprojection (`'bp'`) is the reference; all three share the
+zero-Doppler grid and complex scale. Omega-k and RDA run on every backend (`backend=`: `'auto'`, `'cpu'`, `'cuda'`,
+`'jax'`, `'tpu'`): one azimuth transform, the range processing of each block of Doppler rows on the device, one inverse
+azimuth transform. Their phases are split so that float32 devices keep float64 accuracy
+([precision.md](precision.md#omega-k-and-the-range-doppler-algorithm)); times are in
+[performance.md](performance.md#omega-k-and-rda).
 
 Test results (`tests/test_stripmap.py`: 9.6 GHz, 100 MHz, PRF 650 Hz, 200 m/s, 5 km, five targets), error against
 backprojection on 64 by 64 pixel patches:
@@ -129,9 +130,9 @@ and the fitted hyperbola's apex departs from the orbit's zero-Doppler point: `fo
 per block, its drift across the block under the block's velocity (centimeters in azimuth, a fraction of a millimeter
 in range at 2 degrees) and evaluates the track there by a low-degree polynomial. On the simulated orbit at 2 degrees
 (200 MHz, 0, 1.2 and 2.5 km, the pixels at their true zero-Doppler points): omega-k with blocks -67.0 to -67.5 dB,
-one velocity -64.7, -38.0 and -26.1 dB. RDA's secondary range compression is of second order: at 200 MHz and 2 degrees RDA reaches
--31.5 dB on the orbit and -37.8 dB on a straight track, as 0.5.0's did (omega-k -81.0 dB on the same echoes); use
-omega-k for squinted wide-band data.
+one velocity -64.7, -38.0 and -26.1 dB. RDA's secondary range compression is of second order: at 200 MHz and 2 degrees
+RDA reaches -31.5 dB on the orbit and -37.8 dB on a straight track, as 0.5.0's did (omega-k -81.0 dB on the same
+echoes); use omega-k for squinted wide-band data.
 
 ## Long apertures and arbitrary tracks
 

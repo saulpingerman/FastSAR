@@ -35,20 +35,22 @@ of the difference over the whole image.
   by 5 coherence with the reference exceeds 0.999 even at its 0.1 percentile. Before 0.4.0's change to the device
   phases (above) the three-pass rows were -57.9 dB (v5e) and -57.8 dB (v6e) and single-pass -46.2 dB; the 0.4.0
   records give the values in the table.
-- The single-pass TPU setting adds 13.6 dB. The amplitude is unchanged, but the phase deviates by up to 106 degrees beside
-  bright returns (99th percentile 1.1 degrees). Use three-pass for interferometry.
+- The single-pass TPU setting adds 13.6 dB. The amplitude is unchanged, but the phase deviates by up to 106 degrees
+  beside bright returns (99th percentile 1.1 degrees). Use three-pass for interferometry.
 - Polar format keeps its 5 by 5 coherence with the reference at 0.995 or more at the 0.1 percentile, with coherence
-  loss beside bright returns; its residual grows from -45 dB at the scene center to -31 dB in the outer quarter ([algorithms.md](algorithms.md#polar-format)).
+  loss beside bright returns; its residual grows from -45 dB at the scene center to -31 dB in the outer quarter
+  ([algorithms.md](algorithms.md#polar-format)).
 - The reference limits the measured error of exact backprojection with its default cubic interpolation at 8 times:
   against a float64 backprojection oversampled 64 times on the lock, port and ship regions, the reference is -67.3
-  to -68.8 dB, the cubic image -77.5 to -81.7 dB and the float32 factorized images -57.1 to -62.6 dB, a margin of 19 to 21 dB for
-  exact backprojection. With linear interpolation at 8 times, range interpolation
+  to -68.8 dB, the cubic image -77.5 to -81.7 dB and the float32 factorized images -57.1 to -62.6 dB, a margin of 19 to
+  21 dB for exact backprojection. With linear interpolation at 8 times, range interpolation
   sets the error (-53.7 to -56.4 dB against the truth).
 
 On Melbourne and Iowa the factorized configurations are within 1.2 dB of the Panama values. The error depends on the
 scene: over open sea with a few bright ships (an Umbra spotlight of 2023-03-28) the default gives -58.1 to -62.2 dB
 on the CPU, on square grids of 1,024 to 8,192 pixels, because the decimation filters stop at 70 dB and what they leave
-of the ships is spread over a dark sea. The factorized rows were formed with the passband `pmax=0.4`, 0.5.0's plan and 1.0's default on every device ([below](#the-default-plan)).
+of the ships is spread over a dark sea. The factorized rows were formed with the passband `pmax=0.4`, 0.5.0's plan and
+1.0's default on every device ([below](#the-default-plan)).
 
 ## The default plan
 
@@ -141,10 +143,11 @@ by 0.27 m: 10,362 by 5,822 pixels over the tasked 5 km. The reference is exact b
 interpolation at 8 times on the GPU (the -67 dB class of the table above). The scores are those of Panama except the
 phase statistic, taken over the brightest 1% of the whole image with a real gain fitted there. The grid's 5.0 km in
 azimuth exceed the pulse train's unambiguous azimuth extent, 4.54 km at the band's center and 4.42 km at its top
-(the wavelength times the range over twice the pulse spacing across the line of sight; `form_image` warns): one polar-format picture cannot hold the outer 0.23 km on either side, where
-its azimuth gate wraps (the whole image -10.9 dB, its outer ring -6.1 dB), while each tile's window lies within
-that extent and the tiles form those parts as backprojection does. The single pictures are therefore scored on the
-central 0.9 of the extent (rows 944 to 9,418), the tiles and factorized backprojection on the whole grid:
+(the wavelength times the range over twice the pulse spacing across the line of sight; `form_image` warns): one
+polar-format picture cannot hold the outer 0.23 km on either side, where its azimuth gate wraps (the whole image -10.9
+dB, its outer ring -6.1 dB), while each tile's window lies within that extent and the tiles form those parts as
+backprojection does. The single pictures are therefore scored on the central 0.9 of the extent (rows 944 to 9,418), the
+tiles and factorized backprojection on the whole grid:
 
 | Configuration | Error (dB) | Rings, inner to outer (dB) | Amplitude p99 (dB) | Phase p99 (deg) |
 |---|---|---|---|---|
@@ -217,8 +220,8 @@ The backends against each other on that scene: `cuda` against `cpu` -60.4 dB on 
 -77.7 dB on the cpu's (the stages' agreement of [the section below](#the-backends-against-each-other)), `jax` on
 JAX's CPU device against `cpu` -76.3 dB, and on the GPU -63.8 dB. On Panama the three backends' 5 by 3 images score
 -54.70 (`cpu`), -54.74 (`cuda`) and -54.75 dB (`jax` on the GPU), with amplitude statistics of 0.048 dB and phase
-statistics of 0.27 degrees on all three. The `cpu` and `cuda` tiles gate range profiles they share (-64 to -65 dB from tiles that each
-weight and transform the history, and as close to exact backprojection).
+statistics of 0.27 degrees on all three. The `cpu` and `cuda` tiles gate range profiles they share (-64 to -65 dB from
+tiles that each weight and transform the history, and as close to exact backprojection).
 
 ## Factorized backprojection and polar format on the release checks' collections
 
@@ -229,32 +232,34 @@ pixels, no window) with exact backprojection of the same history.
 
 - Factorized backprojection: -59 to -64 dB on nearly every other collection of the held-out rounds since 0.2.0, in
   float32 and float16. The exception is the ship scene [above](#measured-on-the-umbra-panama-collection): -58.1 to
-  -62.3 dB in float32, and in float16 -57.2 to -60.5 dB on `cuda` and -55.6 to -59.3 dB on `jax`. The 2026 Capella spotlight that gave -42.6 dB through 0.4.1 (-45.7 dB on the 1,024 grid at 0.4.1) leaves
-  out 7,776 slots of its pulse train; read with an empty pulse in each slot (0.5.0, [real-data.md](real-data.md))
-  it gives -64.1 dB in float32 and -62.4 dB in float16, and polar format -39.1 dB (-10.6 dB at 0.4.1).
+  -62.3 dB in float32, and in float16 -57.2 to -60.5 dB on `cuda` and -55.6 to -59.3 dB on `jax`. The 2026 Capella
+  spotlight that gave -42.6 dB through 0.4.1 (-45.7 dB on the 1,024 grid at 0.4.1) leaves out 7,776 slots of its pulse
+  train; read with an empty pulse in each slot (0.5.0, [real-data.md](real-data.md)) it gives -64.1 dB in float32 and
+  -62.4 dB in float16, and polar format -39.1 dB (-10.6 dB at 0.4.1).
 - Polar format: -32.2 to -34.7 dB on the 15 Capella spotlights of rounds 20 to 23. Two 2023 Umbra spotlights over
   Myra, North Dakota (UMBRA-04 and UMBRA-05) gave -24.9 and -24.4 dB there, a known issue of 0.3.0. They give
   -34.4 and -34.3 dB since 0.3.1, whose default polar format runs the quick look's stages, and two more Umbra
   spotlights give -34.8 and -35.8 dB. The cause was 0.3.0's polar-format program, which `FASTSAR_PFA_PROGRAM=jax`
-  selected through 0.5 (it gave -24.86 dB on the UMBRA-04 collection, as in 0.3.0; 1.0.0 removed it): its pulse resampling starts 8 pulses
-  inside each end of the aperture, so it leaves out about 16 of the 5,764 pulses that exact backprojection sums
-  (against exact backprojection of the aperture less 8 pulses at each end it lies at -33.2 dB). Collections with
-  few pulses in the aperture showed it most. It is not the planar-wavefront defocus that `quicklook`'s
+  selected through 0.5 (it gave -24.86 dB on the UMBRA-04 collection, as in 0.3.0; 1.0.0 removed it): its pulse
+  resampling starts 8 pulses inside each end of the aperture, so it leaves out about 16 of the 5,764 pulses that exact
+  backprojection sums (against exact backprojection of the aperture less 8 pulses at each end it lies at -33.2 dB).
+  Collections with few pulses in the aperture showed it most. It is not the planar-wavefront defocus that `quicklook`'s
   `corner_error` estimates: that model, taken over the whole grid of each check, gives -58 to -79 dB on these
   grids.
 
 A float16 image that overflows the half range (non-finite pixels: the sums of many pulses and samples on a bright
-scene, as a 2024 Capella spotlight did on a grid of 8,192 in the release checks of 0.2.0) is formed again at float32 on the same backend, with a note
-(`former.fallback`); through 0.4.1 the `cuda` former raised an error and the `jax` and `tpu` formers returned the
-non-finite image.
+scene, as a 2024 Capella spotlight did on a grid of 8,192 in the release checks of 0.2.0) is formed again at float32 on
+the same backend, with a note (`former.fallback`); through 0.4.1 the `cuda` former raised an error and the `jax` and
+`tpu` formers returned the non-finite image.
 
 ## The backends against each other
 
 The `cpu`, `cuda`, `jax` and `tpu` backends compute in float32 with kernels of their own, so their images agree to
 rounding, not bit for bit, when they form the same history at one plan. On small grids `cuda` does not form the same
-history by default, and its image then differs from the `cpu`'s by about the former's own error (next paragraph). In 1.0 every device class takes the same default plan; were two classes
-to take different ones ([above](#the-default-plan)), their default images would differ by the plans' own errors
-against exact backprojection, and the same `pmax` given to both would make them agree to rounding again.
+history by default, and its image then differs from the `cpu`'s by about the former's own error (next paragraph). In 1.0
+every device class takes the same default plan; were two classes to take different ones ([above](#the-default-plan)),
+their default images would differ by the plans' own errors against exact backprojection, and the same `pmax` given to
+both would make them agree to rounding again.
 
 Small grids on `cuda`. Where an image is narrow in range against the swath the samples span, the first level's range
 filter does not fit the GPU's shared memory, and `range_gate='auto'` cuts the history to the image's range swath
@@ -318,7 +323,8 @@ Measured against 0.5.0's omega-k and RDA (float64 phases from the host, float32 
 difference over the image's, on the airborne test scenes (raw echoes, broadside and 5 degrees of squint) and on
 range-compressed Capella-like echoes (2048 by 512 on a CPU, 4096 by 1024 on a GPU): `cpu` -122.2 to -126.0 dB,
 `cuda` -122.5 to -126.1 dB, `jax` with float64 remainders (its default on a CPU) -129.5 to -133.0 dB, and
-`jax` with float32 remainders (its default on GPUs and TPUs; measured on a CPU and on a GPU) -127.5 to -132.5 dB. Against 0.5.0's float64 omega-k, `cpu` is at -131.5
-to -134.3 dB and `cuda` at -125.7 to -130.4 dB, closer than 0.5.0's own float32 image (-125.0 to -128.3 dB): their
-kernels accumulate in double. The backends agree with each other to -123 to -128 dB (`tests/test_stripmap.py`,
-`tests/test_stripmap_orbit.py`; `cuda` against `cpu` on the orbital test scene -128.2 dB).
+`jax` with float32 remainders (its default on GPUs and TPUs; measured on a CPU and on a GPU) -127.5 to -132.5 dB.
+Against 0.5.0's float64 omega-k, `cpu` is at -131.5 to -134.3 dB and `cuda` at -125.7 to -130.4 dB, closer than 0.5.0's
+own float32 image (-125.0 to -128.3 dB): their kernels accumulate in double. The backends agree with each other to -123
+to -128 dB (`tests/test_stripmap.py`, `tests/test_stripmap_orbit.py`; `cuda` against `cpu` on the orbital test scene
+-128.2 dB).
