@@ -180,7 +180,9 @@ experimental warn on first use ([below](#experimental)). The calls of 0.4 that 0
   `cuda` final stage cannot hold the plan, more than about 200 frequency samples per final tile; or a `float16`
   image overflowed the half range and was formed again at `float32` on the same backend, with the same plan). `range_gate`: the history gated in range to the image's swath before formation: `'auto'` where the
   cuda backend's first level could not hold its filter otherwise, `True` wherever the gate keeps under half of
-  the samples, `False` never ([stack.md](stack.md#the-range-gate)); `form_image` takes it too. On the cuda backend
+  the samples, `False` never ([stack.md](stack.md#the-range-gate)); `form_image` takes it too. Where `'auto'` gates,
+  the image differs from the ungated `cpu` image by about -56 to -62 dB; `True` on both backends makes them agree to
+  rounding ([precision.md](precision.md#the-backends-against-each-other)). On the cuda backend
   the gate sizes its blocks to the device memory that is free and runs on the host where the device has no room
   for it; the gate's `note` says so. `aperture_weight(points, pulses) -> W [n, m]` weights pulses
   per pixel, per final subaperture and tile. `memory()`: the bytes full speed needs and the

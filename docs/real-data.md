@@ -24,7 +24,8 @@ the ellipsoid normal, with its origin at the (mid-aperture) scene reference poin
   need `io.sicd_points` and `backproject` ([processing-chain.md](processing-chain.md#2-form))
 - the troposphere delay at the scene reference point, removed by default when the file gives a nonzero delay
   (`troposphere=False` keeps it). Umbra's SICD images keep it, and so does Capella's image of the 2024 spotlight
-  below, while a Capella stripmap of the 0.1.1 checks removed it; with the default, FastSAR's image of a file whose
+  below, while a Capella stripmap of the 0.1.1 checks removed it (Capella's stripmaps and sliding spotlights differ by
+  file: [below](#capellas-images-and-the-stated-delay)); with the default, FastSAR's image of a file whose
   vendor image keeps the delay lies nearer the radar than the vendor's by the delay (3.8 m of slant range on the
   Umbra Panama collection, 2.0 m on that Capella spotlight). ICEYE's files give no delay
   (`TDTropoSRP` is zero) while ICEYE's images include the correction, so an uncorrected image lies about 6 m in
@@ -306,11 +307,35 @@ spotlight and a sliding spotlight). The remaining 0.2 m in slant range and the 0
 not explained. A SICD of this collection now states the part the samples hold as its `ValidData` polygon (in pixels
 and in latitude and longitude), as every SICD whose image has pixels left 0 does.
 
+### Capella's images and the stated delay
+
 Against Capella's own images, FastSAR's images of Capella moving beams lie within 5 m in the median over a scene
-when the troposphere delay the file states is kept (`troposphere=False`), as Capella's images evidently keep it:
-the two held-out moving beams of the 0.5.0 release checks lie 0.08 and 0.11 m along the track and 1.9 and 4.3 m
-across it from Capella's images. FastSAR's default (`troposphere='auto'`) removes the delay the file states, which
-moves the image across the track by the delay's projection on the ground, so the 5 m does not hold by default
+when the troposphere delay the file states is kept (`troposphere=False`), except on one stripmap of processor 2.50.2,
+where that puts them 5.77 m off and the default 0.75 m. Capella's images do not all treat the delay alike. Offsets
+across the track, as absolute medians (m), on the stripmaps (SM) and sliding spotlights (SS) with a stated delay:
+
+| Capella processor | Collection | Delay removed (the default) | Delay kept | Closer with the delay |
+|---|---|---|---|---|
+| 2.49.0 | SS, 2023-06-27 | 4.36 | 0.5 (computed) | kept |
+| 2.50.0 | SM, 2023-11-08 | 0.39 | 4.5 (computed) | removed |
+| 2.50.0 | SM, 2023-11-09 | 0.21 | 4.1 (computed) | removed |
+| 2.50.2 | SM, 2023-11-18 | 0.75 | 5.77 | removed |
+| 2.56.5 | SS, 2024-04-05 | 4.04 | 0.7 (computed) | kept |
+| 2.57.4 | SM, 2024-05-25 | 2.63 | 1.7 (computed) | kept |
+| 2.57.4 | SM, 2024-06-07 | 2.44 | 2.1 (computed) | kept |
+| 2.57.4 | SM, 2024-06-12 | 2.26 | 1.8 (computed) | kept |
+| 2.60.3 | SS, 2024-09-07 | 2.68 | 2.04 | kept |
+| 2.61.0 | SM, 2024-09-23 | 7.64 | 0.13 | kept |
+| 2.63.2 | SM, 2024-11-15 | 4.64 | 2.70 | kept |
+| 2.64.3 | SM, 2024-12-15 | 2.45 | 1.24 | kept |
+
+The offsets with the delay removed are measured. Those marked computed are the measured one moved by the stated delay's
+projection on the ground, not a second image. To overlay an image on Capella's, form it both ways and keep the one that
+registers; the file does not say which its image follows.
+
+Two more held-out moving beams, of the 0.5.0 release checks, lie 0.08 and 0.11 m along the track and 1.9 and 4.3 m
+across it from Capella's images with the delay kept. FastSAR's default (`troposphere='auto'`) removes the delay the
+file states, which moves the image across the track by the delay's projection on the ground, so the 5 m does not hold by default
 where that projection is large. A 2024 stripmap whose file states 16.06 ns (2.41 m of slant range) at 71.9 degrees
 of grazing lies 7.6 m across the track from Capella's image with the default (7.75 m predicted), as it did in
 0.4.1. With the default, the four held-out stripmaps and sliding spotlights of the 0.4.1 release checks lay 0.04

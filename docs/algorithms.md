@@ -17,7 +17,8 @@ phase correction.
 The TPU kernels fuse rotation and decimation and run the final stage on the matrix units; the CUDA kernels use
 shared-memory filters and run the final stage on the tensor cores (float16, and float32 as three bfloat16 products on
 compute capability 8.0 and later). CUDA and C++ use float64 geometry at every level and their float32 images agree to
-about -87 dB; the JAX program and the TPU kernels compute the last level's geometry in float32.
+about -87 dB where both take the same history (on small grids CUDA gates it in range by default:
+[precision.md](precision.md#the-backends-against-each-other)); the JAX program and the TPU kernels compute the last level's geometry in float32.
 
 ### Tile size and range
 
@@ -133,7 +134,9 @@ broadside and near, where the residual's two quadratic terms have opposite signs
 1 m resolution seen from 2.5 km are at -48 dB and the middle of its edges at -36 dB (a scatterer there, formed alone
 by one tile: -36.6 dB against exact backprojection). Of the layouts, `'auto'` takes those whose windows lie within
 the pulse train's unambiguous azimuth extent, where any do. Panama gets 5 by 3 tiles, the tasked 5 km of the North
-Dakota spotlight 5 by 2, and the release checks' grids of 1,024 pixels on Umbra and 2,048 on Capella one tile.
+Dakota spotlight 5 by 2, and the release checks' grids of 1,024 pixels on Umbra and 2,048 on Capella one tile. The rule
+weighs curvature alone, not what bright targets beyond the window leave: for ships over open sea use factorized
+backprojection ([precision.md](precision.md#polar-format-with-subimages)).
 
 `pfa_read` chooses the read at the apparent positions, and with `pfa_subimages` it is an 8-tap Kaiser-windowed
 sinc (beta 6) on the padding of 2. Over the band that padding leaves the image (at most half the padded period),

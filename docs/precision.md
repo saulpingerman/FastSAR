@@ -45,8 +45,10 @@ of the difference over the whole image.
   exact backprojection. With linear interpolation at 8 times, range interpolation
   sets the error (-53.7 to -56.4 dB against the truth).
 
-On Melbourne and Iowa the factorized configurations are within 1.2 dB of the Panama values. The factorized rows
-were formed with the passband `pmax=0.4`, 0.5.0's plan and 1.0's default on every device ([below](#the-default-plan)).
+On Melbourne and Iowa the factorized configurations are within 1.2 dB of the Panama values. The error depends on the
+scene: over open sea with a few bright ships (an Umbra spotlight of 2023-03-28) the default gives -58.1 to -62.2 dB
+on the CPU, on square grids of 1,024 to 8,192 pixels, because the decimation filters stop at 70 dB and what they leave
+of the ships is spread over a dark sea. The factorized rows were formed with the passband `pmax=0.4`, 0.5.0's plan and 1.0's default on every device ([below](#the-default-plan)).
 
 ## The default plan
 
@@ -174,6 +176,20 @@ within 0.25 dB and the same statistics to 0.01 dB):
 More tiles do not help there, since every part then lies within a few hundred pixels of its window's edges: on
 North Dakota's grid 2 by 2 tiles give -49.3 dB (amplitude 0.102 dB) and 3 by 3 -46.9 dB (0.133 dB).
 
+Bright targets over open sea. For ships at sea, use the default factorized former, not polar format, where the dark
+pixels matter. On an Umbra spotlight of 2023-03-28 over ships (1,024 pixels, 123 m, `cpu`) `'auto'` takes one tile and
+misses the interferometric grade, and the default former makes it on the same grid:
+
+| Configuration | Error (dB) | Amplitude p99 (dB) | Phase p99 (deg) | Grade |
+|---|---|---|---|---|
+| Polar format, one picture | -40.3 | 0.406 | 0.77 | 2 |
+| Polar format, `pfa_subimages='auto'` | -47.35 | 0.238 | 0.23 | 2 |
+| Factorized backprojection, the default | -63.2 | 0.030 | 0.045 | 1 |
+
+The sidelobes of ships more than 128 pixels outside the grid are cut at the tile's window, and the sea they cross is
+dark: the median pixel lies 11 dB under the mean power. More tiles are worse (2 by 2 0.302 dB, 3 by 3 0.371 dB). Under
+`'auto'`, 99% of the brightest 1% of the pixels are within 0.04 dB.
+
 Simulated spotlights from 2.5 to 600 km (20 degrees of squint, or broadside; 0.3 to 1 m resolution; 256 to 1,024
 pixels on the same kind of grid; clutter of two scatterers per resolution cell over the grid and 256 pixels beyond
 it, and 40 bright points), against exact backprojection of the same history: `'auto'` makes grade 1 on all nine
@@ -211,8 +227,9 @@ compare factorized backprojection (the grid the `cuda` former takes, from 1,024 
 slant plane with its axes along the mid-aperture line of sight, the aperture of square resolution, 2,048 or 1,024
 pixels, no window) with exact backprojection of the same history.
 
-- Factorized backprojection: -59 to -64 dB on every other collection of the held-out rounds since 0.2.0, in
-  float32 and float16. The 2026 Capella spotlight that gave -42.6 dB through 0.4.1 (-45.7 dB on the 1,024 grid at 0.4.1) leaves
+- Factorized backprojection: -59 to -64 dB on nearly every other collection of the held-out rounds since 0.2.0, in
+  float32 and float16. The exception is the ship scene [above](#measured-on-the-umbra-panama-collection): -58.1 to
+  -62.3 dB in float32, and in float16 -57.2 to -60.5 dB on `cuda` and -55.6 to -59.3 dB on `jax`. The 2026 Capella spotlight that gave -42.6 dB through 0.4.1 (-45.7 dB on the 1,024 grid at 0.4.1) leaves
   out 7,776 slots of its pulse train; read with an empty pulse in each slot (0.5.0, [real-data.md](real-data.md))
   it gives -64.1 dB in float32 and -62.4 dB in float16, and polar format -39.1 dB (-10.6 dB at 0.4.1).
 - Polar format: -32.2 to -34.7 dB on the 15 Capella spotlights of rounds 20 to 23. Two 2023 Umbra spotlights over
@@ -234,10 +251,22 @@ non-finite image.
 ## The backends against each other
 
 The `cpu`, `cuda`, `jax` and `tpu` backends compute in float32 with kernels of their own, so their images agree to
-rounding, not bit for bit, at one plan. In 1.0 every device class takes the same default plan; were two classes
+rounding, not bit for bit, when they form the same history at one plan. On small grids `cuda` does not form the same
+history by default, and its image then differs from the `cpu`'s by about the former's own error (next paragraph). In 1.0 every device class takes the same default plan; were two classes
 to take different ones ([above](#the-default-plan)), their default images would differ by the plans' own errors
-against exact backprojection, and the same `pmax` given to both would make them agree to rounding again. Measured
-before the 0.4.0
+against exact backprojection, and the same `pmax` given to both would make them agree to rounding again.
+
+Small grids on `cuda`. Where an image is narrow in range against the swath the samples span, the first level's range
+filter does not fit the GPU's shared memory, and `range_gate='auto'` cuts the history to the image's range swath
+first ([stack.md](stack.md#the-range-gate)); the `cpu` backend takes the history whole. On four Capella and Umbra
+spotlights of 20,000 to 284,000 pulses this happens at 1,024 and 2,048 pixels (0.6 of the slant-range resolution).
+There the two default images differ by -56.4 to -62.2 dB in energy, against -81 to -91 dB at 4,096 and 8,192 pixels,
+where neither gates. With `range_gate=True` on both they agree to -90 to -94 dB (one of the four whole, and the central
+60,000 pulses of two more). Neither image is wrong. Against exact backprojection the gated one was closer in seven of
+the eight cases, by 0.1 to 1.9 dB, and 0.03 dB farther in the eighth. Give `range_gate=True` to both backends to
+compare or to difference their images. `former.range_gate` says whether a former gates, and `form_cphd` adds a note.
+
+Measured before the 0.4.0
 release on collections that played no part in the
 development (energy of the difference over the first image's, or its largest value over the peak):
 

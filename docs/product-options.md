@@ -281,7 +281,7 @@ positions, for reasons that are not errors of either.
 - The troposphere delay. `read_cphd` removes the delay the CPHD file states ([real-data.md](real-data.md)). Umbra's
   SICD images keep it, so the FastSAR image sits nearer by c times that delay over two: 1.2 m on a collection
   that states 8.1 ns, measured as a constant 4.6 rows against the vendor's image, and 0.07 pixel with
-  `troposphere=False`.
+  `troposphere=False`. Capella's images differ by file ([real-data.md](real-data.md#capellas-images-and-the-stated-delay)).
 - The image formation geometry. Against one Capella spotlight SICD whose scene center point lies 590 m from the
   CPHD's scene reference point, the FastSAR image differs by an azimuth scale of 4e-4 to 6e-4 (3.6 m across a 7 km
   scene), which matches the ratio of the polar angle rates about the two points (5.4e-4). Synthetic point targets

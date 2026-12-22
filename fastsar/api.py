@@ -40,7 +40,8 @@ picture about the scene reference point, as before; 'auto' forms it in the fewes
 curvature to _subimage.CURVATURE_DB along every tile's edges, of those whose windows lie within the pulse train's
 unambiguous azimuth extent; a count k or a pair (kx, ky) of tiles along e1 and e2. Each tile is formed about its own
 center on a window that reaches _subimage.MARGIN pixels beyond its part (a lone tile's too), and the tiles are
-blended at their seams. pfa_read: the read of the corrected image at the scatterers' apparent positions: 'lanczos'
+blended at their seams. Sidelobes of bright targets beyond the window are cut: for ships over open sea use
+algorithm='ffbp' (docs/precision.md). pfa_read: the read of the corrected image at the scatterers' apparent positions: 'lanczos'
 (6-tap Lanczos on a padding of 2, the default of a single picture), 'kaiser' (8-tap Kaiser-windowed sinc on the same
 padding, the default with pfa_subimages) or a tuple (kernel, taps, padding) of quick._read's.
 
@@ -599,7 +600,8 @@ class ImageFormer:
     samples over the same band, and a first level that decimates less). 'auto': where the cuda backend's first
     level could not otherwise hold its filter window in the GPU's shared memory (an image narrow in range from a
     wide-band collection); True: wherever the gate keeps less than half of the samples; False: never. The image
-    equals the ungated one to the former's accuracy. On the cuda backend the gate runs on the device in blocks
+    equals the ungated one to the former's accuracy (docs/precision.md: a cuda image gated by 'auto' lies -56 to
+    -62 dB from the ungated cpu image, and at rounding from a cpu image gated too). On the cuda backend the gate runs on the device in blocks
     sized to the memory that is free, and on the host on all cores when other work has filled the device (the
     note then says so). former.range_gate: None, or dict(K, kept, note).
     backend='auto' on a machine with an Nvidia GPU takes the cuda backend, except where its final stage cannot hold

@@ -41,7 +41,9 @@ It does not cover:
 
 ## Images
 
-The backends agree to their rounding, not bit for bit ([precision.md](precision.md)). A patch release changes an
+The backends agree to their rounding, not bit for bit, except on small grids, where `cuda` gates the history in
+range by default and the images differ by about the former's own error
+([precision.md](precision.md#the-backends-against-each-other)). A patch release changes an
 image only to fix a defect, and its changelog says by how much, in dB against the previous release on the record
 collections. A minor release changes a default that alters images only with a stated reason, and keeps the former
 behaviour available through an argument.
