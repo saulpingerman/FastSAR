@@ -53,9 +53,9 @@ Evenly spaced pulses. Omega-k and RDA transform along the pulses, so `focus_orbi
 i / prf`. A CPHD file's pulse interval can change within the collection, and then its pulses must be resampled first.
 On a Capella stripmap of 2024-12-15 the interval grows by 5.3 ns partway through 13,000 pulses, which puts pulses up
 to 0.11 m off an even spacing. Taken as they are, they give -42.7 to -42.9 dB against float64 backprojection.
-Resampled as below, they give -61.4 to -61.8 dB (omega-k, at 0 and +-1.5 km). `focus_orbit` warns where the antenna
-positions depart from a smooth track by more than a hundredth of a wavelength; its predicted error leaves that
-departure out.
+Resampled as below, they give -68.5 to -68.7 dB (omega-k, at 0 and +-1.5 km; -61.4 to -61.8 dB with the default 8
+taps). `focus_orbit` warns where the antenna positions depart from a smooth track by more than a hundredth of a
+wavelength; its predicted error leaves that departure out.
 
 ```python
 from dataclasses import replace
@@ -64,7 +64,7 @@ from scipy.interpolate import CubicSpline
 t = p.eta                                              # the pulses' times: meta['tx_time'] of io.read_cphd(meta=True)
 even = np.linspace(t[0], t[-1], len(t))
 pos = np.interp(even, t, np.arange(len(t)))            # where each even time lies among the pulses
-echoes = resample.lines(echoes.T, np.broadcast_to(pos, (p.nr, len(t)))).T
+echoes = resample.lines(echoes.T, np.broadcast_to(pos, (p.nr, len(t))), taps=16).T
 ant = CubicSpline(t, ant)(even)
 p = replace(p, prf=(len(t) - 1) / (t[-1] - t[0]), eta0=t[0])
 ```
