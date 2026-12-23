@@ -598,3 +598,61 @@ def test_auto_leaves_the_tpu_when_jax_is_put_on_its_cpu(monkeypatch):
             assert 'tpu' not in api._auto_backends() and api._resolved('auto') != 'tpu'
             assert api._resolved('tpu') == 'tpu'                        # asked for by name: taken
     assert api._resolved('auto') == 'tpu'
+
+
+@pytest.mark.parametrize('backend', ['cpu', 'jax', pytest.param('cuda', marks=pytest.mark.cuda)])
+@pytest.mark.parametrize('kind', ['ffbp', 'float16', 'gated', 'exact'])
+def test_one_former_called_from_threads(kind, backend, request):
+    """One former, two histories, called from two threads at once, many times: every image is the one a call alone gives,
+    bit for bit. The calls take turns, since they share the former's work buffers; stage(), which prepares the next
+    history, runs beside a call."""
+    from concurrent.futures import ThreadPoolExecutor
+    if backend == 'jax':
+        request.getfixturevalue('jax_cpu')
+    if kind == 'float16' and backend == 'cpu':
+        pytest.skip('the cpu backend forms in float32')
+    c = sim.make_collect(res=0.5, scene=100.0, r0=1e4, graze_deg=35.0)
+    S = [sim.simulate_brute(c, np.array([[x, 2.0, 0.0]]), np.ones(1)).astype(np.complex64) for x in (-10.0, 10.0)]
+    a = (c.ant, c.fmin, c.df, c.K, 256, 256, 0.4, 0.4, (0.0, 1.0, 0.0), (1.0, 0.0, 0.0))
+    f = fastsar.ExactFormer(*a, backend=backend) if kind == 'exact' else fastsar.ImageFormer(
+        *a, backend=backend, **dict(ffbp={}, float16=dict(precision='float16'), gated=dict(range_gate=True))[kind])
+    alone = [np.array(f(s)) for s in S]
+    assert not np.array_equal(*alone)
+    with ThreadPoolExecutor(2) as ex:
+        for _ in range(12 if backend != 'jax' else 4):
+            for got, want in zip(ex.map(f, S), alone):
+                assert np.array_equal(got, want)
+        if kind != 'exact':                                          # staged on one thread while the other forms
+            for k in range(6 if backend != 'jax' else 3):
+                now, ahead = ex.submit(f, S[k % 2]), ex.submit(f.stage, S[(k + 1) % 2])
+                assert np.array_equal(now.result(), alone[k % 2]) and np.array_equal(f(ahead.result()), alone[(k + 1) % 2])
+
+
+def test_staging_does_not_wait_for_a_call(monkeypatch):
+    """former.stage() returns while a call of the same former is under way on another thread, which a second call waits
+    for: a mosaic stages its next patches while one forms."""
+    import threading
+    c = sim.make_collect(res=0.5, scene=30.0, r0=5e3)
+    S = sim.simulate_brute(c, np.zeros((1, 3)), np.ones(1)).astype(np.complex64)
+    f = fastsar.ImageFormer(c.ant, c.fmin, c.df, c.K, 64, 64, 0.5, 0.5, (0.0, 1.0, 0.0), (1.0, 0.0, 0.0), backend='cpu')
+    inside, go, order = threading.Event(), threading.Event(), []
+    real = f._form_image
+
+    def slow(S):
+        inside.set()
+        assert go.wait(30)
+        order.append('formed')
+        return real(S)
+    monkeypatch.setattr(f, '_form_image', slow)
+    first = threading.Thread(target=f, args=(S,))
+    first.start()
+    assert inside.wait(30)
+    f.stage(S)
+    order.append('staged')
+    second = threading.Thread(target=f, args=(S,))
+    second.start()
+    second.join(0.2)
+    assert second.is_alive() and order == ['staged']
+    go.set()
+    first.join(30), second.join(30)
+    assert order == ['staged', 'formed', 'formed']

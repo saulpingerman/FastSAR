@@ -572,6 +572,26 @@ def _gate_plan(ant, ref, fmin, df, K, nx, ny, spx, spy, e1, e2):
                 fmin=float(f0 + k0 * df2), df=float(df2))
 
 
+class _Turn:
+    """What makes the calls of one former take turns: they share its work buffers, its programs and its device blocks. A
+    lock that the same thread may take again; a copy of the former shares the buffers, so it shares the turn."""
+
+    def __init__(self):
+        self._lock = threading.RLock()
+
+    def __enter__(self):
+        self._lock.acquire()
+
+    def __exit__(self, *exc):
+        self._lock.release()
+
+    def __deepcopy__(self, memo):
+        return self
+
+    def __reduce__(self):                     # a former sent to another process takes turns of its own there
+        return _Turn, ()
+
+
 class _Staged:
     """A phase history staged for a JAX or TPU former (ImageFormer.stage): the host array, its device planes and
     scale, and the program they were padded for. Without planes (hre None) the history stays on the host: as the
@@ -636,6 +656,7 @@ class ImageFormer:
                          dict(window=window, pmax=pmax, target_db=target_db, aperture_weight=aperture_weight, ref=ref,
                               range_gate=range_gate, **({} if padded is None else dict(padded=padded))))
         self._f32 = None
+        self._turn = _Turn()                 # calls of this former take turns (__call__)
         if self.K < 2:
             raise ValueError(f'K must be at least 2 frequency samples, got {K}')
         if not (np.isfinite(fmin) and np.isfinite(df) and fmin > 0 and df > 0):
@@ -935,7 +956,14 @@ class ImageFormer:
         history scaled to its peak: sums of many pulses and samples on a bright scene) is formed again at float32 on
         the same backend, and former.fallback says so. The pixels are tested on the device, not on the host: the
         cuda former tests its image itself (and raises), and the jax and tpu programs' parts are tested before they
-        come to the host (_jax_image)."""
+        come to the host (_jax_image).
+
+        Calls of one former from several threads take turns, and each gets the image it would get alone; stage() does
+        not wait for a turn, so that the next history can be prepared while one forms."""
+        with self._turn:
+            return self._call(S)
+
+    def _call(self, S):
         if self.precision != 'float16':
             return self._form_image(S)[0]
         try:

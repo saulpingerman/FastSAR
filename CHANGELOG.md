@@ -147,6 +147,9 @@ unchanged.
 
 ### Fixed
 
+- One `ImageFormer` called from several threads at once gave wrong images on the `cpu` backend, without an error: the calls
+  shared the former's work buffers. Calls of one former now take turns on every backend and give the images of calls
+  made alone, and `ExactFormer`'s, which share upload buffers on `cuda`, do too. `stage()` still runs beside a call.
 - `form_image(algorithm='pfa')` has backprojection's scale: a scatterer of amplitude a peaks at a times the window sum. Its
   pixels were hundreds to thousands of times smaller, by a factor that followed the grid's size and spacing and `pfa_guard`, kept
   from the polar-format program of 0.3.0. The image is otherwise the same: one real factor. The quick look, `process_cphd`

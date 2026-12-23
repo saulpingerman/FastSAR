@@ -416,7 +416,8 @@ class ExactFormer:
 
     def __init__(self, ant, fmin, df, K, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), *, backend='auto',
                  window=True, interp='cubic', upsample=None, ref=None, center=None, chunk=1024, profiles='auto'):
-        from .api import _backend, _check_positions, _check_grid, _window
+        from .api import _backend, _check_positions, _check_grid, _window, _Turn
+        self._turn = _Turn()                 # calls of this former take turns (__call__)
         if interp not in ('cubic', 'linear'):
             raise ValueError(f"interp must be 'cubic' or 'linear', got {interp!r}")
         if profiles not in ('auto', 'float32', 'float16', 'float16-pair'):
@@ -760,7 +761,12 @@ class ExactFormer:
 
     # ---------------------------------------------------------------- call
     def __call__(self, S):
-        """S [P, K] complex phase history (numpy, or cupy on the cuda backend) -> complex64 image [nx, ny]."""
+        """S [P, K] complex phase history (numpy, or cupy on the cuda backend) -> complex64 image [nx, ny]. Calls of one
+        former from several threads take turns (they share its upload buffers)."""
+        with self._turn:
+            return self._call(S)
+
+    def _call(self, S):
         from .api import _check_history
         if not (self.backend == 'cuda' and type(S).__module__.startswith('cupy')):
             S = np.asarray(S)
