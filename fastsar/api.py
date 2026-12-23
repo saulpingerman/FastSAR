@@ -30,10 +30,9 @@ half path, a vendor's reference point); both algorithms honor it (polar format r
 pfa_support: 'union' (default) keeps every pulse's band on the polar-format raster, the trapezoidal support of
 backprojection; 'inscribed' keeps the rectangle common to all pulses, a clean window at the cost of the bandwidth
 outside it (half the range bandwidth in the ground plane of a squinted orbital spotlight, little in the slant plane).
-pfa_guard: polar format's stages (the default on every backend) keep wrap-around out of the image with two gates of
-their own, in range and in azimuth, whose edges lie the larger of 8 pixels and 3% of the half extent beyond the
-picture and its displacement; pfa_guard sets the image's scale there (the size of the azimuth transform it gave the
-JAX program of 0.3.0, removed in 1.0.0) and nothing else.
+pfa_guard: no effect, deprecated. Polar format keeps wrap-around out of the image with two gates of its own, in range
+and in azimuth, whose edges lie the larger of 8 pixels and 3% of the half extent beyond the picture and its
+displacement. Its image has backprojection's scale, as every image of FastSAR (docs/products.md).
 
 pfa_subimages: polar format with its wavefront curvature corrected (fastsar._subimage): None (default) forms the
 picture about the scene reference point, as before; 'auto' forms it in the fewest tiles that hold the residual
@@ -1386,7 +1385,7 @@ class _MosaicFormer(ImageFormer):
 
 
 def form_image(S, ant, fmin, df, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), *, algorithm='ffbp',
-               backend='auto', precision='float32', window=True, T='auto', levels=None, pmax='auto', pfa_guard=300.0, pfa_support='union', target_db=-40.0,
+               backend='auto', precision='float32', window=True, T='auto', levels=None, pmax='auto', pfa_guard=None, pfa_support='union', target_db=-40.0,
                ref=None, interp=None, upsample=None, center=None, range_gate='auto', pfa_subimages=None, pfa_read=None):
     """Form the complex image [nx, ny] (complex64). See the module docstring for the arguments. precision, T, levels,
     pmax, target_db and range_gate (ImageFormer's) apply to factorized backprojection, pfa_guard, pfa_support,
@@ -1396,6 +1395,9 @@ def form_image(S, ant, fmin, df, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
     on every call."""
     if algorithm not in ('ffbp', 'pfa', 'bp'):
         raise ValueError("algorithm must be 'ffbp', 'pfa' or 'bp'")
+    if pfa_guard is not None:
+        _warnings.deprecated('form_image: pfa_guard has no effect. Polar format keeps wrap-around out of the image with gates of its '
+                      "own, and its image has backprojection's scale", '1.0', '2.0')
     if algorithm != 'bp':
         for n, v in (('interp', interp), ('upsample', upsample), ('center', center)):
             if v is not None:
@@ -1427,7 +1429,7 @@ def form_image(S, ant, fmin, df, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
                 raise ValueError(f'ref must hold one range per pulse ({P}), got shape {np.shape(ref)}')
             S = rereference(S, float(fmin), float(df), np.asarray(ref, np.float64) - np.linalg.norm(col.ant, axis=1))
         e1, e2 = np.asarray(e1, np.float64), np.asarray(e2, np.float64)
-        return _pfa_staged(S, col, nx, ny, spx, spy, e1, e2, pfa_guard, window, pfa_support, how, pfa_subimages,
+        return _pfa_staged(S, col, nx, ny, spx, spy, e1, e2, window, pfa_support, how, pfa_subimages,
                            pfa_read)
     return ImageFormer(ant, fmin, df, S.shape[1], nx, ny, spx, spy, e1, e2, backend=backend, precision=precision,
                        window=window, T=T, levels=levels, pmax=pmax, target_db=target_db, ref=ref,
@@ -1481,24 +1483,22 @@ def _pfa_auto(samples):
     return quick._auto(int(samples))
 
 
-def _pfa_staged(S, col, nx, ny, spx, spy, e1, e2, guard, window, support, backend, subimages=None, read=None,
+def _pfa_staged(S, col, nx, ny, spx, spy, e1, e2, window, support, backend, subimages=None, read=None,
                 info=None):
     """Polar format by the stages of fastsar.quick (each pulse gated to the scene's range bins and read at the
     raster's range wavenumbers, each range wavenumber gated to the scene's azimuth extent and read at the raster's
-    azimuth wavenumbers at the pulses' own spacing, the padded transforms, the read at the apparent positions): the
-    image of the JAX program to its accuracy, at its scale, which is the raster's sum over the transform's range
-    period and not backprojection's sum over the samples. guard sets that scale as it did (the size of the
-    program's azimuth transform) and nothing else. What it did for the program, keep echoes from beyond the image
-    from wrapping into it, the two gates do here at any distance: their edges (quick._geometry's gx, gy: the larger
+    azimuth wavenumbers at the pulses' own spacing, the padded transforms, the read at the apparent positions), at
+    backprojection's scale: a scatterer of sample amplitude a peaks at a times the window sum (quick._geometry's
+    gain, the raster's cell over the samples'). Echoes from beyond the image are kept from wrapping into it by the two
+    gates, at any distance: their edges (quick._geometry's gx, gy: the larger
     of 8 pixels and 3% of the half extent, a raised cosine) lie beyond the picture and its displacement, and the
     raster's periods hold the picture, the displacement and a gate's far edge, so what an edge passes wraps to
     beyond the picture's opposite edge. A scatterer inside a gate's edge leaves its near sidelobes in the far
     half of the picture, 50 dB below its peak with the Taylor window (tests/test_pfa_paths.py).
 
-    subimages: None, 'auto' or (kx, ky): subimage polar format (fastsar._subimage), every tile at the whole
-    picture's scale (k times the whole picture's |dts|), with the read `read` ('kaiser' when None). info: a dict
+    subimages: None, 'auto' or (kx, ky): subimage polar format (fastsar._subimage), with the read `read` ('kaiser' when None). info: a dict
     that receives the layout, the predicted residual curvature and the read."""
-    from . import pfa2, quick
+    from . import quick
     P, K = S.shape
     bad = []
 
@@ -1508,15 +1508,12 @@ def _pfa_staged(S, col, nx, ny, spx, spy, e1, e2, guard, window, support, backen
     quick._blocks(scan, P, int(max(1, (1 << 18) // K)))
     if bad:
         _check_history(S, P)                        # raises, naming the first pulse
-    ur = float(-(col.ant[P // 2] / np.linalg.norm(col.ant[P // 2])) @ e2)
-    nfx = pfa2._fft_size(nx + int(2 * guard / spx))
-    k = 4.0 * (col.fmin + (K // 2) * col.df) * col.df * ur * ur * spx * spy * nfx / 299792458.0 ** 2      # times |dt|
     info = {} if info is None else info
     if subimages is None and read is None:
         _pfa_ambiguity(col, K, nx, ny, spx, spy, e1, e2, (1, 1))
         img = quick._pfa(S, col.ant, col.fmin, col.df, nx, ny, spx, spy, e1, e2, correct=True, window=window,
                          backend=backend, complex_image=True, info=info, warn=True, support=support,
-                         scale=lambda g: k * abs(g['dts']), layout='azimuth', poly='auto', edge=quick.EDGE)
+                         layout='azimuth', poly='auto', edge=quick.EDGE)
     else:
         from . import _subimage
         rd = quick._read('kaiser' if (read is None and subimages is not None) else read)
@@ -1530,13 +1527,8 @@ def _pfa_staged(S, col, nx, ny, spx, spy, e1, e2, guard, window, support, backen
             subimages, res, margin = (1, 1), None, 0
         info.update(read=rd[:3], residual_db=None if res is None else res[1])
         _pfa_ambiguity(col, K, nx, ny, spx, spy, e1, e2, subimages, margin)
-        # the whole picture's |dts| (quick._geometry's, about the scene reference point), for every tile's scale
-        u = col.ant / np.linalg.norm(col.ant, axis=1)[:, None]
-        t = (u @ e1) / -(u @ e2)
-        dts = (t[-1] - t[0]) / int(quick._places(t)[-1])
         img = _subimage.form(S, col.ant, col.fmin, col.df, nx, ny, spx, spy, e1, e2, tiles=subimages, read=rd,
-                             backend=backend, window=window, support=support, scale=k * abs(dts), margin=margin,
-                             info=info)
+                             backend=backend, window=window, support=support, margin=margin, info=info)
     return _to_host(img) if type(img).__module__.startswith('cupy') else img
 
 

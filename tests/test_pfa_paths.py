@@ -1,6 +1,8 @@
 """Polar format on a simulated scene: the stages that form on every backend against exact backprojection; the stages
 on a JAX device against the C++ stages, with the device's memory held small; what keeps a scatterer outside the grid
 out of the image. ExactFormer's float16 profiles against its float32 ones on cuda."""
+import warnings
+
 import numpy as np
 import pytest
 
@@ -44,12 +46,58 @@ def test_stages_against_exact_backprojection(grid):
     e1, e2 = np.array(g['e1']), np.array(g['e2'])
     tg = rng.uniform(-24, 24, (30, 1)) * e1 + rng.uniform(-20, 20, (30, 1)) * e2
     S = sim.simulate_brute(col, tg, rng.standard_normal(30) + 1j * rng.standard_normal(30)).astype(np.complex64)
-    new = fastsar.form_image(S, col.ant, col.fmin, col.df, **g, algorithm='pfa', pfa_guard=40.0, backend='cpu')
+    new = fastsar.form_image(S, col.ant, col.fmin, col.df, **g, algorithm='pfa', backend='cpu')
     ex = fastsar.ExactFormer(col.ant, col.fmin, col.df, col.K, **g, backend='cpu', window=True)(S)
     e_new = rel_db(new, ex)
     print(f'{grid}: stages against exact backprojection {e_new:.1f} dB')
     assert new.shape == (g['nx'], g['ny']) and new.dtype == np.complex64
     assert e_new < -35
+
+
+GRIDS = [(128, 128, 0.4), (256, 128, 0.4), (440, 300, 0.4), (256, 256, 0.2)]
+
+
+@pytest.mark.parametrize('backend', ['cpu', 'jax', pytest.param('cuda', marks=pytest.mark.cuda)])
+@pytest.mark.parametrize('plane', ['slant', 'ground'])
+def test_the_scale_is_backprojections(backend, plane, request):
+    """A scatterer of amplitude a peaks at a times the window sum, a Np K, in polar format as in backprojection, whatever
+    the grid's size, its spacing, the tiles, the read or the window; the image is the exact one without a gain fitted, its
+    phase included; and noise has the same power in both. (Through 0.5 the scale followed nx, the spacing and pfa_guard,
+    hundreds to thousands of times under backprojection's.)"""
+    if backend == 'jax':
+        request.getfixturevalue('jax_cpu')
+    col = sim.make_collect(res=0.5, scene=200.0, r0=2e4, graze_deg=35.0)
+    rng, n = np.random.default_rng(3), col.Np * col.K
+    e1, e2 = ((0.0, 1.0, 0.0), (1.0, 0.0, 0.0)) if plane == 'ground' else (lambda g: (g['e1'], g['e2']))(_slant_grid(col))
+    one = sim.simulate_brute(col, np.zeros((1, 3)), np.ones(1)).astype(np.complex64)
+    noise = (rng.standard_normal(one.shape) + 1j * rng.standard_normal(one.shape)).astype(np.complex64)
+    cases = [(g, {}) for g in GRIDS] + [(GRIDS[2], kw) for kw in (dict(pfa_subimages=(2, 2)), dict(pfa_subimages='auto'),
+                                                                 dict(pfa_read='kaiser'), dict(window=False))]
+    for (nx, ny, sp), kw in cases:
+        form = lambda S, **k: fastsar.form_image(S, col.ant, col.fmin, col.df, nx, ny, sp, sp, e1, e2, **k)
+        w = dict(window=kw.get('window', True))
+        a, b = form(one, algorithm='pfa', backend=backend, **kw), form(one, algorithm='bp', backend='cpu', **w)
+        k = np.vdot(b, a) / np.vdot(b, b)
+        err = 10 * np.log10(np.sum(np.abs(a - b) ** 2) / np.sum(np.abs(b) ** 2))
+        print(f'{plane} {nx} x {ny} at {sp} m {kw}: peak {abs(a[nx // 2, ny // 2]) / n:.4f} of Np K, gain {k:.4f}, {err:.1f} dB unfitted')
+        assert abs(abs(a[nx // 2, ny // 2]) / n - 1) < 0.01 and abs(k - 1) < 0.005 and err < -40
+    nx, ny, sp = GRIDS[2]
+    p, q = (np.abs(fastsar.form_image(noise, col.ant, col.fmin, col.df, nx, ny, sp, sp, e1, e2, algorithm=alg, backend=be))[40:-40, 40:-40]
+            for alg, be in (('pfa', backend), ('bp', 'cpu')))
+    assert abs(10 * np.log10(np.mean(p ** 2) / np.mean(q ** 2))) < 0.05
+
+
+def test_pfa_guard_does_nothing_and_says_so(scene):
+    """form_image's pfa_guard, which set the image's scale through 0.5, is accepted, warns as deprecated and changes no pixel;
+    without it nothing is said."""
+    col, S = scene
+    form = lambda **kw: fastsar.form_image(S, col.ant, col.fmin, col.df, **GRID, backend='cpu', algorithm='pfa', **kw)
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', fastsar.FastSARDeprecationWarning)
+        img = form()
+    for guard in (10.0, 300.0):
+        with pytest.warns(fastsar.FastSARDeprecationWarning, match='pfa_guard has no effect'):
+            assert np.array_equal(form(pfa_guard=guard), img)
 
 
 def test_stages_on_every_backend(scene, request):
@@ -59,9 +107,9 @@ def test_stages_on_every_backend(scene, request):
     for b in ('cpu', 'jax'):
         assert api._pfa_stages(b, 'union') == b and api._pfa_stages(b, 'inscribed') == b
     col, S = scene
-    new = fastsar.form_image(S, col.ant, col.fmin, col.df, **GRID, algorithm='pfa', pfa_guard=10.0, backend='jax')
+    new = fastsar.form_image(S, col.ant, col.fmin, col.df, **GRID, algorithm='pfa', backend='jax')
     assert new.shape == (GRID['nx'], GRID['ny']) and new.dtype == np.complex64 and new.flags.c_contiguous
-    cpu = fastsar.form_image(S, col.ant, col.fmin, col.df, **GRID, algorithm='pfa', pfa_guard=10.0, backend='cpu')
+    cpu = fastsar.form_image(S, col.ant, col.fmin, col.df, **GRID, algorithm='pfa', backend='cpu')
     assert rel_db(new, cpu) < -65
     with pytest.raises(ValueError, match='support'):
         api._pfa_stages('cpu', 'circumscribed')
@@ -79,7 +127,7 @@ def test_auto_takes_the_host_on_a_tpu_host(scene, monkeypatch, request):
     from fastsar import api, quick
     request.getfixturevalue('jax_cpu')
     col, S = scene
-    form = lambda **kw: fastsar.form_image(S, col.ant, col.fmin, col.df, **GRID, algorithm='pfa', pfa_guard=10.0, **kw)
+    form = lambda **kw: fastsar.form_image(S, col.ant, col.fmin, col.df, **GRID, algorithm='pfa', **kw)
     with monkeypatch.context() as mp:                                   # a TPU host without a GPU
         mp.setattr(quick, '_tpu_host', lambda: True)
         mp.setattr(api, 'available_backends', lambda: ['tpu', 'cpu'])
@@ -126,7 +174,7 @@ def test_stages_on_a_jax_device(grid, request, monkeypatch):
     e1, e2 = np.array(g['e1']), np.array(g['e2'])
     tg = rng.uniform(-24, 24, (30, 1)) * e1 + rng.uniform(-20, 20, (30, 1)) * e2
     S = sim.simulate_brute(col, tg, rng.standard_normal(30) + 1j * rng.standard_normal(30)).astype(np.complex64)
-    form = lambda backend, **kw: fastsar.form_image(S, col.ant, col.fmin, col.df, **g, algorithm='pfa', pfa_guard=40.0,
+    form = lambda backend, **kw: fastsar.form_image(S, col.ant, col.fmin, col.df, **g, algorithm='pfa',
                                                     backend=backend, **kw)
     cpu, dev = form('cpu'), form('jax')
     gain = np.vdot(dev.ravel(), cpu.ravel()) / np.vdot(dev.ravel(), dev.ravel())
@@ -145,7 +193,7 @@ def test_stages_on_a_jax_device(grid, request, monkeypatch):
 
 
 def test_scatterer_outside_the_grid_stays_out():
-    """What keeps wrap-around out of the stages' image is their two gates, not pfa_guard. Each pulse's range profile
+    """What keeps wrap-around out of the stages' image is their two gates. Each pulse's range profile
     is cut to the picture's delays and each range wavenumber's azimuth profile to the picture's extent (a raised
     cosine beyond each, of the larger of 8 pixels and 3% of the half extent, in meters), and the raster's periods
     hold the picture, its displacement and a gate's far edge, so what a gate's edge passes wraps to beyond the
@@ -154,7 +202,7 @@ def test_scatterer_outside_the_grid_stays_out():
     part of its own peak, is its sidelobes as exact backprojection has them (to 3 dB; just beyond a gate, -49 to
     -51 dB here, which the raster of 1.0 keeps and 0.5.0's, cut at the band's edges, left 3 dB short of), and half a
     period out or more no more than -50 dB anywhere, where a fold would add 0 dB. Within the gate's edge its near sidelobes wrap into the
-    far half of the picture at -50 dB (Taylor weights). pfa_guard changes the image's scale and nothing else."""
+    far half of the picture at -50 dB (Taylor weights)."""
     rng = np.random.default_rng(12)
     col = sim.make_collect(res=0.3, scene=220.0, r0=30e3)
     g = _slant_grid(col, 256, 256, 0.28)
@@ -167,8 +215,7 @@ def test_scatterer_outside_the_grid_stays_out():
     assert geo['gx'] == pytest.approx(8 * g['spx']) and geo['Ex'] < half[0] + 1.0
     scene = rng.uniform(-30, 30, (30, 1)) * e1 + rng.uniform(-30, 30, (30, 1)) * e2
     S0 = sim.simulate_brute(col, scene, rng.standard_normal(30) + 1j * rng.standard_normal(30)).astype(np.complex64)
-    form = lambda S, guard=30.0: fastsar.form_image(S, col.ant, col.fmin, col.df, **g, algorithm='pfa', pfa_guard=guard,
-                                                    backend='cpu')
+    form = lambda S: fastsar.form_image(S, col.ant, col.fmin, col.df, **g, algorithm='pfa', backend='cpu')
     exact = lambda S: fastsar.ExactFormer(col.ant, col.fmin, col.df, col.K, **g, backend='cpu', window=True)(S)
     one = sim.simulate_brute(col, np.zeros((1, 3)), np.array([1.0 + 0j])).astype(np.complex64)
     img0, ex0, peak, peak_ex = form(S0), exact(S0), np.abs(form(one)).max(), np.abs(exact(one)).max()
@@ -190,12 +237,6 @@ def test_scatterer_outside_the_grid_stays_out():
                 else:                                          # beyond it: gated out
                     print(line)
                     assert db(leak.max()) < limit and db(far.max()) < -55
-    # pfa_guard: the scale alone (the size of the JAX program's azimuth transform, which it set)
-    S = S0 + 1000.0 * sim.simulate_brute(col, ((geo['Ex'] + 1.5 * geo['gx']) * e1)[None], np.array([1.0 + 0j])).astype(np.complex64)
-    a, b = form(S, 10.0), form(S, 300.0)
-    k = np.vdot(a.ravel(), b.ravel()) / np.vdot(a.ravel(), a.ravel())
-    assert rel_db(a, b) < -100 and abs(k.imag) < 1e-6 * abs(k) and k.real == pytest.approx(
-        fastsar.pfa2._fft_size(g['nx'] + int(600 / g['spx'])) / fastsar.pfa2._fft_size(g['nx'] + int(20 / g['spx'])), rel=1e-5)
 
 
 def _host_lengths(monkeypatch):
@@ -232,8 +273,8 @@ def test_scatterer_outside_the_grid_stays_out_on_cuda(monkeypatch):
 def test_stages_on_a_tpu(scene):
     """On a TPU the stages are form_image's polar format, and its image is the cpu backend's."""
     col, S = scene
-    a = fastsar.form_image(S, col.ant, col.fmin, col.df, **GRID, algorithm='pfa', pfa_guard=10.0, backend='tpu')
-    b = fastsar.form_image(S, col.ant, col.fmin, col.df, **GRID, algorithm='pfa', pfa_guard=10.0, backend='cpu')
+    a = fastsar.form_image(S, col.ant, col.fmin, col.df, **GRID, algorithm='pfa', backend='tpu')
+    b = fastsar.form_image(S, col.ant, col.fmin, col.df, **GRID, algorithm='pfa', backend='cpu')
     e = rel_db(a, b)
     print(f'polar format, tpu against cpu: {e:.1f} dB')
     assert isinstance(a, np.ndarray) and a.dtype == np.complex64 and e < -55
@@ -244,13 +285,13 @@ def test_stages_on_cuda(scene, monkeypatch):
     """The cuda backend's stages give the cpu backend's image: to rounding on the cpu stages' transform lengths, to
     polar format's accuracy on their own, as close to exact backprojection."""
     col, S = scene
-    a = fastsar.form_image(S, col.ant, col.fmin, col.df, **GRID, algorithm='pfa', pfa_guard=10.0, backend='cuda')
-    b = fastsar.form_image(S, col.ant, col.fmin, col.df, **GRID, algorithm='pfa', pfa_guard=10.0, backend='cpu')
+    a = fastsar.form_image(S, col.ant, col.fmin, col.df, **GRID, algorithm='pfa', backend='cuda')
+    b = fastsar.form_image(S, col.ant, col.fmin, col.df, **GRID, algorithm='pfa', backend='cpu')
     ex = fastsar.form_image(S, col.ant, col.fmin, col.df, **GRID, algorithm='bp', backend='cpu')
     e, ea, eb = rel_db(a, b), rel_db(a, ex), rel_db(b, ex)
     with monkeypatch.context() as m:
         _host_lengths(m)
-        e0 = rel_db(fastsar.form_image(S, col.ant, col.fmin, col.df, **GRID, algorithm='pfa', pfa_guard=10.0, backend='cuda'), b)
+        e0 = rel_db(fastsar.form_image(S, col.ant, col.fmin, col.df, **GRID, algorithm='pfa', backend='cuda'), b)
     print(f'polar format, cuda against cpu: {e:.1f} dB ({e0:.1f} dB on its lengths); against backprojection {ea:.1f} '
           f'dB, cpu {eb:.1f} dB')
     assert isinstance(a, np.ndarray) and a.dtype == np.complex64 and e < -40 and e0 < -60 and ea < eb + 1
@@ -287,10 +328,10 @@ def test_grid_rotated_from_line_of_sight_warns(scene):
     th = np.radians(10.0)
     rot = dict(GRID, e1=(-np.sin(th), np.cos(th), 0.0), e2=(np.cos(th), np.sin(th), 0.0))
     with pytest.warns(UserWarning, match='line of sight'):
-        fastsar.form_image(S, col.ant, col.fmin, col.df, **rot, algorithm='pfa', pfa_guard=10.0)
+        fastsar.form_image(S, col.ant, col.fmin, col.df, **rot, algorithm='pfa')
     with warnings.catch_warnings():
         warnings.simplefilter('error', UserWarning)
-        fastsar.form_image(S, col.ant, col.fmin, col.df, **GRID, algorithm='pfa', pfa_guard=10.0)
+        fastsar.form_image(S, col.ant, col.fmin, col.df, **GRID, algorithm='pfa')
 
 
 def test_band_wider_than_grid():
@@ -304,6 +345,6 @@ def test_band_wider_than_grid():
     grid = dict(nx=48, ny=48, spx=1.5, spy=1.5, e1=(0.0, 1.0, 0.0), e2=(1.0, 0.0, 0.0))
     with warnings.catch_warnings(record=True) as w:
         warnings.simplefilter('always')
-        img = fastsar.form_image(S, col.ant, col.fmin, col.df, **grid, algorithm='pfa', pfa_guard=10.0)
+        img = fastsar.form_image(S, col.ant, col.fmin, col.df, **grid, algorithm='pfa')
     assert img.shape == (48, 48) and np.isfinite(img).all()
     assert any('band' in str(x.message) for x in w), [str(x.message) for x in w]

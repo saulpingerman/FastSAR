@@ -1200,14 +1200,13 @@ def _abs(img, scale):
 
 
 def _pfa(S, ant, fmin, df, nx, ny, spx, spy, e1, e2, *, correct=True, window=True, backend='cpu', complex_image=True,
-         timing=None, info=None, warn=False, support='union', scale=None, layout='range', phase=None, keep=False,
+         timing=None, info=None, warn=False, support='union', layout='range', phase=None, keep=False,
          read=None, borrowed=False, shared=None, poly=None, edge=None):
     """The quick look's polar format of a history S [P, K] referenced to |ant| on the grid of form_image (e2 along
     the mid-aperture line of sight, away from the radar) -> the image [nx, ny]: complex64 as backprojection gives
     it, or its amplitude (float32, complex_image False); a NumPy array, or a CuPy array for backend 'cuda'.
     window: the Taylor window (nbar 4, 35 dB) along frequency and along pulses. info: a dict that receives the
-    geometry's facts (the displacement, the raster and gate sizes). scale: a factor for the image, or a function of
-    the geometry that gives one (form_image's polar format keeps its JAX program's scale). layout: 'range' returns
+    geometry's facts (the displacement, the raster and gate sizes). layout: 'range' returns
     the image as it is formed, range-major, as the transposed view [nx, ny]; 'azimuth' returns a contiguous
     [nx, ny] array (form_image's); 'formed' the range-major array itself, [ny, nx]. phase: (ph0, ph1) [P] float64 in cycles, a phase exp(2 pi j (ph0 + k ph1)) still to
     be given to sample k of each pulse (the quick look's reference to the grid center): the device applies it with
@@ -1244,10 +1243,6 @@ def _pfa(S, ant, fmin, df, nx, ny, spx, spy, e1, e2, *, correct=True, window=Tru
     info.update(shift_px=g['dist']['max_shift_px'], fit_rms_px=g['dist']['rms_px'], raster=(g['nkr'], g['nka']),
                 poly_deg=max(a + b for a, b in g['dist']['powers']),
                 fft=(g['nfy'], g['nfx']), range_gate=(g['Kf'], g['Nr']), azimuth_gate=(g['Pf'], g['Na']), dts=g['dts'])
-    if callable(scale):
-        scale = scale(g)
-    if scale is not None:
-        g['gain'] = g['gain'] * float(scale)
     if backend == 'cuda':
         img = _pfa_cuda(box, g, window, correct, complex_image, timing, phase, info, shared)
     elif backend in ('jax', 'tpu'):

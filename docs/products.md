@@ -8,8 +8,8 @@ Two passes formed onto one grid are coregistered as far as their geometry is kno
 surface then has zero interferometric phase. No flat-earth phase needs removing, and the remaining phase measures the
 height above the grid surface. With simulated tracks the geometry is exact. Real repeat collections are placed by
 their orbit and timing knowledge, which left six small-satellite spotlights 9 to 22 m apart on one grid: they need one
-translation each first, and a pair is coherent only inside the critical baseline ([stack.md](stack.md)). `pauli` gives double-bounce, volume and surface powers. Test results (`tests/test_insar.py`, X-band clutter
-at 5 km):
+translation each first, and a pair is coherent only inside the critical baseline ([stack.md](stack.md)). `pauli` gives
+double-bounce, volume and surface powers. Test results (`tests/test_insar.py`, X-band clutter at 5 km):
 
 - change detection: median coherence 0.981 on unchanged ground (true value 0.98) and 0.275 inside disturbed areas
   and a vehicle track (7 by 7 windows)
@@ -21,11 +21,11 @@ at 5 km):
 ## Geolocation and terrain correction
 
 A point off the image plane appears where the plane has its range and Doppler cone angle at the aperture center.
-`project` solves the two conditions in closed form; under this model the terrain correction has no approximation error. It also holds for moving-beam
-mosaics on a straight track, and on an orbit while the track over the image is close to a line. `geolocate` inverts
-it by Newton iteration. `geocode_image` projects every map pixel center into the image and samples there, NaN
-outside. DEM heights are often above the geoid (Copernicus DEM: EGM2008); `read_dem`'s `offset` converts them to
-ellipsoid heights.
+`project` solves the two conditions in closed form; under this model the terrain correction has no approximation error.
+It also holds for moving-beam mosaics on a straight track, and on an orbit while the track over the image is close to a
+line. `geolocate` inverts it by Newton iteration. `geocode_image` projects every map pixel center into the image and
+samples there, NaN outside. DEM heights are often above the geoid (Copernicus DEM: EGM2008); `read_dem`'s `offset`
+converts them to ellipsoid heights.
 
 Test results:
 
@@ -43,8 +43,9 @@ Real-data geolocation is in [real-data.md](real-data.md#geolocation).
 ## Amplitude and radiometric calibration
 
 Images are not normalized. A scatterer of sample amplitude a peaks at a times the window sum (a Np K for the mean-1
-Taylor windows; 0.996 Np K measured in `tests/test_chain.py`). Noise of power s^2 per sample gives s^2 times the sum
-of the squared window. The pixels are therefore in the units of the phase history.
+Taylor windows; 0.996 Np K measured in `tests/test_chain.py`), whichever algorithm forms the image and on whatever grid
+(polar format, exact and factorized backprojection to 0.1%, `tests/test_pfa_paths.py`). Noise of power s^2 per sample
+gives s^2 times the sum of the squared window. The pixels are therefore in the units of the phase history.
 
 A CPHD file can tie those units to RCS: `PTRef` is the per-sample power of a 1 m^2 target at the scene reference
 point, and `PNRef` the noise power. Where a file states `PTRef` (Umbra's do, Capella's do not), `process_cphd`

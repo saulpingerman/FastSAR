@@ -56,7 +56,7 @@ def test_cuda_float16(scene):
 
 def test_pfa(scene, ref):
     c = scene.col
-    pf = fastsar.form_image(scene.S, c.ant, c.fmin, c.df, **GRID, algorithm='pfa', pfa_guard=10.0)
+    pf = fastsar.form_image(scene.S, c.ant, c.fmin, c.df, **GRID, algorithm='pfa')
     cc = np.corrcoef(np.abs(pf).ravel(), np.abs(ref).ravel())[0, 1]
     print(f'pfa amplitude correlation with ffbp: {cc:.3f}')
     assert cc > 0.9, cc
@@ -119,14 +119,14 @@ def test_pfa_support(scene):
                                           np.array(GRID['e1']), np.array(GRID['e2']), True, support=support)
     gu, gi = geo('union'), geo('inscribed')
     assert gi['nkr'] <= gu['nkr'] and gi['nka'] <= gu['nka'] and (gi['nkr'] < gu['nkr'] or gi['nka'] < gu['nka'])
-    img = fastsar.form_image(scene.S, c.ant, c.fmin, c.df, **GRID, algorithm='pfa', pfa_guard=10.0, pfa_support='inscribed')
-    ref = fastsar.form_image(scene.S, c.ant, c.fmin, c.df, **GRID, algorithm='pfa', pfa_guard=10.0)
+    img = fastsar.form_image(scene.S, c.ant, c.fmin, c.df, **GRID, algorithm='pfa', pfa_support='inscribed')
+    ref = fastsar.form_image(scene.S, c.ant, c.fmin, c.df, **GRID, algorithm='pfa')
     assert img.shape == ref.shape and np.isfinite(img).all()
     e = rel_db(img, ref)
     print(f'pfa inscribed against union: raster {gi["nkr"]} x {gi["nka"]} vs {gu["nkr"]} x {gu["nka"]}, difference {e:.1f} dB')
     assert e < -15
     with pytest.raises(ValueError, match='support'):
-        fastsar.form_image(scene.S, c.ant, c.fmin, c.df, **GRID, algorithm='pfa', pfa_guard=10.0, pfa_support='circumscribed')
+        fastsar.form_image(scene.S, c.ant, c.fmin, c.df, **GRID, algorithm='pfa', pfa_support='circumscribed')
 
 
 @pytest.fixture(scope='module')

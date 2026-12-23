@@ -138,14 +138,15 @@ experimental warn on first use ([below](#experimental)). The calls of 0.4 that 0
   factorized former of the image (the spotlight's, the autofocus's, each patch of a moving beam's); `notes` states
   the plan taken.
 - `form_image(S, ant, fmin, df, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), *, algorithm='ffbp',
-  backend='auto', precision='float32', window=True, T='auto', levels=None, pmax='auto', pfa_guard=300.0,
+  backend='auto', precision='float32', window=True, T='auto', levels=None, pmax='auto', pfa_guard=None,
   pfa_support='union', target_db=-40.0, ref=None, interp=None, upsample=None, center=None, range_gate='auto',
   pfa_subimages=None, pfa_read=None)`: a
   spotlight image on a grid centered on the frame origin ([algorithms.md](algorithms.md)). `algorithm`: `'ffbp'`,
   `'pfa'` or `'bp'` (exact backprojection, `ExactFormer`). `ref` [P]: the one-way range each pulse's samples are
   referenced to when it is not `|ant|` (a bistatic half path, a vendor's reference point). `precision`, `T`,
-  `levels`, `pmax` and `target_db` apply to `'ffbp'`, `pfa_guard`, `pfa_support`, `pfa_subimages` and `pfa_read`
-  to `'pfa'`; `interp`
+  `levels`, `pmax` and `target_db` apply to `'ffbp'`, `pfa_support`, `pfa_subimages` and `pfa_read` to `'pfa'`
+  (`pfa_guard` has no effect and is deprecated); every algorithm's image has backprojection's scale
+  ([products.md](products.md#amplitude-and-radiometric-calibration)); `interp`
   (`'cubic'` or `'linear'`), `upsample` and `center` (the point the grid is centered on) apply to `'bp'` only and
   raise `ValueError` with the others. `'pfa'` forms by the stages of the quick look on every backend
   ([algorithms.md](algorithms.md#polar-format)); its `backend='auto'` goes by the history's size, a GPU for the

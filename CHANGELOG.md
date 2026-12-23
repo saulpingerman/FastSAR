@@ -147,6 +147,11 @@ unchanged.
 
 ### Fixed
 
+- `form_image(algorithm='pfa')` has backprojection's scale: a scatterer of amplitude a peaks at a times the window sum. Its
+  pixels were hundreds to thousands of times smaller, by a factor that followed the grid's size and spacing and `pfa_guard`, kept
+  from the polar-format program of 0.3.0. The image is otherwise the same: one real factor. The quick look, `process_cphd`
+  and the calibrated products did not use that factor and do not change. `pfa_guard` has no effect any more, and giving it
+  raises a `FastSARDeprecationWarning` ([migrating.md](docs/migrating.md)).
 - `stack.interferogram`'s `displacement_per_radian` had the wrong sign: motion toward the radar came back as motion away
   from it. It is now -wavelength / (4 pi), so that the phase times it is the motion from the first collection to the
   second, positive toward the radar. The phase itself and the height's factor do not change

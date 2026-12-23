@@ -62,7 +62,7 @@ def warn(message, category=FastSARWarning):
 
 def deprecated(message, since, removal):
     """A FastSARDeprecationWarning at the caller's line, with the releases that deprecated and remove what it names.
-    (No call is deprecated in 1.0: 0.5.0's deprecations were removed in 1.0.0.)"""
+    (In 1.0: form_image's pfa_guard.)"""
     warnings.warn(f'{message} (deprecated in FastSAR {since}; removed in {removal})', FastSARDeprecationWarning,
                   stacklevel=_outside())
 

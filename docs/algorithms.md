@@ -71,37 +71,35 @@ wavenumbers, each range wavenumber gated to the scene's azimuth extent and read 
 wavenumbers at the pulses' own spacing, with no separate pulse resampling): in C++ on the `cpu` backend, in CUDA
 kernels on `cuda`, in compiled float32 programs on `jax` and `tpu`. They replaced 0.3.0's JAX program, which
 resampled the pulses, then the two axes by chirp-z transforms (`FASTSAR_PFA_PROGRAM=jax` kept it through 0.5;
-1.0.0 removed it). The stages give the program's image at the program's scale, and were the closer of the two to
-exact backprojection ([performance.md](performance.md#polar-format-by-stages)); on a ground-plane grid, where a
-meter of range is not a meter along the range axis, the program's image carried a phase that backprojection's does
-not, and the stages' image has backprojection's phase.
-`pfa_support` chooses the raster's spectral support: `'union'` (default) keeps every pulse's band, the trapezoid
-backprojection sees, with zeros where a pulse has no sample; `'inscribed'` keeps the rectangle common to all pulses,
-a clean window at the cost of the bandwidth outside it (about half the range bandwidth in the ground plane of a
-squinted orbital spotlight, little in the slant plane).
-`pfa_guard` (default 300 m) is the margin around the scene that the JAX program keeps free of wrap-around; small
-simulated scenes need less there. The stages do not use it for that. Two gates of their own keep echoes from
-beyond the image out of it: each pulse's range profile is cut to the picture's delays and each range wavenumber's
-azimuth profile to the picture's extent, with a raised-cosine edge of the larger of 8 pixels and 3% of the half
-extent beyond the picture and its displacement, and the raster's periods hold the picture, the displacement and a
-gate's far edge, so what an edge passes wraps to beyond the picture's opposite edge. A scatterer placed from
-3 pixels beyond the grid to a raster period beyond it, in azimuth and in range, adds to the picture what exact
-backprojection shows of it, its sidelobes, to 3 dB; beyond the gates that is less than -50 dB of its peak, where a
+1.0.0 removed it). The stages give the program's image at backprojection's scale
+([products.md](products.md#amplitude-and-radiometric-calibration)), and were the closer of the two to exact
+backprojection ([performance.md](performance.md#polar-format-by-stages)); on a ground-plane grid, where a meter of range
+is not a meter along the range axis, the program's image carried a phase that backprojection's does not, and the stages'
+image has backprojection's phase. `pfa_support` chooses the raster's spectral support: `'union'` (default) keeps every
+pulse's band, the trapezoid backprojection sees, with zeros where a pulse has no sample; `'inscribed'` keeps the
+rectangle common to all pulses, a clean window at the cost of the bandwidth outside it (about half the range bandwidth
+in the ground plane of a squinted orbital spotlight, little in the slant plane).
+Two gates keep echoes from beyond the image out of it (`pfa_guard`, the margin that 0.3.0's JAX program kept free of
+wrap-around, has no effect since 1.0.0 and is deprecated): each pulse's range profile is cut to the picture's delays and
+each range wavenumber's azimuth profile to the picture's extent, with a raised-cosine edge of the larger of 8 pixels and
+3% of the half extent beyond the picture and its displacement, and the raster's periods hold the picture, the
+displacement and a gate's far edge, so what an edge passes wraps to beyond the picture's opposite edge. A scatterer
+placed from 3 pixels beyond the grid to a raster period beyond it, in azimuth and in range, adds to the picture what
+exact backprojection shows of it, its sidelobes, to 3 dB; beyond the gates that is less than -50 dB of its peak, where a
 fold would add 0 dB. A scatterer inside a gate's edge leaves its near sidelobes in the far half of the picture,
-50 dB below its peak with the Taylor window (`tests/test_pfa_paths.py`). In the stages `pfa_guard` sets the
-image's scale, as it set the program's, and nothing else. The polar raster is taken about the grid's range axis `e2`,
-which must point along the mid-aperture line of sight in the image plane (the vendors' image grids do, whatever the
-squint of the collection); a grid rotated from it degrades quickly (15 degrees on a squinted Umbra spotlight gave -5 dB
-against backprojection where the aligned grid gave -27 dB) and FastSAR warns beyond 2 degrees. Backprojection takes any
-grid. FastSAR also warns (`DataWarning`) where the azimuth extent formed at once, the grid or a tile's window, exceeds
-the pulse train's unambiguous azimuth extent (the wavelength times the range over twice the pulse spacing, at the band's
-top): one polar-format picture then wraps its azimuth edges onto each other (the North Dakota spotlight of
-[precision.md](precision.md#polar-format-with-subimages): 5.0 km tasked against 4.4 km, its outer ring at -6 dB),
-which tiles narrower than the extent, a smaller grid or backprojection avoid. The planar-wavefront assumption displaces
-scatterers away from the center: on Panama by up to 18 pixels in azimuth and 12 in range at the corners. FastSAR removes
-the displacement predicted from the geometry by a final resampling. The error is then -33.7 dB on Panama (Melbourne
--35.3 dB, Iowa -37.6 dB). It grows by 13 to 17 dB from the inner to the outer ring around the scene center; the
-factorized image's error stays level:
+50 dB below its peak with the Taylor window (`tests/test_pfa_paths.py`). The polar raster is taken about the grid's
+range axis `e2`, which must point along the mid-aperture line of sight in the image plane (the vendors' image grids do,
+whatever the squint of the collection); a grid rotated from it degrades quickly (15 degrees on a squinted Umbra
+spotlight gave -5 dB against backprojection where the aligned grid gave -27 dB) and FastSAR warns beyond 2 degrees.
+Backprojection takes any grid. FastSAR also warns (`DataWarning`) where the azimuth extent formed at once, the grid or a
+tile's window, exceeds the pulse train's unambiguous azimuth extent (the wavelength times the range over twice the pulse
+spacing, at the band's top): one polar-format picture then wraps its azimuth edges onto each other (the North Dakota
+spotlight of [precision.md](precision.md#polar-format-with-subimages): 5.0 km tasked against 4.4 km, its outer ring at
+-6 dB), which tiles narrower than the extent, a smaller grid or backprojection avoid. The planar-wavefront assumption
+displaces scatterers away from the center: on Panama by up to 18 pixels in azimuth and 12 in range at the corners.
+FastSAR removes the displacement predicted from the geometry by a final resampling. The error is then -33.7 dB on Panama
+(Melbourne -35.3 dB, Iowa -37.6 dB). It grows by 13 to 17 dB from the inner to the outer ring around the scene center;
+the factorized image's error stays level:
 
 ![Error of polar format and factorized backprojection in four rings around the scene center](images/rings.png)
 
@@ -119,7 +117,7 @@ residual are all about it and the residual falls as the square of the tile's siz
 pixels beyond its part of the picture on every side, a lone tile's too, and two neighboring parts are blended over
 the 32 pixels centered on their seam with raised-cosine weights that add to one. Every tile has the same size (the
 windows of the outer tiles reach beyond the scene, and those pixels are dropped), so a backend plans its transforms
-and compiles its programs once for all of them, and every tile keeps the whole picture's scale. On the `cuda`,
+and compiles its programs once for all of them, and every tile has backprojection's scale. On the `cuda`,
 `jax` and `tpu` backends the history goes to the device once and stays there for all the tiles, where it takes at
 most 35% of the device's memory; the `cpu` backend reads it in place.
 
