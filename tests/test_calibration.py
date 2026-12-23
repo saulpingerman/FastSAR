@@ -27,6 +27,7 @@ RCS = np.array([1.0, 4.0, 0.5, 2.0, 1.0, 8.0])
 SIGMA0, DENSITY = 0.05, 1.2            # clutter: sigma zero (-13 dB) as scatterers per m^2 of RCS SIGMA0 / DENSITY
 MID = 55.0                             # radius (m) about the scene center over which clutter and noise are averaged
 STATED = (0.0, 0.008)                  # where one file's frames put the boresight, in direction cosines off the scene center
+EARLY = 2.6                            # how long before each pulse one group of files has its antenna axes, in apertures
 CASES = [(plane, weighting) for plane in ('ground', 'slant') for weighting in ('uniform', 'taylor')]
 C = 299792458.0
 
@@ -83,6 +84,22 @@ def scene(request, tmp_path_factory):
     kn = dict(kw, pn_ref=0.04 * PN_REF)
     sim.write_cphd(str(d / 'width.cphd'), col, Sw, LAT, LON, H0, **dict(kn, beam=NARROW))
     sim.write_cphd(str(d / 'once.cphd'), col, Sw, LAT, LON, H0, **dict(kn, beam=(2.0 * NARROW[0],) + NARROW[1:]))
+    # the narrow beam's echoes, and those of one displaced as above, in files whose antenna axes are those of a time
+    # before each pulse, as when a writer counts the axes' time from before the first pulse: the boresight passes
+    # many beam radii from the scene center
+    Sn = echoes(col, pos[:m], 2.0 * amp[:m] * sim.beam_gain(col, pos[:m], (NARROW[0], -NARROW[1], -NARROW[2]))) + 0.2 * noise
+    with pytest.MonkeyPatch.context() as mp:
+        axes, t, poly = sim._beam_axes, np.linspace(-1.0, 1.0, col.Np), np.polynomial.polynomial
+        line = poly.polyfit(t, col.ant, 1)
+        before = poly.polyval(t - 2.0 * EARLY, line).T + (col.ant - poly.polyval(t, line).T)     # EARLY apertures ago
+        mp.setattr(sim, '_beam_axes', lambda ant, boresight=(0.0, 0.0): axes(before, boresight))
+        ke = dict(kn, beam=NARROW)
+        sim.write_cphd(str(d / 'early.cphd'), col, Sw, LAT, LON, H0, **ke)
+        sim.write_cphd(str(d / 'early_flat.cphd'), col, Sc + noise, LAT, LON, H0, **kw)       # the wide beam's echoes
+        sim.write_cphd(str(d / 'early_uncal.cphd'), col, Sw, LAT, LON, H0, **dict(ke, pt_ref=None, pn_ref=None))
+        sim.write_cphd(str(d / 'early_displaced.cphd'), col, Sn, LAT, LON, H0, **ke)
+        sim.write_cphd(str(d / 'early_targets.cphd'), col, S, LAT, LON, H0, **ke)
+        sim.write_cphd(str(d / 'early_noise.cphd'), col, noise, LAT, LON, H0, **ke)
     sim.write_cphd(str(d / 'unmeasured.cphd'), col, S + noise, LAT, LON, H0, **dict(kw, pn_ref=None))
     sim.write_cphd(str(d / 'uncalibrated.cphd'), col, S, LAT, LON, H0, **dict(kw, pt_ref=None, pn_ref=None))
     # the sigma zero the scatterers drawn inside the averaging disc amount to, and the noise power drawn
@@ -329,6 +346,60 @@ def test_the_data_decide_the_pointing(scene, tmp_path):
     ant = 0.5 * (o['meta']['tx'] + o['meta']['rcv'])[o['pulses'][0]:o['pulses'][1]]
     area = rgiqe.support_area(ant, o['band'], o['center'])
     assert rgiqe.calibration(off, sm, n, area)['constant'] and not rgiqe.calibration(off, sm, n, area, constant=False)['constant']
+
+
+def test_axes_timed_before_the_first_pulse_take_the_reference_point(scene):
+    """A file whose antenna axes are timed from before its first pulse points the pattern several half-power radii off
+    the beam, farther than the search about its pointing reaches. The search about the scene reference point then
+    finds the beam and the pattern is turned onto it: the gain, the areas and the level measured from the clutter
+    are those of a file with the right axes, and no image changes. A beam that is on neither, a scene of point targets and noise alone
+    confirm no pointing; the file's own passes the scene by more than the pattern is trusted to, so the model has no
+    trusted pattern, where it would have had a flat gain."""
+    d = scene[0]
+    load = lambda n: io.read_cphd(str(d / n), meta=True)[1]
+    rad = rgiqe.Radiometry(str(d / 'width.cphd'), load('width.cphd'))
+    early = rgiqe.Radiometry(str(d / 'early.cphd'), load('early.cphd'))
+    f = early.footprint
+    print(f"  as the file points it {f['file']['ratio']:.1f} radii off, on the reference point {f['ratio']:.2f}, "
+          f"correlation {f['fitted_correlation']:.2f}")
+    assert early.pointing == 'reference point' and f['status'] == 'consistent' and f['ratio'] < 0.3
+    assert f['file']['status'] == 'inconsistent' and f['file']['ratio'] > 3.0 and f['fitted_correlation'] > 0.8
+    assert f['fitted_correlation'] == pytest.approx(rad.footprint['fitted_correlation'], abs=0.02)
+    assert sum('none is found about there' in n and 'used with that pointing' in n for n in early.notes) == 1
+    assert not any('unverified' in n for n in early.notes)
+    g = np.linspace(-60.0, 60.0, 7)
+    pts = rad.ref_point + g[:, None, None] * rad.range_dir + g[None, :, None] * rad.cross_dir
+    tasked = pts[[0, 0, -1, -1], [0, -1, -1, 0]]
+    np.testing.assert_allclose(early.gain_db(pts), rad.gain_db(pts), atol=0.05)
+    assert np.ptp(rad.gain_db(pts)) > 1.0                            # (a flat gain would not pass for it)
+    assert np.array_equal(rgiqe.area_mask(early, pts, 4.0, 6.0, 7.0e5, tasked=tasked)[0],
+                          rgiqe.area_mask(rad, pts, 4.0, 6.0, 7.0e5, tasked=tasked)[0])
+    un = rgiqe.Radiometry(str(d / 'early_uncal.cphd'), load('early_uncal.cphd'))     # no level: from the clutter
+    assert un.pointing == 'reference point' and un.level_source == 'uncalibrated' and un.area_eff > 0
+    for name, why in (('early_displaced.cphd', 'a beam shows'), ('early_targets.cphd', ''), ('early_noise.cphd', '')):
+        r = rgiqe.Radiometry(str(d / name), load(name))
+        assert r.pointing is None and r.footprint['status'] == 'unchecked' and why in r.footprint['reason'], name
+        assert sum('degrees from the scene reference point' in n and 'no trusted antenna pattern' in n for n in r.notes) == 1
+        with pytest.raises(ValueError, match='points off the scene'):
+            rgiqe.area_mask(r, pts, 'black', 6.0, 7.0e5, tasked=tasked)
+    o = fastsar.process_cphd(str(d / 'early.cphd'), backend='cpu')
+    k = fastsar.process_cphd(str(d / 'width.cphd'), backend='cpu')
+    assert np.array_equal(np.asarray(o['image']), np.asarray(k['image']))            # the pointing changes no image
+
+
+def test_a_fit_to_a_flat_gain_is_no_beam(scene):
+    """A wide beam on a patch of clutter, in a file that points the pattern so far off that its gain is flat over the scene:
+    the flat gain fits the patch by chance, at a correlation of 0.5 to 0.6, about where the file points it. That does not
+    make the file's pointing consistent. The beam is looked for about the reference point, and found."""
+    d = scene[0]
+    load = lambda n: io.read_cphd(str(d / n), meta=True)[1]
+    lit, flat = (rgiqe.Radiometry(str(d / n), load(n)) for n in ('lit.cphd', 'early_flat.cphd'))
+    f = flat.footprint
+    assert flat.pointing == 'reference point' and f['status'] == 'consistent' and f['ratio'] < 0.3 and f['fitted_correlation'] > 0.8
+    assert f['file']['status'] == 'inconsistent' and sum('flat over the scene' in n for n in flat.notes) == 1, flat.notes
+    g = np.linspace(-60.0, 60.0, 7)
+    pts = lit.ref_point + g[:, None, None] * lit.range_dir + g[None, :, None] * lit.cross_dir
+    np.testing.assert_allclose(flat.gain_db(pts), lit.gain_db(pts), atol=0.05)
 
 
 def test_the_footprint_has_the_width_of_the_two_way_beam(scene):

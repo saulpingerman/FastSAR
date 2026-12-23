@@ -147,6 +147,13 @@ unchanged.
 
 ### Fixed
 
+- `rgiqe.Radiometry` looked for the beam only about where the file points the antenna pattern, so a pattern pointed
+  several beam radii off was kept as unverified, with a flat gain over the scene: predicted RNIIRS too high away
+  from the reference point, an empty `'black'` area, or a refusal without `nesz_db`. Most Capella files of processors
+  before 2.59 are such ([real-data.md](docs/real-data.md#the-antennas-pointing-in-the-older-files)). The model now looks
+  about the scene reference point as well, and where the data cannot tell and the file points the pattern off the scene
+  it has no trusted pattern (`pointing` is `None`). Files whose footprint was found before keep their models, and no
+  image changes.
 - `quicklook(backend='auto')` chooses by cost. It takes the path that ends the quick look soonest, by a model of
   each path's seconds fitted to measured quick looks ([performance](docs/performance.md#quick-look)). The model
   counts the cut's samples, and for a time-of-arrival file also the samples of the whole vectors its read

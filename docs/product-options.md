@@ -454,6 +454,10 @@ lo1, hi1, lo2, hi2 = rgiqe.area_bounds(rad, 'black', c, e1, e2, bw_area, samples
   point within that tolerance has no trusted pattern: its SICD carries constant calibration factors, and no
   quality area beyond the tasked one is processed (`area` other than `'tasked'` raises a `ValueError`). Two of
   seven Umbra collections are such, halfway between the two pointings.
+- Most Capella files of processors before 2.59 state the pattern's pointing off the scene, by about 4 degrees on
+  spotlights ([real-data.md](real-data.md#the-antennas-pointing-in-the-older-files)). Where the data show the beam it is
+  put on the scene reference point; where they do not, the model has no trusted pattern, and without `nesz_db` it
+  refuses the file. `nesz_db` gives such a file a noise level at the reference point only.
 
 `process_cphd(..., area=, black_sigma0_db=-10.0)` takes the same four kinds. The image is formed over the bounding
 rectangle of the area on the ground axes, with one impulse response everywhere and a noise-equivalent sigma zero
@@ -482,13 +486,17 @@ the 0.2 radii by which scene content alone moves the fitted center
 1. `'file'`: the antenna frames as the file states them, when they pass.
 2. `'reference point'`: when they fail, the same pattern (its shape, its orientation about the boresight and any
    electrical boresight terms) with each pulse's boresight turned onto that pulse's scene reference point, which is
-   where a spotlight or a moving beam is steered. If that passes it is used, and the note gives both offsets.
+   where a spotlight or a moving beam is steered. If that passes it is used, and the note gives both offsets. The
+   beam is looked for within 1.5 half-power radii of where the file points it and, if none shows there, within 1.5
+   radii of the reference point.
 3. `None`: neither passes, and the model has no trusted pattern. The areas other than `'tasked'` are refused and
    the SICD's scale factors are written as constants.
 
 Where the check cannot be made the file's pointing is kept, and the note says that it is unverified and why: a
 scene of a few point scatterers shows no footprint, and neither does one whose clutter is under the noise in the
-range-Doppler map.
+range-Doppler map. The exception is a file whose boresight misses the scene reference point by more than the
+pattern is trusted to (15 dB one-way): its gain over the scene would be flat, so there is no trusted pattern
+(`None`), and the note gives the angle. Such a file's own pointing never passes either, however well a flat gain fits.
 
 A moving beam (stripmap, sliding spotlight) is checked the same way, with two differences that follow from its
 geometry. Each pulse has its own scene reference point, the echoes are referred to it, and the footprint moves

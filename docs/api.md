@@ -460,7 +460,8 @@ plane; a DEM is a function `dem(lat, lon)` of heights above the WGS-84 ellipsoid
   scene_sigma0_db=-10.0, eval_pulses=64, history=None, adopt=None)` with `gain_db`, `nesz_db`, `snr`, `rniirs`;
   `history` is the phase history already read, from which the noise is measured in place of the file; `pointing`
   is how the data had the antenna pattern pointed (`'file'`, `'reference point'`, or `None` when neither agrees
-  with them within 0.4 of a half-power radius of the two-way beam: the model then has no trusted pattern, the
+  with them within 0.4 of a half-power radius of the two-way beam, or when they cannot tell and the file points the
+  pattern off the scene: the model then has no trusted pattern, the
   areas other than `'tasked'` are refused and `calibration` writes constant factors), and `footprint` the check
   behind it, of the antenna block against the beam's footprint in the phase history: a dict with `status`
   (`'consistent'`, `'inconsistent'`, `'unchecked'` with `reason`), `correlation`, `fitted_correlation`, `offset`,

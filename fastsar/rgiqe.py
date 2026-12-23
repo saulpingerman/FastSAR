@@ -365,10 +365,12 @@ class Radiometry:
       'file'             the antenna frames as the file states them: they pass, or could not be checked (a scene
                          of a few point scatterers, clutter under the noise, no samples to measure: a note says
                          the pattern is unverified);
-      'reference point'  the file's frames fail, and the same pattern with each pulse's boresight turned onto that
-                         pulse's scene reference point, where a tracking beam is steered, passes: gain_db, snr
-                         and the areas use it;
-      None               neither passes (or there is no pattern): the model has no trusted antenna pattern,
+      'reference point'  the file's frames fail, or no beam is found about where they point, and the same pattern
+                         with each pulse's boresight turned onto that pulse's scene reference point, where a
+                         tracking beam is steered, passes: gain_db, snr and the areas use it;
+      None               neither passes, or the check could not be made and the file's boresight misses the scene
+                         reference point by more than the pattern is trusted to (15 dB one-way), or there is no
+                         pattern: the model has no trusted antenna pattern,
                          area_mask and area_bounds refuse every kind but 'tasked', and calibration writes
                          constant scale factors.
 
@@ -768,6 +770,22 @@ class Radiometry:
             widths(lambda v: v + np.arange(-0.075, 0.076, 0.025))
         return float(w[0]), float(w[1])
 
+    def _off_pattern(self, fp):
+        """The angle (degrees) by which the file's boresight misses the scene reference point at the pulse the footprint
+        is checked at (the middle one without a map fp), where that point lies beyond the part of the pattern that
+        is trusted (_FLOOR_DB one-way under its peak); None where it lies within it."""
+        e = self._e
+        i = self._footprint_pulse(fp) if fp is not None else len(e['rt']) // 2
+        off = None
+        for k in ('tx', 'rcv'):
+            u = e['srp'][i] - e[k][i]
+            rng = np.linalg.norm(u)
+            if self._oneway(k, i, e['srp'][i][None], np.array([rng]), True)[1][0]:
+                a = self._ant[k]
+                d = np.hypot(u @ a['ax'][i] / rng - a['eb'][i, 0], u @ a['ay'][i] / rng - a['eb'][i, 1])
+                off = max(off or 0.0, float(np.degrees(np.arcsin(min(d, 1.0)))))
+        return off
+
     def _check_footprint(self, fp):
         """Set self.footprint and self.pointing from the measured range-Doppler map fp (_measure_noise's), turn the
         antenna frames when the data ask for it, and add the note."""
@@ -780,6 +798,16 @@ class Radiometry:
 
         def unchecked(reason):
             out['reason'] = reason
+            miss = self._off_pattern(fp)
+            if miss is not None:                                    # a boresight nothing confirms, off the scene
+                self.pointing = None
+                self.notes.append(
+                    f"The antenna block could not be checked against the beam's footprint in the phase history "
+                    f'({reason}), '
+                    f'and as the file points it the boresight passes {miss:.1f} degrees from the scene reference point, '
+                    f'beyond the {_FLOOR_DB:.0f} dB one-way to which the pattern is trusted. The model has no trusted '
+                    'antenna pattern: only the tasked area can be processed, and scale factors do not follow it.')
+                return out
             self.notes.append(f"The antenna block could not be checked against the beam's footprint in the phase "
                               f"history ({reason}): the pattern is used as the file points it, unverified.")
             return out
@@ -811,19 +839,27 @@ class Radiometry:
             den = np.sqrt((q * q).sum() * (d * d).sum())
             return float((q * d).sum() / den) if den > 0 else -1.0
 
+        def shown(M):
+            """Whether the map holds clutter where the model M puts the beam, not a few point scatterers."""
+            foot = M >= 0.25 * M.max()
+            return foot.sum() >= 8 and np.median(D[foot]) >= 0.02 * np.percentile(D[foot], 95)
+
+        def search(best):
+            """The move of the modeled beam that fits the map best, about that of best (correlation, ox, oy)."""
+            for span, step in ((1.5 * radius, radius / 4), (radius / 4, radius / 16)):
+                cx, cy = best[1], best[2]
+                for ox in np.arange(cx - span, cx + span + 1e-12, step):
+                    for oy in np.arange(cy - span, cy + span + 1e-12, step):
+                        v = corr(predict(ox, oy))
+                        if v > best[0]:
+                            best = (v, float(ox), float(oy))
+            return best
+
         M0 = predict()
-        foot = M0 >= 0.25 * M0.max()
-        if foot.sum() < 8 or np.median(D[foot]) < 0.02 * np.percentile(D[foot], 95):
+        if not shown(M0):
             return unchecked('the scene is a few point scatterers, which show no footprint')
         c0 = corr(M0)
-        best = (c0, 0.0, 0.0)
-        for span, step in ((1.5 * radius, radius / 4), (radius / 4, radius / 16)):
-            cx, cy = best[1], best[2]
-            for ox in np.arange(cx - span, cx + span + 1e-12, step):
-                for oy in np.arange(cy - span, cy + span + 1e-12, step):
-                    v = corr(predict(ox, oy))
-                    if v > best[0]:
-                        best = (v, float(ox), float(oy))
+        best = search((c0, 0.0, 0.0))
         out.update(fitted_correlation=best[0], radius=radius, radius_m=radius * r0)
 
         def judged(c, ox, oy):
@@ -841,9 +877,40 @@ class Radiometry:
         turned = bool(np.hypot(*o) > 0.02 * radius)                 # else the file's frames are on it already
         ref = out['reference_point'] = judged(corr(predict(-o[0], -o[1])), best[1] + o[0], best[2] + o[1]) if turned \
             else dict(file)
-        if best[0] < 0.5:                                           # no beam to be seen in the map
+        km = lambda v: f"{v['offset_m'] / 1e3:.2f} km ({v['ratio']:.2f} of the half-power radius of the two-way beam)"
+        # nothing found about the file's pointing: no beam in the map there, or a fit to the flat gain far off the pattern
+        lost = best[0] < 0.5 or (file['status'] == 'consistent' and self._off_pattern(fp) is not None)
+        seen = f'the pattern is flat over the scene, and fits the map by chance at a correlation of {best[0]:.2f}' \
+            if lost and best[0] >= 0.5 else None
+        if lost and turned:
+            # the same search about the reference point (a file whose antenna axes are timed from before its first pulse
+            # points the pattern several radii off the beam)
+            M1 = predict(-o[0], -o[1])
+            near = search((corr(M1), -float(o[0]), -float(o[1]))) if shown(M1) else (-1.0, 0.0, 0.0)
+            if near[0] >= 0.5:
+                first, best = best, near
+                at_ref = judged(ref['correlation'], best[1] + o[0], best[2] + o[1])
+                if at_ref['status'] == 'consistent':
+                    file = out['file'] = dict(judged(c0, best[1], best[2]), status='inconsistent')
+                    ref = out['reference_point'] = at_ref
+                    self._repoint()
+                    self.pointing = 'reference point'
+                    out.update(ref, fitted_correlation=best[0], width=self._footprint_width(fp, best[1], best[2]))
+                    self.notes.append(
+                        "The beam's footprint in the phase history is not where the antenna block, as the file points "
+                        f'it, puts the beam: none is found about there (correlation {first[0]:.2f} at the best fit'
+                        f"{', to a gain that is flat over the scene' if first[0] >= 0.5 else ''}), and "
+                        f"its center lies {km(file)} away. With each boresight on its scene reference point, where a "
+                        f'tracking beam is steered, it lies {km(ref)} away, at a correlation of {best[0]:.2f}: the '
+                        'pattern is used with that pointing.')
+                    return out
+                best, seen = first, (f'a beam shows, at a correlation of {near[0]:.2f}, but {km(at_ref)} from the scene '
+                                     'reference point, and none about where the file points')
+        if lost:                                                    # no beam to be seen in the map
             contrast = 10 * np.log10(np.percentile(D, 95) / max(np.percentile(D, 5), 1e-300))
             out['status'] = file['status'] = ref['status'] = 'unchecked'
+            if seen is not None and self._off_pattern(fp) is not None:
+                return unchecked(seen)
             return unchecked(f'the clutter stands only {contrast:.1f} dB above the noise in the range-Doppler map, '
                              f'and the fit explains too little of it (correlation {best[0]:.2f})' if contrast < 3.0 else
                              f'the map does not resemble a beam (correlation {best[0]:.2f} at the best fit)')
@@ -851,7 +918,6 @@ class Radiometry:
         if out['width'] is not None:
             self.notes.append("The beam's footprint in the phase history is %.2f and %.2f times as wide as the modeled "
                               "two-way beam along the antenna's X and Y axes." % out['width'])
-        km = lambda v: f"{v['offset_m'] / 1e3:.2f} km ({v['ratio']:.2f} of the half-power radius of the two-way beam)"
         if file['status'] == 'consistent':
             self.notes.append(f"The beam's footprint in the phase history agrees with the antenna block as the file "
                               f'points it: its fitted center lies {km(file)} from the modeled one.')
@@ -1267,9 +1333,10 @@ def _weights(nodes, i):
 
 
 def _untrusted(kind):
-    """Why a model whose antenna pattern the data contradict gives no area but the tasked one."""
+    """Why a model without a trusted antenna pattern gives no area but the tasked one."""
     return (f'area {kind!r}: the antenna block of the file does not describe the beam the data show, as the file '
-            'points it or with each boresight on its scene reference point (Radiometry.footprint), so the signal '
+            'points it or with each boresight on its scene reference point, or it points off the scene where the data '
+            'could not be checked (Radiometry.footprint, Radiometry.notes), so the signal '
             "has no modeled edge to follow; only 'tasked' can be processed")
 
 
