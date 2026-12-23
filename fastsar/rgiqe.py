@@ -368,7 +368,9 @@ class Radiometry:
       'reference point'  the file's frames fail, and the same pattern with each pulse's boresight turned onto that
                          pulse's scene reference point, where a tracking beam is steered, passes: gain_db, snr
                          and the areas use it;
-      None               neither passes (or there is no pattern): the model has no trusted antenna pattern,
+      None               neither passes, or the check could not be made and the file's boresight misses the scene
+                         reference point by more than the pattern is trusted to (15 dB one-way), or there is no
+                         pattern: the model has no trusted antenna pattern,
                          area_mask and area_bounds refuse every kind but 'tasked', and calibration writes
                          constant scale factors.
 
@@ -488,6 +490,7 @@ class Radiometry:
             self.notes.append('The file has no antenna description that could be used, so the antenna gain is taken '
                               'as 0 dB everywhere and only the spreading loss shapes the signal.')
         self.pointing = 'file' if self._ant is not None else None
+        self._miss = None                                           # degrees by which an untrusted boresight misses the scene
         self._reference_gain()
         # the noise level
         self.noise_per_sample = self.clutter_per_sample = self.area_eff = self.measurement = self.footprint = None
@@ -534,6 +537,12 @@ class Radiometry:
                     s0 = 10 * np.log10(self.clutter_per_sample / (self.pt_ref * self.area_eff))
                     self.notes.append(f'The echo power implies a mean scene sigma zero of {s0:.1f} dB.')
             else:
+                if not self.area_eff and self._miss is not None:
+                    raise ValueError(
+                        f'the antenna block of the file points {self._miss:.1f} degrees off the scene reference point, beyond '
+                        'the beam it describes, and the data do not confirm it; the file states no reference level either, so '
+                        "it has no noise level to predict quality with. Process area='tasked', which needs neither. nesz_db "
+                        'gives the model a noise level at the reference point, but no other area')
                 if not self.area_eff:
                     raise ValueError('the file has no reference level, and the clutter level cannot be turned into a '
                                      'sigma zero without an antenna pattern and measurable clutter; give nesz_db')
@@ -546,7 +555,7 @@ class Radiometry:
         if adopt is not None:                                       # the check another stretch of the pulses made
             self.footprint = adopt.footprint
             if self._ant is not None:
-                self.pointing = adopt.pointing
+                self.pointing, self._miss = adopt.pointing, adopt._miss
                 if adopt.pointing == 'reference point':
                     self._repoint()
         self.measure_footprint()                                    # the pointing, where no noise measurement set it
@@ -768,6 +777,22 @@ class Radiometry:
             widths(lambda v: v + np.arange(-0.075, 0.076, 0.025))
         return float(w[0]), float(w[1])
 
+    def _off_pattern(self, fp):
+        """The angle (degrees) by which the file's boresight misses the scene reference point at the pulse the footprint
+        is checked at (the middle one without a map fp), where that point lies beyond the part of the pattern that
+        is trusted (_FLOOR_DB one-way under its peak); None where it lies within it."""
+        e = self._e
+        i = self._footprint_pulse(fp) if fp is not None else len(e['rt']) // 2
+        off = None
+        for k in ('tx', 'rcv'):
+            u = e['srp'][i] - e[k][i]
+            rng = np.linalg.norm(u)
+            if self._oneway(k, i, e['srp'][i][None], np.array([rng]), True)[1][0]:
+                a = self._ant[k]
+                d = np.hypot(u @ a['ax'][i] / rng - a['eb'][i, 0], u @ a['ay'][i] / rng - a['eb'][i, 1])
+                off = max(off or 0.0, float(np.degrees(np.arcsin(min(d, 1.0)))))
+        return off
+
     def _check_footprint(self, fp):
         """Set self.footprint and self.pointing from the measured range-Doppler map fp (_measure_noise's), turn the
         antenna frames when the data ask for it, and add the note."""
@@ -780,6 +805,16 @@ class Radiometry:
 
         def unchecked(reason):
             out['reason'] = reason
+            miss = self._off_pattern(fp)
+            if miss is not None:                                    # a boresight nothing confirms, off the scene
+                self.pointing, self._miss = None, miss
+                self.notes.append(
+                    f"The antenna block could not be checked against the beam's footprint in the phase history "
+                    f'({reason}), '
+                    f'and as the file points it the boresight passes {miss:.1f} degrees from the scene reference point, '
+                    f'beyond the {_FLOOR_DB:.0f} dB one-way to which the pattern is trusted. The model has no trusted '
+                    'antenna pattern: only the tasked area can be processed.')
+                return out
             self.notes.append(f"The antenna block could not be checked against the beam's footprint in the phase "
                               f"history ({reason}): the pattern is used as the file points it, unverified.")
             return out
@@ -841,9 +876,13 @@ class Radiometry:
         turned = bool(np.hypot(*o) > 0.02 * radius)                 # else the file's frames are on it already
         ref = out['reference_point'] = judged(corr(predict(-o[0], -o[1])), best[1] + o[0], best[2] + o[1]) if turned \
             else dict(file)
-        if best[0] < 0.5:                                           # no beam to be seen in the map
+        # a fit to the gain where it is flat, far off the pattern, is no beam either
+        flat = file['status'] == 'consistent' and self._off_pattern(fp) is not None
+        if best[0] < 0.5 or flat:                                   # no beam to be seen in the map
             contrast = 10 * np.log10(np.percentile(D, 95) / max(np.percentile(D, 5), 1e-300))
             out['status'] = file['status'] = ref['status'] = 'unchecked'
+            if flat and best[0] >= 0.5:
+                return unchecked(f'the pattern is flat over the scene, and fits the map by chance at a correlation of {best[0]:.2f}')
             return unchecked(f'the clutter stands only {contrast:.1f} dB above the noise in the range-Doppler map, '
                              f'and the fit explains too little of it (correlation {best[0]:.2f})' if contrast < 3.0 else
                              f'the map does not resemble a beam (correlation {best[0]:.2f} at the best fit)')
@@ -866,7 +905,7 @@ class Radiometry:
                 f'modeled one. With each boresight on its scene reference point, where a tracking beam is steered, '
                 f'it lies {km(ref)} away: the pattern is used with that pointing.')
         else:
-            self.pointing = None
+            self.pointing, self._miss = None, self._off_pattern(fp)
             self.notes.append(
                 f"The beam's footprint in the phase history does not agree with the antenna block: fitted to the "
                 f'range-Doppler power of the measured pulses, its center lies {km(file)} from the modeled one as the '
@@ -1266,8 +1305,13 @@ def _weights(nodes, i):
     return k, (i - nodes[k]) / (nodes[k + 1] - nodes[k])
 
 
-def _untrusted(kind):
-    """Why a model whose antenna pattern the data contradict gives no area but the tasked one."""
+def _untrusted(kind, rad=None):
+    """Why a model (rad) without a trusted antenna pattern gives no area but the tasked one, and what to do."""
+    miss = getattr(rad, '_miss', None)
+    if miss is not None:
+        return (f'area {kind!r}: the antenna block of the file points {miss:.1f} degrees off the scene reference point, beyond '
+                'the beam it describes, and the data do not confirm it, so where the signal fades is not known. '
+                "Process area='tasked', which needs no antenna pattern")
     return (f'area {kind!r}: the antenna block of the file does not describe the beam the data show, as the file '
             'points it or with each boresight on its scene reference point (Radiometry.footprint), so the signal '
             "has no modeled edge to follow; only 'tasked' can be processed")
@@ -1357,7 +1401,7 @@ def area_mask(rad, points, kind, bandwidth_area, samples, tasked=None, tasked_rn
         info['border'], info['level'] = border(mask), np.where(mask, 1.0, -1.0).astype(np.float32)
         return mask, info
     if getattr(rad, 'pointing', 'file') is None and getattr(rad, 'has_antenna', True):
-        raise ValueError(_untrusted(kind))
+        raise ValueError(_untrusted(kind, rad))
     extended, scene = False, None
     if isinstance(kind, str) and kind == 'black':
         if not np.isfinite(float(black_sigma0_db)):

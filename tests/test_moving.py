@@ -825,6 +825,19 @@ def test_a_beam_that_turns_is_not_checked():
     assert rad.moving and rad.pointing == 'file' and fp['status'] == 'unchecked', fp
     assert 'turns by' in fp['reason'] and 'sliding spotlight' in fp['reason'] and fp['ratio'] is None
     assert sum('could not be checked' in n and 'turns by' in n and 'unverified' in n for n in rad.notes) == 1
+    # the same file with its boresights 0.2 rad ahead along the track: nothing confirms them and they pass the scene, so
+    # there is no trusted pattern, not one with a flat gain
+    turn = lambda z, x: ms.unit(x - 0.2 * z)
+    zb = ms.unit(c.srp - c.ant)
+    xa = ms.unit(c.d - np.einsum('ij,ij->i', c.d, zb)[:, None] * zb)
+    rot = np.stack([ms.N, ms.E, ms.U], 1)
+    f = ms.FILES['slides.cphd']
+    ms.FILES['ahead.cphd'] = dict(f, pvp=dict(f['pvp'], TxACX=turn(zb, xa) @ rot.T, RcvACX=turn(zb, xa) @ rot.T))
+    ahead = rgiqe.Radiometry('ahead.cphd', meta, pulses=(400, 2000), nesz_db=-20.0, history=col['S'][400:2000])
+    assert ahead.pointing is None and ahead.footprint['status'] == 'unchecked' and 'turns by' in ahead.footprint['reason']
+    assert sum('degrees from the scene reference point' in n and 'no trusted antenna pattern' in n for n in ahead.notes) == 1
+    with pytest.raises(ValueError, match="degrees off the scene reference point.*Process area='tasked'"):
+        fastsar.process_cphd('ahead.cphd', backend='cpu', extent=EXT, area='black', nesz_db=-20.0, autofocus=False)
     straight = antenna_strip('straight.cphd', 95.0, 120.0)
     _, m2 = io.read_cphd('straight.cphd', meta=True)
     fixed = rgiqe.Radiometry('straight.cphd', m2, pulses=(200, 1200), nesz_db=-20.0)

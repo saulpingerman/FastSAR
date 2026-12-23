@@ -234,6 +234,32 @@ edge. Where the power changes by less than 3 dB across both edges, a Capella fil
 (264-byte records, processor 2.59 on), which state SC0 = FX1 and a grid as wide as the band, or for Umbra's, whose
 grids are 0.05 to 1.9% wider than their bands.
 
+#### The antenna's pointing in the older files
+
+The headers of the 1,175 Capella CPHD files in the open archive in December 2026 were compared with their geometry:
+the boresight the antenna block gives, against the direction of the scene reference point, in half-power radii of
+the one-way pattern. Of the 902 files of processor 2.59 on, 4 are more than one radius off at mid-aperture. Of the
+241 files written before 2.59 in records of 272 or 280 bytes, 202 are more than one radius off:
+
+| Processor | Spotlight | Sliding spotlight | Stripmap |
+|---|---|---|---|
+| to 2.55 | 142 of 142 | 17 of 17 | 18 of 27 |
+| 2.56 to 2.58 | 9 of 32 | 3 of 8 | 13 of 15 |
+
+The offset lies along the track: about 0.069 in direction cosine (4 degrees, 11 radii) on the spotlights and 0.14 on the
+sliding spotlights. One shift in time per file puts the boresight on the reference point through the whole aperture, to
+half a radius on 177 of the 202, and on 170 of the 175 files where it can be compared that shift is, within a second,
+the time from the start in the file's core name to its first pulse. So the antenna's axis polynomials appear to count
+from the scheduled start, and the pulses from the first pulse. CPHD gives both one origin, and the files state the
+scheduled start to whole seconds only, so FastSAR does not correct the block. `rgiqe.Radiometry` finds no beam where
+such a file points the pattern and uses none. The data seldom settle where the beam is instead: of 35 older spotlights
+checked, 10 showed it within 0.4 radii of the scene reference point, 13 farther from it and 12 not at all
+([product-options.md](product-options.md#the-antenna-patterns-pointing)). Only the quality areas and the predicted
+RNIIRS depend on it: no Capella file of the archive states a reference level, so no SICD made from one carries scale
+factors, and the images do not use the block unless it agrees with the reference points.
+
+#### The band against the vendor's images
+
 Three such collections were formed by `form_cphd` on the CPU and compared with Capella's SICDs of the same
 collections, each FastSAR pixel projected into the SICD by the SICD's own model. The range scale is the one that
 best matches the two images; 5/6 is 0.8333.
