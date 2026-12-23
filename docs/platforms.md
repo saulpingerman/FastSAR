@@ -14,6 +14,16 @@ run at every release, experimental when it works but is not tested that way, and
 | macOS on Apple silicon | `cpu` | CI on every push from 0.5.0 (GitHub's macos-15 runner), split as described below |
 | Python 3.11 to 3.14 | all | CI on Linux for each version (3.10, whose end of life was October 2026, was dropped at 1.0.0) |
 
+**Long processes with JAX on a Blackwell GPU.** On a workstation with an RTX PRO 6000 Blackwell (driver 595.71.05, JAX
+0.11.2), a process that ran FastSAR's tests of the `jax` and `cuda` backends one after another met a GPU memory fault
+inside a JAX program after 26 to 34 minutes. Every later GPU call of that process then failed with an error
+(`CUDA_ERROR_ILLEGAL_ADDRESS`); a new process works. No image was wrong without an error in the runs that compared
+them. The same tests on an L4, an A100 and an H100 have not met it. The cause is not known, and `jax.clear_caches()`
+between the tests did not prevent it. With `backend='cuda'` or `'auto'` on such a machine, `form_image`, `form_cphd`,
+`process_cphd`, `process_stack`, `quicklook`, `backproject` and the stripmap focusers compile no JAX program. Of the 19
+calls checked, two run JAX on its default device without being asked to: `burst.focus_burst` on a TOPS burst and
+`stripmap.range_compress`.
+
 The GPU backend needs an Nvidia driver for CUDA 12 or later; a CUDA 13 driver runs the CUDA 12 runtime that
 FastSAR installs. The wheels carry prebuilt CPU kernels, so no compiler is needed; where one is present the
 kernels are compiled for the exact processor on first use (`python -m fastsar.doctor` says which are in use).

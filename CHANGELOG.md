@@ -7,6 +7,8 @@ was published on PyPI.
 
 ### Added
 
+- [platforms.md](docs/platforms.md#supported) records a GPU memory fault that long processes with JAX met on a Blackwell card, and
+  which calls use JAX without being asked to.
 - [platforms.md](docs/platforms.md#threads-and-processes) says which objects threads may share, and that worker processes
   are started with `spawn`: a process forked after a call of FastSAR that starts threads, a read or a remap among them,
   can hang at its first call.

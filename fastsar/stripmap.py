@@ -236,7 +236,8 @@ def matched_filter(p, n):
 
 
 def range_compress(raw, p, rwin=None, dtype='float32'):
-    """Matched filter and range window W_r(f/(B/2)) in the frequency domain (JAX); same fast-time grid as raw."""
+    """Matched filter and range window W_r(f/(B/2)) in the frequency domain; same fast-time grid as raw. Runs in JAX on its
+    default device, whatever backend the focuser takes."""
     raw = _echoes(raw)
     import jax.numpy as jnp
     cdt = np.complex128 if dtype == 'float64' else np.complex64
