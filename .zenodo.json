@@ -1,0 +1,35 @@
+{
+  "title": "FastSAR: SAR image formation on CPUs, GPUs and TPUs",
+  "description": "<p>FastSAR forms synthetic aperture radar (SAR) images on x86 and ARM CPUs, Nvidia GPUs and Google Cloud TPUs from Python: factorized and exact backprojection, polar format, omega-k and range-Doppler focusing, with readers for CPHD, NISAR, Sentinel-1, ALOS PALSAR and ERS raw data, and SICD, SIDD and GeoTIFF output. The changes of each version are in CHANGELOG.md.</p>",
+  "upload_type": "software",
+  "access_right": "open",
+  "license": "MIT",
+  "creators": [
+    {
+      "name": "Singerman, Paul",
+      "affiliation": "Penn State University"
+    }
+  ],
+  "keywords": [
+    "synthetic aperture radar",
+    "SAR",
+    "backprojection",
+    "image formation",
+    "CPHD",
+    "SICD",
+    "GPU",
+    "TPU"
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "arXiv:2610.33932",
+      "relation": "isDescribedBy",
+      "resource_type": "publication-preprint"
+    },
+    {
+      "identifier": "https://pypi.org/project/fastsar/",
+      "relation": "isVariantFormOf",
+      "resource_type": "software"
+    }
+  ]
+}
