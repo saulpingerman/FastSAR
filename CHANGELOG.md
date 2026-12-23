@@ -19,9 +19,9 @@ What changes without a change of call. The first four mean that results of 0.5.0
 
 - Polar format's pixels are far larger. `form_image(algorithm='pfa')` returned pixels on a scale of its own, which
   followed the collection, the grid and `pfa_guard`; it now has backprojection's. The new pixels are 84,000 to 905,000
-  times the old on three spaceborne spotlights, and 276 to 1,341 times on small simulated scenes. One gain corrects an
-  old image or a threshold set on one: the ratio of the new image to the old on that grid. `quicklook`, `form_cphd`,
-  `process_cphd` and their SICD and SIDD products never had that scale.
+  times the old on three spaceborne spotlights, and from about a hundred to over a thousand times on small simulated
+  scenes. One gain corrects an old image or a threshold set on one: the ratio of the new image to the old on that grid.
+  `quicklook`, `form_cphd`, `process_cphd` and their SICD and SIDD products never had that scale.
 - `stack.interferogram`'s `displacement_per_radian` is negative. It had the wrong sign since 0.3.0, so motion toward
   the radar read as motion away from it: multiply displacements computed with it by -1. The phase, the coherence and
   the height do not change.
@@ -183,7 +183,7 @@ Also removed:
 ### Fixed
 
 - `form_image(algorithm='pfa')` has backprojection's scale: a scatterer of amplitude a peaks at a times the window sum.
-  Its pixels were hundreds to hundreds of thousands of times smaller, by a factor that followed the grid's size and
+  Its pixels were a hundred to hundreds of thousands of times smaller, by a factor that followed the grid's size and
   spacing and `pfa_guard`, kept from the polar-format program of 0.3.0. The image is otherwise the same but for one
   real factor and the changes above. The quick look, `process_cphd` and the calibrated products did not use that factor
   and do not change.
