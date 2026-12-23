@@ -7,6 +7,8 @@ was published on PyPI.
 
 ### Added
 
+- api.md gives the unit and the frame of every entry of the results and of the readers' `meta`
+  ([Units and frames of the results](docs/api.md#units-and-frames-of-the-results)).
 - `stripmap.focus_orbit`: omega-k or the range-Doppler algorithm for a stripmap collected along an orbit, from
   antenna positions in a local Earth-fixed frame, so that Earth rotation is part of the track. By default the swath
   is cut into blocks of slant range, each focused with the effective velocity fitted at its center, and the blocks

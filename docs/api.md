@@ -4,7 +4,8 @@ This page lists the public API: every name in `fastsar.__all__` and in the `__al
 signature ([versioning.md](versioning.md) says what the promise covers). `tests/test_api_surface.py` checks each
 signature written here against the code. `...` marks parameters the docstrings describe. Options after `*` are
 keyword-only. Positions are in meters in `io.read_cphd`'s local frame
-([real-data.md](real-data.md#reading-cphd)). Invalid inputs raise `ValueError` or `TypeError`. Features marked
+([real-data.md](real-data.md#reading-cphd)); [Units and frames of the results](#units-and-frames-of-the-results) gives
+every entry's. Invalid inputs raise `ValueError` or `TypeError`. Features marked
 experimental warn on first use ([below](#experimental)). The calls of 0.4 that 0.5.0 deprecated were removed in
 1.0.0 ([below](#removed-in-100)).
 
@@ -60,7 +61,7 @@ experimental warn on first use ([below](#experimental)). The calls of 0.4 that 0
   `form_cphd(axes='los')` (`origin`, `e1`, `e2`, `spx`, `spy`, `plane` `'ground'`, `center`, `band`, `bandwidth`,
   `window`, `pulses`, `meta`), the display's layout (`display_origin`, `row`, `col`, `row_ss`, `col_ss`,
   `transform`), `corners` (latitude and longitude of the display's corner pixels), `pixel`, `resolution` and
-  `finest` (m on the ground), `graze` (rad), `cut` (the file's pulses and samples read, and their bytes),
+  `finest` (m on the ground), `graze` (rad, not degrees), `cut` (the file's pulses and samples read, and their bytes),
   `algorithm`, `backend`, `correct`, `displacement_px`, `corner_error` (polar format's own defocus at the worst
   corner: the phase left there in rad and the error against exact backprojection in dB), `looks`, `notes` and
   `timing` (seconds per stage). A moving-beam collection raises `ValueError`; `process_cphd` forms those.
@@ -124,7 +125,8 @@ experimental warn on first use ([below](#experimental)). The calls of 0.4 that 0
   or SICD metadata. `spacing`, `extent`: (along, across track) in m. `height`: grid height above the ellipsoid. Returns
   a dict: `image` [nx, ny] complex64, `origin` (pixel (0, 0)), `e1`, `e2`, `spx`, `spy`, `mode`, `band` (first and last
   frequency), `bandwidth` (spatial frequency support along e1, e2), `window`, `phase_error` (or None), `meta` (from
-  `read_cphd`), `notes`, and the grid's geometry: `plane`, `axes`, `center`, `height`, `graze`, `pulses`, `dsin` (a
+  `read_cphd`), `notes`, and the grid's geometry: `plane`, `axes`, `center`, `height` (local z, not the
+  `height=` given), `graze` (rad), `pulses`, `dsin` (a
   moving beam's processed spread of the sine of the look angle) and `range_window` (`width`: the period of slant range
   the file's samples hold, c / (2 df); `held`: the fraction of the grid inside it, the pixels beyond being zero).
   `axes`: `'track'`, `'los'` (a spotlight: e2 along the line of sight on the ground) or `'auto'`. `aperture`: `'auto'`,
@@ -259,7 +261,8 @@ Warning classes ([versioning.md](versioning.md#warnings)); filter by class, sinc
   `rcv`, `ref`, `R`, `origin`, `srp`, `tx_time`, `rcv_time`, `range_window` and `range_period` (the one-way range about
   which each pulse's samples hold one period c / (2 df), and the period), `pulses`, `vectors` (only where the file
   leaves out slots of its pulse train, which the reader fills with empty pulses: the file's vector of each row, -1 for
-  an empty pulse put in a slot), `polarization`, `channel`, `mode`, `start` (UTC, `'YYYY-MM-DDThh:mm:ss.ffffff'`), `collector`, `core_name`, `cphd_version`,
+  an empty pulse put in a slot), `polarization`, `channel`, `mode`, `start`
+  (UTC, `'YYYY-MM-DDThh:mm:ss.ffffff'`), `collector`, `core_name`, `cphd_version`,
   `domain`, `notes` (which for a 0.3 file begin with `'CPHD 0.3 file'`). In a 0.3 file the TropoSRP field, whose units
   0.3 does not define, is reported in `notes` and not applied (`troposphere='model'` applies the modeled delay, and
   `troposphere='file'` is refused); a 0.3 file whose frequencies are offsets from a reference frequency it does not give
@@ -672,6 +675,97 @@ or given on an orbit ([stripmap-burst.md](stripmap-burst.md)).
   scatterers under that antenna. `sim.to_ecf(points, lat, lon, height=0.0, heading=0.0)` and
   `sim.from_ecf(points, lat, lon, height=0.0, heading=0.0)`: the simulator's frame and ECF;
   `sim.enu_axes(lat, lon)`: the east, north and up vectors there.
+
+## Units and frames of the results
+
+Two entries are easy to misread:
+
+> **`graze` is in radians in a result** (`form_cphd`, `process_cphd`, `process_stack`, `quicklook`) **and in degrees in
+> `process_stack`'s `inputs[k]['graze']` and in every angle of `stack.baseline` and of a pair's `baseline`.** Use
+> `np.degrees(out['graze'])` beside them.
+
+> **`height=` you give is meters above the WGS-84 ellipsoid; `out['height']` is the local z of the image plane**, meters
+> above the plane through `meta['origin']`, near 0 on a default grid. Do not pass `out['height']` as `height=`. The
+> height above the ellipsoid of a pixel is the third value `products.geolocate` returns, and the grid's center has it in
+> `out['grid']['height']` where the result has a `grid`.
+
+The frames: *local* is the Cartesian frame of `read_cphd`, z up at its origin, in meters; *ECEF* is Earth-centered,
+Earth-fixed WGS-84, in meters. `local = (ecef - meta['origin']) @ meta['R'].T` (`io.ecf_to_local`, `io.local_to_ecf`).
+
+**`form_cphd`, `process_cphd`, `process_stack` and `quicklook`.**
+
+| Key | Unit and frame |
+|---|---|
+| `image` | complex: a scatterer of amplitude a peaks at a times the window sum ([products.md](products.md#amplitude-and-radiometric-calibration)). A SIDD's is amplitude, a mean's the root of the mean power, `coherence`'s 0 to 1, `change`'s the intensity ratio b over a in dB, `interferogram`'s rad |
+| `origin`, `center`, `scp`, `display_origin` | local, m: pixel (0, 0); the center; the scene center point of a filled slant grid; the display's pixel (0, 0) |
+| `e1`, `e2`, `row`, `col` | local unit vectors |
+| `spx`, `spy`, `row_ss`, `col_ss` | m per pixel, in the image plane |
+| `height` | local z of the plane, m (see above) |
+| `graze` | rad, at mid-aperture (see above) |
+| `band` | (first, last) frequency, Hz |
+| `bandwidth` | cycles per m along `e1` and `e2` (two-way wavenumber over 2 pi) |
+| `dsin` | spread of the sine of the look angle, no unit |
+| `phase_error` | rad per pulse used |
+| `pulses` | (first, last + 1) of the pulses read |
+| `range_window` | `width` m of slant range; `held` a fraction of the grid |
+| `shift` | m along `e1` and `e2` |
+| `corners` | latitude and longitude, degrees |
+| `pixel`, `resolution`, `finest` | m on the ground |
+| `cut` | counts of pulses and samples; `signal_bytes`, `of_bytes` bytes |
+| `displacement_px` | pixels along `e1` and `e2` |
+| `corner_error` | (rad, dB) |
+| `looks` | a count (`quicklook`) or an equivalent number of looks (a mean, with `looks_single`, `looks_by_n`, `looks_ideal`, `looks_independent`); `brightness_spread_db` dB |
+| `count`, `tiles_selected`, `reference` | counts, an index |
+| `gains` | factors on power |
+| `timing` | s; `megapixels`, `megapixels_per_second` as named |
+| `grid` | `origin`, `center` ECEF m; `e1`, `e2` ECEF unit vectors; `spx`, `spy` m; `lat`, `lon` degrees; `height` m above the ellipsoid; `azimuth` of `e2`, degrees clockwise from north |
+| `inputs` | `graze` degrees; `azimuth` of the radar as seen from the scene, degrees clockwise from north; `band` Hz; `shift` m; `gain` on power |
+| `registrations` | `shift` m and `shift_px` pixels along `e1` and `e2`; `residual_*` m |
+| `support` (a pair's) | `phi` rad; `*_deg`, `d_graze`, `critical_graze` degrees; `rho` cycles per m; `resolution`, `height_of_ambiguity` m; `overlap_*` fractions |
+| `baseline` (a pair's) | `graze`, `azimuth`, `d_graze`, `d_azimuth`, `critical_*` degrees; `height_of_ambiguity` m; `overlap*`, `azimuth_available` fractions; `days` of 86,400 s, b's start less a's |
+| `radiometric` | `rcs`, `sigma0`, `beta0`, `gamma0`: polynomials in meters from the scene center point along `urow` and `ucol` (ECEF unit vectors), the factor on pixel power; `scp` ECEF m; `*_db` dB |
+| `autofocus_info` | `*_rad` and `phi` rad; `band` cycles per pixel |
+
+An interferogram adds `displacement_per_radian` and `height_per_radian` (m per rad), `wavelength` and
+`height_of_ambiguity` (m), `fringe` (cycles per pixel), `fringe_per_km` (cycles per km), `phase_offset` and
+`phase_std` (rad).
+
+**`form_sentinel1`.** `origin`, `e1`, `e2`, `spx`, `spy`, `band` and `bandwidth` as above; `quicklook` and
+`noise_quicklook` are power per look (beta nought with ESA's calibration files, else in the image's units squared);
+`quicklook_burst` is an index into `bursts`; `burst_ids` are ESA's; `regions` holds pixels (`i0`, `i1`, `j0`, `j1`),
+counts
+and `seconds`; `timing` is in s. On the SLC grid, `points` [L, N, 3] is local, m, and `grid` holds `times` (GPS s),
+`taus`
+(two-way s), `ranges` (slant, m), `dt` (s) and `fs` (Hz).
+
+**`form_scansar`.** `data` is amplitude; `transform` maps pixel corners to `crs` (m in a UTM zone, degrees in a
+geographic one); `looks` is the sum of the looks' pattern weights; `beam` the beam's number, 0 for none; `profiles`
+holds
+`range` (slant, m), `db`, `fit` and `offset` (dB) and `beam_center` (sine of the look angle); `bursts` the entries of
+`io.palsar_bursts`; `timing` is in s; `meta['wavelength']` and `meta['antenna_length']` are in m.
+
+**The readers.** The history: `S` [P, K]; `ant` [P, 3] local, m; `fmin` and `df` Hz. Their `meta`:
+
+| Key | Unit and frame |
+|---|---|
+| `tx`, `rcv`, `srp_pulses`, `image_area`, `refpt` | local, m |
+| `origin`, `srp` | ECEF, m |
+| `R` | [3, 3]: the local axes, in ECEF, as rows |
+| `ref`, `range_window` | one-way range per pulse, m |
+| `range_period` | one-way, m |
+| `start` | UTC, ISO 8601 |
+| `tx_time`, `rcv_time` | s: from the collection's start (`read_cphd`), from midnight UTC of the orbit's or the file's day (`read_nisar`, `read_palsar`, `read_ers`), GPS seconds (`read_sentinel1`) |
+| `start_tx_time` | the raw readers': `tx_time` at `start`, s |
+| `doppler`, `prf` | Hz |
+| `slant_range` | (near, far), m |
+| `pulses`, `samples`, `vectors`, `channel_index`, `signal_bytes` | indices, bytes |
+| `receive` | `vel` local, m/s; `delay` s |
+| `troposphere` | `delay` two-way, s |
+| `tx_velocity` | local, m/s |
+| `orbit` (Sentinel-1) | (GPS s, ECEF m, ECEF m/s) |
+| `beam` (a TOPS burst) | `d` [P, 3] local unit vectors, `s` [P] sines, `t` and `t_c` GPS s, `rate` rad/s, `speed` [P] m/s |
+| `burst` (Sentinel-1) | `t_first`, `t_last`, `t_mid`, `anx` GPS s; `window`, `chirp_length`, `internal_delay` s; `prf`, `fs`, `residual_doppler` Hz; `chirp_rate` Hz/s; `rx_gain_db` dB |
+| `burst` (PALSAR) | `prf` Hz; `slant_range` m; `time` s, as `tx_time` |
 
 ## Environment variables
 

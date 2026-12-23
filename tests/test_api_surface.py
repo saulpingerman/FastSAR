@@ -731,3 +731,41 @@ def main(argv):
 
 if __name__ == '__main__':
     sys.exit(main(sys.argv[1:]))
+
+
+# entries that carry no unit: names, switches, texts, and dicts whose own entries are listed
+NO_UNIT = set("""S algorithm area autofocus axes backend baseband bursts channel collector core_name correct cphd_version crs
+    domain display equalize fixed_ref form_options mode meta metadata notes overlap path plane polarization product radiometry
+    remap remap_args shadows_down sicd_transpose source weighting window""".split())
+
+
+def _units_section():
+    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'docs', 'api.md')) as f:
+        text = f.read()
+    return text.split('\n## Units and frames of the results\n', 1)[1].split('\n## ', 1)[0]
+
+
+def test_every_numeric_entry_has_its_unit():
+    """api.md states the unit and the frame of every entry of the results and of read_cphd's meta."""
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'api_snapshot.json')) as f:
+        results = json.load(f)['results']
+    section = _units_section()
+    missing = {name: sorted(k for k in keys if k not in NO_UNIT and f'`{k}`' not in section) for name, keys in results.items()}
+    assert not any(missing.values()), missing
+
+
+def test_graze_and_height_are_what_the_docs_say(tmp_path):
+    """The two entries that api.md warns of: graze is in radians in a result and in degrees in a stack's inputs and
+    baseline; height= is above the ellipsoid and out['height'] the plane's local z."""
+    paths = []
+    for k in range(2):
+        col = sim.make_collect(res=1.0, scene=60.0, r0=10e3, graze_deg=35.0)
+        S = sim.simulate(col, np.zeros((1, 3)), np.ones(1))
+        paths.append(str(tmp_path / f'{k}.cphd'))
+        sim.write_cphd(paths[-1], col, S, 40.0, -77.0, 100.0, 0.0)
+    out = fastsar.form_cphd(paths[0], height=130.0, backend='cpu')
+    assert np.degrees(out['graze']) == pytest.approx(35.0, abs=0.3) and out['height'] == pytest.approx(30.0, abs=0.01)
+    assert float(np.ravel(fastsar.products.geolocate(out, *(n // 2 for n in out['image'].shape))[2])[0]) == pytest.approx(130.0, abs=0.01)
+    pair = fastsar.process_stack(paths, product='coherence', backend='cpu')
+    assert np.degrees(pair['graze']) == pytest.approx(35.0, abs=0.1) and pair['grid']['height'] == pytest.approx(100.0, abs=0.01)
+    assert pair['inputs'][0]['graze'] == pytest.approx(35.0, abs=0.1) and pair['baseline']['graze'][0] == pytest.approx(35.0, abs=0.1)
