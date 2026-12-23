@@ -725,6 +725,22 @@ def test_polar_format_on_an_uneven_train_warns(tmp_path):
     assert said == [] and np.linalg.norm(img - ref) / np.linalg.norm(ref) < 0.01
 
 
+def test_the_uneven_train_estimate_stays_small():
+    """The estimate behind the uneven-train warning holds a few arrays of the pulse train whatever the geometry: a grid that
+    polar format refuses (the look angle not monotonic, a range axis toward the radar) and a gap of most of the train."""
+    import tracemalloc
+    from fastsar import quick
+    c = sim.make_collect(res=0.5, scene=60.0, r0=1e4, graze_deg=35.0)
+    X, Y = np.array([1.0, 0.0, 0.0]), np.array([0.0, 1.0, 0.0])
+    split = np.concatenate([c.ant[:20], c.ant[-20:]])
+    for ant, e1, e2, says in ((c.ant, X, Y, False), (c.ant, Y, -X, False), (split, Y, X, True)):
+        tracemalloc.start()
+        found = quick._uneven(ant, c.fmin, c.df, c.K, 4096, 0.4, e1, e2)
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        assert peak < 1e8 and bool(found) == says, (peak, found)
+
+
 def _peak_in_a_worker(k):
     c = sim.make_collect(res=0.5, scene=30.0, r0=5e3)
     S = sim.simulate_brute(c, np.array([[float(k), 0.0, 0.0]]), np.ones(1)).astype(np.complex64)

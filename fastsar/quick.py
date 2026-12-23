@@ -744,13 +744,16 @@ def _train_error(ant, fmin, df, K, nx, spx, e1, e2, window=True):
     The estimate is the stage itself, along azimuth at the center frequency: scatterers at four places of the picture,
     the response read from the raster against the sum over the pulses, near each and at places spread over the picture."""
     u = ant / np.linalg.norm(ant, axis=1)[:, None]
-    t = (u @ e1) / -(u @ e2)
-    P = len(t)
-    if P < 16:
+    ur = -(u @ e2)
+    P = len(ur)
+    if P < 16 or ur.min() <= 0:
         return None
+    t = (u @ e1) / ur
     if t[-1] < t[0]:
         t = -t
     d = np.diff(t)
+    if not np.all(d > 0):
+        return None                                 # (trains and grids that _geometry refuses)
     place = _places(t)
     step = d / np.diff(place)
     k = np.arange(P - 1)
@@ -763,8 +766,10 @@ def _train_error(ant, fmin, df, K, nx, spx, e1, e2, window=True):
         return None                                 # under a fiftieth of a radian at the picture's edge
     w = (_taylor(P) if window else np.ones(P)) + 0j
     dtp = np.gradient(t, place.astype(np.float64))
-    # the raster and the gate, as _geometry sets them: the gate widens with the spread of the pulses' spacing
+    # the raster and the gate, as _geometry sets them: the gate widens with the spread of the pulses' spacing, here to the
+    # whole period of the transform at most, beyond which it passes nothing more
     guard, reach = max(8 * spx, 0.03 * half), half * float(1 + np.abs(dtp / dts - 1).max()) + 2 * spx
+    reach = min(reach, max(half, math.pi / (kr * dts)))
     tr = np.linspace(t[0], t[-1], int((t[-1] - t[0]) * kr * (half + reach + guard) / (2 * math.pi)) + 2)
     p = 2 * (np.interp(tr, t, place.astype(np.float64)) + TAPS)                 # on half pulses
     lo = np.floor(p).astype(np.int64) - TAPS // 2 + 1
