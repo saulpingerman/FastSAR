@@ -771,6 +771,39 @@ def test_the_uneven_train_estimate_stays_small():
         assert peak < 1e8 and bool(found) == says, (peak, found)
 
 
+def test_staging_keeps_to_one_program(jax_cpu, monkeypatch):
+    """A call that replaces the former's program (for lack of device memory) while another thread stages a history: the staged
+    history is padded for, and says it is for, the program it began with, so that the next call lays it out anew."""
+    from fastsar import ffbp2
+    c = sim.make_collect(res=0.5, scene=30.0, r0=5e3)
+    S = sim.simulate_brute(c, np.zeros((1, 3)), np.ones(1)).astype(np.complex64)
+    f = fastsar.ImageFormer(c.ant, c.fmin, c.df, c.K, 64, 64, 0.5, 0.5, (0.0, 1.0, 0.0), (1.0, 0.0, 0.0), backend='jax')
+    want, first = f(S), f._fn
+    real, padded = ffbp2.prepare, []
+
+    class Other:                                 # another program of the same former
+        def pad(self, *a):
+            padded.append('other')
+            return first_pad(*a)
+
+        def __call__(self, *a):
+            return first(*a)
+
+        def __getattr__(self, name):
+            return getattr(first, name)
+    first_pad, other = first.pad, Other()
+    monkeypatch.setattr(first, 'pad', lambda *a: padded.append('first') or first_pad(*a))
+
+    def swapped(*a, **k):                        # the other thread's call, between the scaling and the padding
+        f._fn = other
+        return real(*a, **k)
+    monkeypatch.setattr(ffbp2, 'prepare', swapped)
+    staged = f.stage(S)
+    monkeypatch.setattr(ffbp2, 'prepare', real)
+    assert staged.fn is first and padded == ['first']
+    assert np.linalg.norm(f(staged) - want) < 1e-5 * np.linalg.norm(want)
+
+
 def _peak_in_a_worker(k):
     c = sim.make_collect(res=0.5, scene=30.0, r0=5e3)
     S = sim.simulate_brute(c, np.array([[float(k), 0.0, 0.0]]), np.ones(1)).astype(np.complex64)

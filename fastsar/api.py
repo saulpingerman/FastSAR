@@ -890,16 +890,18 @@ class ImageFormer:
         S = self._host(S) if self.range_gate is None else self._gate(S)
         if self._streams():
             return _Staged(S, None, None, None, None)
-        hre, him, scale = self._upload(S)
-        return _Staged(S, hre, him, scale, self._fn)
+        fn = self._fn                        # read once: a call on another thread may put a smaller program in its place
+        hre, him, scale = self._upload(S, fn)
+        return _Staged(S, hre, him, scale, fn)
 
-    def _upload(self, S):
-        """The host history scaled, uploaded and padded for this former's program: (hre, him, scale). A history whose
-        planes do not fit in device memory raises MemoryError."""
+    def _upload(self, S, fn=None):
+        """The host history scaled, uploaded and padded for the program fn (this former's when None): (hre, him, scale). A
+        history whose planes do not fit in device memory raises MemoryError."""
         from . import ffbp2
+        fn = self._fn if fn is None else fn
         try:
-            hre, him, scale = ffbp2.prepare(self._pol, S, getattr(self._fn, 'layout', None))
-            hre, him = self._fn.pad(hre, him)
+            hre, him, scale = ffbp2.prepare(self._pol, S, getattr(fn, 'layout', None))
+            hre, him = fn.pad(hre, him)
         except Exception as e:
             # a device out of memory, whatever class the runtime raised it as (JaxRuntimeError for a failed
             # computation; a buffer allocation that fails on a TPU has surfaced as a ValueError)
