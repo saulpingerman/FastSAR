@@ -619,13 +619,24 @@ def test_one_former_called_from_threads(kind, backend, request):
         *a, backend=backend, **dict(ffbp={}, float16=dict(precision='float16'), gated=dict(range_gate=True))[kind])
     alone = [np.array(f(s)) for s in S]
     assert not np.array_equal(*alone)
+    call, stage = f, getattr(f, 'stage', None)
+    if backend == 'jax':                     # JAX's default device holds for the thread that set it: the workers take this one's
+        import jax
+        dev = jax.config.jax_default_device
+
+        def on_dev(g):
+            def run(s):
+                with jax.default_device(dev):
+                    return g(s)
+            return run
+        call, stage = on_dev(f), on_dev(stage)
     with ThreadPoolExecutor(2) as ex:
         for _ in range(12 if backend != 'jax' else 4):
-            for got, want in zip(ex.map(f, S), alone):
+            for got, want in zip(ex.map(call, S), alone):
                 assert np.array_equal(got, want)
         if kind != 'exact':                                          # staged on one thread while the other forms
             for k in range(6 if backend != 'jax' else 3):
-                now, ahead = ex.submit(f, S[k % 2]), ex.submit(f.stage, S[(k + 1) % 2])
+                now, ahead = ex.submit(call, S[k % 2]), ex.submit(stage, S[(k + 1) % 2])
                 assert np.array_equal(now.result(), alone[k % 2]) and np.array_equal(f(ahead.result()), alone[(k + 1) % 2])
 
 
