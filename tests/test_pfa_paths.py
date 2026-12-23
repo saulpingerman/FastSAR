@@ -63,7 +63,7 @@ def test_the_scale_is_backprojections(backend, plane, request):
     """A scatterer of amplitude a peaks at a times the window sum, a Np K, in polar format as in backprojection, whatever
     the grid's size, its spacing, the tiles, the read or the window; the image is the exact one without a gain fitted, its
     phase included; and noise has the same power in both. (Through 0.5 the scale followed nx, the spacing and pfa_guard,
-    hundreds to thousands of times under backprojection's.)"""
+    hundreds to hundreds of thousands of times under backprojection's.)"""
     if backend == 'jax':
         request.getfixturevalue('jax_cpu')
     col = sim.make_collect(res=0.5, scene=200.0, r0=2e4, graze_deg=35.0)

@@ -62,9 +62,10 @@ was published on PyPI.
 
 ### Changed
 
-- `form_image(algorithm='pfa')` returns pixels hundreds to thousands of times larger than 0.5's (276 to 1,341 times on eight
-  grids at the default `pfa_guard`; the factor follows the grid's size and spacing): it now has backprojection's scale. To
-  keep a threshold set on the old pixels, multiply it by one gain, the ratio of the new image to the old one on your grid.
+- `form_image(algorithm='pfa')` returns pixels far larger than 0.5's: 84,000 to 905,000 times on three spaceborne
+  spotlights, 276 to 1,341 times on small simulated scenes (the factor follows the collection, the grid's size and
+  spacing and `pfa_guard`). It now has backprojection's scale. To keep a threshold set on the old pixels, multiply it
+  by one gain, the ratio of the new image to the old one on your grid.
 - `stack.interferogram`'s `displacement_per_radian` is negative. Displacements computed with it since 0.3.0 have the wrong
   sign: multiply them by -1.
 - `stripmap.omegak` and `stripmap.rda` run wholly on the device: the float64 phases and interpolation positions that
@@ -174,7 +175,7 @@ unchanged.
   shared the former's work buffers. Calls of one former now take turns on every backend and give the images of calls
   made alone, and `ExactFormer`'s, which share upload buffers on `cuda`, do too. `stage()` still runs beside a call.
 - `form_image(algorithm='pfa')` has backprojection's scale: a scatterer of amplitude a peaks at a times the window sum. Its
-  pixels were hundreds to thousands of times smaller, by a factor that followed the grid's size and spacing and `pfa_guard`, kept
+  pixels were hundreds to hundreds of thousands of times smaller, by a factor that followed the grid's size and spacing and `pfa_guard`, kept
   from the polar-format program of 0.3.0. The image is otherwise the same: one real factor. The quick look, `process_cphd`
   and the calibrated products did not use that factor and do not change. `pfa_guard` has no effect any more, and giving it
   raises a `FastSARDeprecationWarning` ([migrating.md](docs/migrating.md)).

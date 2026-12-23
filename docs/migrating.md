@@ -28,9 +28,10 @@ Python 3.11 or later: 1.0.0 drops Python 3.10.
 Behavior that changes without a change of call (the
 [changelog](https://github.com/saulpingerman/FastSAR/blob/main/CHANGELOG.md) gives the measurements):
 
-- `form_image(..., algorithm='pfa')`'s image has backprojection's scale, hundreds to thousands of times 0.5's,
-  which followed the grid and `pfa_guard`. To keep an old threshold, multiply it by one gain: the ratio of the new image
-  to the old on that grid. `pfa_guard` has no effect and warns. Its raster reaches past the band's edges, its displacement polynomial takes the degree its fit needs, and `pfa_subimages=`
+- `form_image(..., algorithm='pfa')`'s image has backprojection's scale, 84,000 to 905,000 times 0.5's on three
+  spaceborne spotlights; 0.5's followed the collection, the grid and `pfa_guard`. To keep an old threshold, multiply it
+  by one gain: the ratio of the new image to the old on that grid. `pfa_guard` has no effect and warns. Its raster
+  reaches past the band's edges, its displacement polynomial takes the degree its fit needs, and `pfa_subimages=`
   corrects the wavefront curvature.
 - `stack.interferogram`'s `displacement_per_radian` is negative: the phase times it is motion toward the radar.
   Displacements computed with it since 0.3.0 have the wrong sign: multiply them by -1.
