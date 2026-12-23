@@ -202,8 +202,8 @@ experimental warn on first use ([below](#experimental)). The calls of 0.4 that 0
   expansion's predicted error, [algorithms.md](algorithms.md#exact-backprojection)) and `predicted_error_db`; a
   `FastSARWarning` when even the smallest tile misses 3e-4 rad. `memory()`: as for `ImageFormer`, the bytes of
   the per-chunk buffers and the image. A grid wider in range than `c / (2 df)` raises `ValueError`. Monostatic;
-  for bistatic geometry or arbitrary points use `backproject`. One former is not safe to call from two threads at
-  once. `backend='metal'` (experimental) runs the kernel on an Apple GPU, the tile centers' float64 terms computed
+  for bistatic geometry or arbitrary points use `backproject`. Calls of one former from several
+  threads take turns ([platforms.md](platforms.md#threads-and-processes)). `backend='metal'` (experimental) runs the kernel on an Apple GPU, the tile centers' float64 terms computed
   by numpy per chunk since Apple GPUs have no float64; `'auto'` never chooses it.
 - `backproject(S, ant, fmin, df, points, *, rcv=None, ref=None, backend='auto', upsample=8, window=True, chunk=256,
   beam=None, receive=None, troposphere=None)`: exact backprojection at points [..., 3]; `rcv` for bistatic, `ref` for
@@ -560,7 +560,7 @@ this release), and `'auto'` takes the GPU where CuPy has one and otherwise the C
 - `tops.BurstFormer(col, meta, *, backend='auto', bandwidth=None, window=None, range_hamming=None,
   antenna_length=12.3, moving_receiver=True, doppler_shift=True, upsample=8, precision='float32')`: one burst
   (`io.read_sentinel1(..., burst=k, meta=True)`) prepared for any part of a ground grid, its range profiles kept on
-  the device until `release()`; `plane(origin, n0, n1, sp0, sp1, e1, e2, mask=None)` forms that part.
+  the device until `release()`, which is called after its last `plane` has returned; `plane(origin, n0, n1, sp0, sp1, e1, e2, mask=None)` forms that part.
   `tops.ground_burst(col, meta, origin, nx, ny, spx, spy, e1, e2, *, ...)`: one burst on a ground grid by it.
 - `tops.slc_burst(col, meta, points, *, ranges=None, backend='auto', bandwidth=None, window=0.75,
   range_hamming=0.75, ...)`: one burst on the points of an SLC grid with ESA's processing, in ESA's phase

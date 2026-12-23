@@ -56,6 +56,32 @@ on the programs measured).
 before it compiles a program or uploads anything. Streaming on the `tpu` backend is planned for 1.1
 ([performance.md](performance.md#memory)).
 
+## Threads and processes
+
+**Worker processes.** Start them with `spawn` (or `forkserver`), not `fork`, once the process has formed an image: a
+forked child inherits the kernels' thread pools without their threads, and its first call hangs without an error. `fork` is
+`multiprocessing`'s default on Linux up to Python 3.13.
+
+```
+import multiprocessing as mp
+with mp.get_context('spawn').Pool(4) as pool:      # under if __name__ == '__main__':
+    pool.map(form_one, paths)
+```
+
+A `PyTorch` `DataLoader` takes `multiprocessing_context='spawn'`. A pool forked before the first image also works. Each
+process starts the backend for itself, and a GPU's memory is shared among them.
+
+**Threads.** What several threads may share:
+
+| Object | Shared by threads |
+|---|---|
+| The functions (`form_image`, `process_cphd`, `quicklook`, the readers, ...) | yes, each call with its own output file |
+| `ImageFormer`, `ExactFormer` | yes: calls take turns, and each gives the image it gives alone. `ImageFormer.stage` runs beside a call. For images at the same time, give each thread a former |
+| `tops.BurstFormer` | `plane` yes; `release` only after every `plane` has returned |
+| Histories, results and `meta` | to read. `stack.shift_image(inplace=True)` and `moving.baseband` write into the image given |
+
+The calls share the host's cores and the device's memory, so threads that form at the same time gain little on one device.
+
 ## Experimental
 
 - **The Metal backend of `ExactFormer`** (`backend='metal'`, Apple GPUs). It was measured on an M2 MacBook Air at

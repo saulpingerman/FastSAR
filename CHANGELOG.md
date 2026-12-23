@@ -7,6 +7,8 @@ was published on PyPI.
 
 ### Added
 
+- [platforms.md](docs/platforms.md#threads-and-processes) says which objects threads may share, and that worker processes
+  are started with `spawn`: a process forked after an image has been formed hangs at its first call.
 - Three warnings (`FastSARWarning`) where a call gave a poorer image in silence: `rwin=` with `compressed=True` in the omega-k,
   range-Doppler, orbit, burst and patch focusers, which do not apply it; polar format on a pulse train with more than 5% of
   its slots empty or with unevenly spaced pulses, where its error passes -32 dB; and a factorized image on a grid deeper

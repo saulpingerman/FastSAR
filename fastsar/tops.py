@@ -114,7 +114,7 @@ class BurstFormer:
         self.seconds = dict(profiles=0.0, kernel=0.0)
 
     def release(self):
-        """Drop the range profiles (and the device's copies)."""
+        """Drop the range profiles (and the device's copies). To be called when no other thread's plane() is under way."""
         self._rc.clear()
 
     def _chunk(self, c):

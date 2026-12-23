@@ -723,3 +723,33 @@ def test_polar_format_on_an_uneven_train_warns(tmp_path):
     img, said = _messages(form, c.ant, S, algorithm='pfa')
     ref = form(c.ant, S, algorithm='bp')
     assert said == [] and np.linalg.norm(img - ref) / np.linalg.norm(ref) < 0.01
+
+
+def _peak_in_a_worker(k):
+    c = sim.make_collect(res=0.5, scene=30.0, r0=5e3)
+    S = sim.simulate_brute(c, np.array([[float(k), 0.0, 0.0]]), np.ones(1)).astype(np.complex64)
+    out = [fastsar.form_image(S, c.ant, c.fmin, c.df, 64, 64, 0.5, 0.5, (0.0, 1.0, 0.0), (1.0, 0.0, 0.0), algorithm=a, backend='cpu')
+           for a in ('ffbp', 'bp', 'pfa')]
+    return [float(np.abs(v).max()) for v in out]
+
+
+def test_spawned_workers_form_after_the_parent_has():
+    """platforms.md: workers started with 'spawn' or 'forkserver' form images after the parent process has formed one (a
+    forked one hangs), and give its images."""
+    import multiprocessing as mp
+    want = [_peak_in_a_worker(k) for k in range(2)]
+    for method in ('spawn', 'forkserver'):
+        if method in mp.get_all_start_methods():
+            with mp.get_context(method).Pool(1) as pool:
+                got = pool.map_async(_peak_in_a_worker, range(2)).get(timeout=180)
+            assert np.allclose(got, want, rtol=1e-6), method
+
+
+def test_the_docs_say_what_threads_and_processes_may_share():
+    """platforms.md states the start method and every former's sharing, and no page still calls a former unsafe."""
+    root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'docs')
+    with open(os.path.join(root, 'platforms.md')) as f:
+        section = f.read().split('## Threads and processes\n')[1].split('\n## ')[0]
+    assert all(v in section for v in ("get_context('spawn')", 'fork', '`ImageFormer`', '`ExactFormer`', '`tops.BurstFormer`', 'release'))
+    with open(os.path.join(root, 'api.md')) as f:
+        assert 'not safe to call from two threads' not in f.read()
