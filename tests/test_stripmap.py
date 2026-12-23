@@ -341,7 +341,7 @@ def test_a_range_window_on_compressed_data_warns():
 
 
 def test_real_valued_echoes_are_refused():
-    """The focusers take complex echoes: real or integer samples (an I/Q pair left interleaved, one channel alone) raise a
+    """The focusers and the exact references take complex echoes: real or integer samples (an I/Q pair left interleaved, one channel alone) raise a
     TypeError that says how to make them complex, and the same echoes as complex numbers form."""
     from fastsar import burst as bm, patches as pt
     p = sm.make_params(na=128, swath=60.0)
@@ -352,9 +352,26 @@ def test_real_valued_echoes_are_refused():
     calls = dict(omegak=(raw, lambda d: sm.omegak(d, p, backend='cpu')), rda=(raw, lambda d: sm.rda(d, p, backend='cpu')),
                  focus_stripmap=(raw, lambda d: sm.focus_stripmap(d, p, 'rda', backend='cpu')),
                  focus_orbit=(raw, lambda d: sm.focus_orbit(d, p, track, src=False, backend='cpu')),
-                 focus_burst=(echo, lambda d: bm.focus_burst(d, b, backend='cpu')))
+                 focus_burst=(echo, lambda d: bm.focus_burst(d, b, backend='cpu')),
+                 range_compress=(raw, lambda d: sm.range_compress(d, p)),
+                 backproject=(raw, lambda d: sm.backproject(d, p, np.zeros((1, 4)), p.r0 + np.arange(4.0)[None])),
+                 burst_backproject=(echo, lambda d: bm.backproject(d, b, np.zeros((1, 4)), b.r0 + np.arange(4.0)[None])),
+                 echoes_to_fx=(raw, lambda d: pt.echoes_to_fx(d, p)),
+                 form_stripmap=(raw, lambda d: pt.form_stripmap(d, p, rows=(48, 80), backend='cpu')),
+                 patches_backproject=(raw, lambda d: pt.backproject(d, p, pt.straight_track(p), np.array([[0.0, p.r0, 0.0]]))))
     for name, (d, f) in calls.items():
         for bad in (d.real, d.real.astype(np.float32), np.round(d.real * 100).astype(np.int16)):
             with pytest.raises(TypeError, match=r'echoes must be complex .*data\[..., 0\]'):
                 f(bad)
-        f(d.astype(np.complex64)), f(d.tolist() if name != 'focus_burst' else d)
+        f(d.astype(np.complex64))
+        if 'burst' not in name:
+            f(d.tolist())
+
+
+def test_a_real_phase_history_of_a_mosaic_is_refused():
+    """patches.form_mosaic refuses a real phase history as form_image does."""
+    from fastsar import patches as pt
+    p = sm.make_params(na=128, swath=60.0)
+    fx = pt.echoes_to_fx(sm.simulate(p, [[0.0, p.r0]]), p)
+    with pytest.raises(TypeError, match='must be complex'):
+        pt.form_mosaic(dict(fx, S=fx['S'].real), pt.straight_track(p), (0.0, p.r0, 0.0), 32, 32, 1.0, 1.0, backend='cpu')

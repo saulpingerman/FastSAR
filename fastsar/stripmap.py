@@ -237,6 +237,7 @@ def matched_filter(p, n):
 
 def range_compress(raw, p, rwin=None, dtype='float32'):
     """Matched filter and range window W_r(f/(B/2)) in the frequency domain (JAX); same fast-time grid as raw."""
+    raw = _echoes(raw)
     import jax.numpy as jnp
     cdt = np.complex128 if dtype == 'float64' else np.complex64
     n = _fast(raw.shape[1] + _ntp(p))
@@ -327,6 +328,7 @@ def backproject(data, p, x, r, *, compressed=False, rwin=None, awin=None, umax=1
     """Exact time-domain backprojection in float64 (numpy) at zero-Doppler points (x, r) (any equal shapes). Each
     pulse's range-compressed echo is upsampled by FFT zero padding (by `up`) and read with a Kaiser-windowed sinc,
     which reproduces the band-limited signal to about -120 dB."""
+    data = np.asarray(_echoes(data))
     x, r = np.broadcast_arrays(np.asarray(x, np.float64), np.asarray(r, np.float64))
     shape, x, r = x.shape, x.ravel(), r.ravel()
     na, nr = data.shape
