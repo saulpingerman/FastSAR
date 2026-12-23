@@ -745,6 +745,13 @@ def _units_section():
     return text.split('\n## Units and frames of the results\n', 1)[1].split('\n## ', 1)[0]
 
 
+def test_the_docs_name_what_is_deprecated():
+    """api.md names the call that warns as deprecated, and no page says that there is none."""
+    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'docs', 'api.md')) as f:
+        text = f.read()
+    assert '1.0 deprecates none' not in text and "in 1.0: `form_image`'s `pfa_guard`" in text
+
+
 def test_every_numeric_entry_has_its_unit():
     """api.md states the unit and the frame of every entry of the results and of read_cphd's meta."""
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'api_snapshot.json')) as f:

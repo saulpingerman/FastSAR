@@ -239,7 +239,7 @@ Warning classes ([versioning.md](versioning.md#warnings)); filter by class, sinc
   worked around it; the result's notes keep the message.
 - `ExperimentalWarning`: the first use in a process of an experimental feature.
 - `FastSARDeprecationWarning`: a `DeprecationWarning`, not a `FastSARWarning`, raised at the caller's line for a
-  call that stops working in a later major release (1.0 deprecates none).
+  call that stops working in a later major release (in 1.0: `form_image`'s `pfa_guard`).
 
 ## `fastsar.io`
 

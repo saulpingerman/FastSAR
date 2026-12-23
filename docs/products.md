@@ -44,7 +44,9 @@ Real-data geolocation is in [real-data.md](real-data.md#geolocation).
 
 Images are not normalized. A scatterer of sample amplitude a peaks at a times the window sum (a Np K for the mean-1
 Taylor windows; 0.996 Np K measured in `tests/test_chain.py`), whichever algorithm forms the image and on whatever grid
-(polar format, exact and factorized backprojection to 0.1%, `tests/test_pfa_paths.py`). Noise of power s^2 per sample
+(polar format, exact and factorized backprojection to 0.2%, `tests/test_pfa_paths.py`). The exception is polar format
+with `pfa_support='inscribed'`, which forms only the band that every pulse reaches: its peaks are lower by the band left
+out, 0.6% at broadside and 2 to 11% at 10 to 45 degrees of squint in simulations of 0.5 m resolution. Noise of power s^2 per sample
 gives s^2 times the sum of the squared window. The pixels are therefore in the units of the phase history.
 
 A CPHD file can tie those units to RCS: `PTRef` is the per-sample power of a 1 m^2 target at the scene reference

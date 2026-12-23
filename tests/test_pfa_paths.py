@@ -87,6 +87,23 @@ def test_the_scale_is_backprojections(backend, plane, request):
     assert abs(10 * np.log10(np.mean(p ** 2) / np.mean(q ** 2))) < 0.05
 
 
+@pytest.mark.parametrize('squint', [0.0, 45.0])
+def test_the_scale_under_squint(squint):
+    """products.md: the default support's peak is the window sum to 0.2% under squint too; 'inscribed' leaves out the band that
+    not every pulse reaches, and its peak is lower by it (under 1% at broadside, 2 to 15% at 45 degrees)."""
+    col = sim.make_collect(res=0.5, scene=60.0, r0=2e4, graze_deg=35.0)
+    ant = col.ant.copy()
+    ant[:, 1] -= 2e4 * np.cos(np.radians(35.0)) * np.tan(np.radians(squint))
+    e2 = -ant[len(ant) // 2] * [1, 1, 0]
+    e2 /= np.linalg.norm(e2)
+    S = sim.simulate_brute(sim.Collect(fmin=col.fmin, df=col.df, K=col.K, ant=ant, res=0.5), np.zeros((1, 3)), np.ones(1)).astype(np.complex64)
+    peak = {s: np.abs(fastsar.form_image(S, ant, col.fmin, col.df, 128, 128, 0.3, 0.3, np.cross(e2, [0, 0, 1.0]), e2, algorithm='pfa',
+                                         backend='cpu', pfa_support=s)).max() / S.size for s in ('union', 'inscribed')}
+    print(squint, peak)
+    assert abs(peak['union'] - 1) < 0.002
+    assert (0.99 < peak['inscribed'] < 1.0) if squint == 0 else (0.85 < peak['inscribed'] < 0.98)
+
+
 def test_pfa_guard_does_nothing_and_says_so(scene):
     """form_image's pfa_guard, which set the image's scale through 0.5, is accepted, warns as deprecated and changes no pixel;
     without it nothing is said."""
