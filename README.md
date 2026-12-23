@@ -157,11 +157,11 @@ docs, on small simulated files.
 | Capella CPHD | stripmap, spotlight, sliding spotlight | checked against vendor SICDs; files of Capella's processor 2.45 to 2.58 read on the grid their samples hold (since 0.4.1: earlier releases compressed them by a sixth in range, [details](https://github.com/saulpingerman/FastSAR/blob/main/docs/real-data.md#capellas-older-cphd-files)); stripmaps and sliding spotlights of processor 3.10 to 3.19 hold inconsistent phase histories and are read with a warning (since 0.5.0 from 3.16 on as well); a 2022 dynamic stripmap's file holds 1.3 km of the 2.4 km of slant range its vendor imaged: checked over that part (0.8 m, coherence 0.8), empty beyond it |
 | Umbra CPHD | spotlight | three open-data collections on the vendor's grid |
 | ICEYE CPHD | dwell spotlight, spot | a 28 GB dwell checked against the vendor's SICD on 52 chips over its 5 km scene: within 0.3 m at the center, coherence 0.63 after autofocus, which these files need (`process_cphd` autofocuses by default; since 0.5.0 the modeled troposphere delay, which their files do not state, is removed by default); ground range within 3.3 parts in 10,000 of ICEYE's; the same check passed on three files held out from the development |
-| NISAR L0B (RRSD) | stripmap | `io.read_nisar`; corner reflectors placed against the survey and JPL's RSLC |
-| Sentinel-1 Level-0 | stripmap, wave | `io.read_sentinel1`; wave is experimental: ESA distributes no wave Level-0 product, so no wave read has been compared with ESA's WV SLC |
+| NISAR L0B (RRSD) | stripmap | `io.read_nisar`; formed about the center of the beam since 1.0; corner reflectors placed against the survey and JPL's RSLC |
+| Sentinel-1 Level-0 | stripmap, wave | `io.read_sentinel1`; a 2019 stripmap within 0.1 m of ESA's SLC in slant range (since 1.0: up to 0.5.0 stripmap images lay about 1.1 m nearer to the radar on Sentinel-1A); wave is experimental: ESA distributes no wave Level-0 product, so no wave read has been compared with ESA's WV SLC |
 | Sentinel-1 Level-0 | IW (TOPS) | [`form_sentinel1`](https://github.com/saulpingerman/FastSAR/blob/main/docs/sentinel1.md) (no longer experimental since 0.4.1): bursts by exact backprojection on one ground plane in beta nought or on ESA's SLC grid (CPU and GPU); 15 held-out Sentinel-1A, 1C and 1D datatakes checked against ESA's SLCs (on the ten formed after the internal-delay fix of 0.4.0, coherence 0.946 to 0.981 and subswath seams within 0.5 dB), nine of them also against surveyed corner reflectors in California and Oklahoma: every reflector within 0.7 m of its surveyed position along the track, where ESA's SLCs place them 0.2 to 5.5 m off, and each pass's mean slant-range offset -0.13 to +0.26 m once the ionosphere's modeled delay is removed ([accuracy](https://github.com/saulpingerman/FastSAR/blob/main/docs/sentinel1.md#accuracy)) |
 | Sentinel-1 Level-0 | EW (TOPS) | `form_sentinel1` as for IW (no longer experimental since 1.0, on its agreement with ESA's SLCs); 9 held-out datatakes checked against ESA's SLCs (coherence 0.969 to 0.985 on the six formed after the internal-delay fix of 0.4.0); no corner reflector measured, since none at the Alaska array stood out enough from its surroundings in an EW image; Sentinel-1A EW seams up to about 0.6 dB at high latitude, as in ESA's products ([limits](https://github.com/saulpingerman/FastSAR/blob/main/docs/sentinel1.md#status-and-known-limits)) |
-| ALOS PALSAR level 1.0 | stripmap (FBS, FBD) | `io.read_palsar`: an FBD and an FBS scene checked against JAXA's level 1.1 SLCs (coherence 0.89 to 0.95, HH and HV, within 1.2 m in slant range) and Rosamond's corner reflectors (within 0.2 m along the track; slant range as JAXA's, the FBS mode 5 m short before the ionosphere) |
+| ALOS PALSAR level 1.0 | stripmap (FBS, FBD) | `io.read_palsar`: an FBD and an FBS scene checked against JAXA's level 1.1 SLCs (coherence 0.89 to 0.95, HH and HV, within 1.2 m in slant range) and Rosamond's corner reflectors (within 0.2 m along the track in those two, and to about 2.5 m on the seven scenes checked across the mission; slant range as JAXA's, the FBS mode 5 m short before the ionosphere); lower coherence on scenes of weak backscatter ([details](https://github.com/saulpingerman/FastSAR/blob/main/docs/real-data.md#alos-palsar-level-10)) |
 | ALOS PALSAR level 1.0 | ScanSAR (WB1, WB2) | `form_scansar` (CPU, GPU, JAX): bursts by exact backprojection on a map grid; three WB1 scenes (two held out) checked against JAXA's level 1.5 images, the terrain and Rosamond's corner reflectors: within 10 m of the reflectors, the across-track part being the L-band ionosphere FastSAR does not model; two WB2 scenes within 30 m of the terrain (JAXA's WB2 level 1.5 images lie 390 to 560 m off) ([accuracy](https://github.com/saulpingerman/FastSAR/blob/main/docs/real-data.md#alos-palsar-scansar)) |
 | ERS-1/2 raw (CEOS) | stripmap | `io.read_ers`; experimental: seven held-out ASF frames of 2008 to 2011 (all over Alaska; ASF's ERS archive is mostly Alaska) read and lie 10 to 30 m from the terrain along the track; they found two changes in 0.4.1 (the chirp rate; a warning that ERS-2 data from February 2000 on needs its Doppler centroid with its ambiguity, `doppler=`), not yet confirmed on fresh frames; the Canadian station's layout, fixed in 0.4.0, not yet confirmed either and needs a precise orbit (`orbit=`) |
 | TOA-domain CPHD (1.0, 1.1) | those of the FX form | experimental: each vector transformed to the frequency domain on reading (`fastsar.toa`); checked against FastSAR's own writer only; no public TOA file exists |
@@ -183,16 +183,19 @@ slant range ([stripmap-burst.md](https://github.com/saulpingerman/FastSAR/blob/m
 ## Documentation
 
 [docs/README.md](https://github.com/saulpingerman/FastSAR/blob/main/docs/README.md) lists every page; start with the [processing chain](https://github.com/saulpingerman/FastSAR/blob/main/docs/processing-chain.md).
-[Versioning](https://github.com/saulpingerman/FastSAR/blob/main/docs/versioning.md) says what the public API is, what a
+Since 1.0.0 FastSAR follows semantic versioning:
+[versioning](https://github.com/saulpingerman/FastSAR/blob/main/docs/versioning.md) says what the public API is, what a
 release may change, how deprecations work and what "experimental" means; [migrating](https://github.com/saulpingerman/FastSAR/blob/main/docs/migrating.md)
 lists the changes of 0.5.0 and of 1.0.0 (which removes 0.5.0's deprecated calls) and the line to write instead of
 each. The
 [changelog](https://github.com/saulpingerman/FastSAR/blob/main/CHANGELOG.md) states what each release changes and
-its known issues. One limit stands: the `tpu` backend holds the whole phase history in device memory, about 23 to
-29 GB of float32 planes on a v6e and 7.5 to 12.5 GB on a v5e (by grid), and raises `MemoryError`
-beyond that, where the `cuda`, `jax` and `cpu`
-backends stream it from host memory; streaming on the `tpu` backend is planned for 1.1
-([platforms](https://github.com/saulpingerman/FastSAR/blob/main/docs/platforms.md)).
+its known limits. Two to know before starting: the `tpu` backend holds the whole phase history in device memory, about
+23 to 29 GB of float32 planes on a v6e and 7.5 to 12.5 GB on a v5e (by grid), and raises `MemoryError` beyond that,
+where the `cuda`, `jax` and `cpu` backends stream it from host memory
+([platforms](https://github.com/saulpingerman/FastSAR/blob/main/docs/platforms.md)); and most Capella
+files of processors before 2.59 state an antenna pointing that misses the scene, so their quality areas are refused and
+their predicted RNIIRS does not hold away from the scene center
+([product options](https://github.com/saulpingerman/FastSAR/blob/main/docs/product-options.md#limitations)).
 Measurement records are in [sar-accel-study](https://github.com/saulpingerman/sar-accel-study). To cite FastSAR, use
 [CITATION.cff](https://github.com/saulpingerman/FastSAR/blob/main/CITATION.cff).
 

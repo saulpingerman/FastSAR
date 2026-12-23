@@ -135,7 +135,7 @@ reach -43.8 dB and grade 2 (amplitude 0.14 dB): the read sets the floor of the i
 dB), and the Kaiser read takes it to -53.2 dB. Beyond about 4 by 4 the tiles gain little: what is left is the
 stages' own error. The `cpu`, `cuda` and `jax` backends give these images to their agreement (below).
 
-A second collection, squinted: the Umbra spotlight over North Dakota of the held-out rounds (`umb9`), the
+A second collection, squinted: the Umbra spotlight over North Dakota of the release checks (`umb9`), the
 full-resolution cut of the quick look's plan (9,041 pulses of 117,843 samples), formed on the slant plane through
 the scene center with
 `e2` along the mid-aperture line of sight (14 degrees from broadside) and pixels of 0.96 of the resolution, 0.48
@@ -230,7 +230,7 @@ compare factorized backprojection (the grid the `cuda` former takes, from 1,024 
 slant plane with its axes along the mid-aperture line of sight, the aperture of square resolution, 2,048 or 1,024
 pixels, no window) with exact backprojection of the same history.
 
-- Factorized backprojection: -59 to -64 dB in float32 on nearly every other collection of the held-out rounds since
+- Factorized backprojection: -59 to -64 dB in float32 on nearly every other collection of the release checks since
   0.2.0. Float16 loses 1 to 2 dB on `cuda` and 2 to 3 dB on `jax`: on the five other spotlights of the 1.0 checks it
   gave -58.8 to -62.4 dB and -57.8 to -61.1 dB, the worst at 8,192 pixels. The exception is the ship scene
   [above](#measured-on-the-umbra-panama-collection): -58.1 to -62.3 dB in float32, and in float16 -57.2 to -60.5 dB on
@@ -238,8 +238,8 @@ pixels, no window) with exact backprojection of the same history.
   1,024 grid at 0.4.1) leaves out 7,776 slots of its pulse train; read with an empty pulse in each slot (0.5.0,
   [real-data.md](real-data.md)) it gives -64.1 dB in float32 and -62.4 dB in float16, and polar format -39.1 dB (-10.6
   dB at 0.4.1).
-- Polar format: -32.2 to -34.7 dB on the 15 Capella spotlights of rounds 20 to 23. Two 2023 Umbra spotlights over
-  Myra, North Dakota (UMBRA-04 and UMBRA-05) gave -24.9 and -24.4 dB there, a known issue of 0.3.0. They give
+- Polar format: -32.2 to -34.7 dB on the 15 Capella spotlights of 0.2.0's and 0.3.0's release checks. Two 2023 Umbra
+  spotlights over Myra, North Dakota (UMBRA-04 and UMBRA-05) gave -24.9 and -24.4 dB there, a known issue of 0.3.0. They give
   -34.4 and -34.3 dB since 0.3.1, whose default polar format runs the quick look's stages, and two more Umbra
   spotlights give -34.8 and -35.8 dB. The cause was 0.3.0's polar-format program, which `FASTSAR_PFA_PROGRAM=jax`
   selected through 0.5 (it gave -24.86 dB on the UMBRA-04 collection, as in 0.3.0; 1.0.0 removed it): its pulse

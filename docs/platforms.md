@@ -95,4 +95,4 @@ Every other module runs.
 ## Measured speed by platform
 
 Times for each device are in [performance.md](performance.md). They are measured at the release they describe;
-the ARM and Apple silicon figures there date from 0.1.2 and will be measured again at 1.0.0.
+the ARM and Apple silicon figures there date from 0.1.2 and have not been measured since.

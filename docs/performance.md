@@ -313,8 +313,8 @@ every sample; cuda's kernels are the ones to use on a GPU. On 20,000 pulses of t
 in-memory former takes 4.0 s at float32 and 3.2 s at float16, and the streamed one (`FASTSAR_JAX_STREAM=1`) 4.0 s,
 for the same image bit for bit (until 0.5.0 the in-memory path checked, windowed and scaled the history on one host
 core: 12.7 and 11.9 s). On this GPU the
-in-memory program failed from 40,000 pulses of that file on (an illegal address in XLA's program, at the 0.5.0
-candidate as well), and the streamed one formed the whole file.
+in-memory program failed from 40,000 pulses of that file on (an illegal address in XLA's program, before 0.5.0's
+release as well), and the streamed one formed the whole file.
 
 ### The stages after formation on a small GPU
 
@@ -502,7 +502,7 @@ The factorized kernel's vectors are four lanes on ARM (NEON) and sixteen on x86,
 templated on the vectors per table row; the exact kernel evaluates its sines by vectorizable polynomials on every
 target (faster than glibc's vector library on x86, and the only vector option on macOS and ARM). On the synthetic collection of `oss/bench_cpu_synth.py` in sar-accel-study (5,794 pulses by
 5,794 samples at 0.5 m, a 4096 by 4096 image at 0.4 m; best of two warm calls). These times were measured at
-0.1.2 and are to be measured again at 1.0.0; the Metal backend is experimental ([platforms.md](platforms.md)):
+0.1.2 and have not been measured since; the Metal backend is experimental ([platforms.md](platforms.md)):
 
 | machine | threads | factorized float32 | exact 1024 by 1024 |
 |---|---|---|---|
@@ -830,8 +830,8 @@ against 0.61 s; another's from 39,143 by 12,802, 0.64 against 0.57 s and 0.31 ag
 layout takes the residual at 32 points along each part's edges: 0.10 s on Panama, 0.04 s on North Dakota's tasked
 grid and 0.01 s on these.
 
-On a TPU the tiles run as on the `jax` backend, with the TPU's transform lengths; this round has no TPU
-measurement. The single picture's stages took 1.39 to 1.49 s on a v6e ([On a TPU](#on-a-tpu)), 0.28 s of them in
+On a TPU the tiles run as on the `jax` backend, with the TPU's transform lengths; their time on a TPU has
+not been recorded. The single picture's stages took 1.39 to 1.49 s on a v6e ([On a TPU](#on-a-tpu)), 0.28 s of them in
 the range stage, which each tile repeats over the whole history.
 
 ### On a TPU

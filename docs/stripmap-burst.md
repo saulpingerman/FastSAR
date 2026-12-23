@@ -158,7 +158,7 @@ final stage places the step by subaperture, so a pixel's band ends where the pul
 subapertures. The JAX and TPU programs pad a patch's pulses and range gate to shared sizes, which would cut them
 elsewhere. Under `amask` they therefore take the tile size, sub-grid, levels and pulse decimations of the patch as
 C++ and CUDA form it, put a whole number of final subapertures of zero pulses in front, and apply the weight in the
-C++ final stage's form in one final stage (`ImageFormer(padded=)`): every backend cuts each band at the same pulses.
+C++ final stage's form in one final stage: every backend cuts each band at the same pulses.
 
 Test results (`tests/test_patches.py`, 12 patches of 128 by 128 pixels, about 1 s on four CPU threads), error
 against float64 backprojection near the targets:

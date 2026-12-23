@@ -3,8 +3,8 @@
 ## From 0.5 to 1.0
 
 1.0.0 removes every call that 0.5.0 deprecated. Code that runs under 0.5 without a `fastsar.FastSARDeprecationWarning`
-runs on 1.0 unchanged; to find what still needs a change, run it once under 0.5 with the warning turned into an
-error:
+runs on 1.0, except for quality areas of older Capella files, which 1.0 refuses (below). To find what still needs a
+change, run the code once under 0.5 with the warning turned into an error:
 
 ```bash
 python -W error::DeprecationWarning your_script.py
@@ -38,6 +38,11 @@ gives the measurements):
   there is one) and run wholly on the device.
 - `quicklook(backend='auto')` and polar format's `'auto'` choose the device by a cost model.
 - Sentinel-1 EW bursts no longer warn with `ExperimentalWarning`: EW is supported in 1.0.
+- `process_cphd` with an `area` other than `'tasked'` raises a `ValueError` where the file's antenna block points off
+  the scene and the data do not confirm it, as in most Capella files of processors before 2.59; 0.5 kept the pointing
+  and gave areas that were wrong or empty. `area='tasked'`, the default, is not affected.
+- ALOS PALSAR images move by up to half a meter in slant range, by a different amount in each ScanSAR beam: the first
+  sample is placed by the data window's position, not by a range JAXA rounds to whole meters.
 - Sentinel-1 stripmap images lie about 1.1 m farther in slant range than 0.5's: `read_sentinel1` takes ESA's SWST
   bias out and adds the range calibration in stripmap as it does in IW and EW, which places them where ESA's current
   SLCs do. `range_calibration=False` gives 0.5's.
