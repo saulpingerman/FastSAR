@@ -7,6 +7,18 @@ was published on PyPI.
 
 ### Added
 
+- [platforms.md](docs/platforms.md#supported) records a GPU memory fault that long processes with JAX met on a Blackwell card, and
+  which calls use JAX without being asked to.
+- [platforms.md](docs/platforms.md#threads-and-processes) says which objects threads may share, and that worker processes
+  are started with `spawn`: a process forked after a call of FastSAR that starts threads, a read or a remap among them,
+  can hang at its first call.
+- Three warnings (`FastSARWarning`) where a call gave a poorer image in silence: `rwin=` with `compressed=True` in the omega-k,
+  range-Doppler, orbit, burst and patch focusers, which do not apply it; polar format on a pulse train with more than 5% of
+  its slots empty or with unevenly spaced pulses, where its error passes -32 dB; and a factorized image on a grid deeper
+  than c / (2 df), which shows ghosts (exact backprojection refuses such a grid), or a polar-format one, which can show a
+  scatterer one period from its place and not at it. Each says what to do. No image changes.
+- api.md gives the unit and the frame of every entry of the results and of the readers' `meta`
+  ([Units and frames of the results](docs/api.md#units-and-frames-of-the-results)).
 - `stripmap.focus_orbit`: omega-k or the range-Doppler algorithm for a stripmap collected along an orbit, from
   antenna positions in a local Earth-fixed frame, so that Earth rotation is part of the track. By default the swath
   is cut into blocks of slant range, each focused with the effective velocity fitted at its center, and the blocks
@@ -54,6 +66,12 @@ was published on PyPI.
 
 ### Changed
 
+- `form_image(algorithm='pfa')` returns pixels far larger than 0.5's: 84,000 to 905,000 times on three spaceborne
+  spotlights, 276 to 1,341 times on small simulated scenes (the factor follows the collection, the grid's size and
+  spacing and `pfa_guard`). It now has backprojection's scale. To keep a threshold set on the old pixels, multiply it
+  by one gain, the ratio of the new image to the old one on your grid.
+- `stack.interferogram`'s `displacement_per_radian` is negative. Displacements computed with it since 0.3.0 have the wrong
+  sign: multiply them by -1.
 - `stripmap.omegak` and `stripmap.rda` run wholly on the device: the float64 phases and interpolation positions that
   0.5 computed with NumPy on the host are split into one-axis factors (float64 on the host, reduced modulo one
   cycle) and small two-axis remainders computed where the transforms run (C++ kernels with OpenMP on `cpu`, CuPy
@@ -147,6 +165,34 @@ unchanged.
 
 ### Fixed
 
+- `stripmap.omegak`, `rda`, `focus_orbit`, `range_compress` and `backproject`, `burst.focus_burst` and `backproject`, and
+  `patches.echoes_to_fx`, `form_stripmap` and `backproject` raise a `TypeError` for real-valued echoes, as `form_image` does; they
+  took them as if the imaginary part were zero.
+- `meta['start']` is an ISO 8601 UTC time from every reader: the raw readers wrote `'2026-01-01T00:00:00 + 1.0 s'` or
+  `'GPS 1.4e9 s'`, and `stack.baseline`'s `days` was `None` for their images. The new `meta['start_tx_time']` is the value
+  of `tx_time` at that start.
+- The SICD of an image formed from NISAR, PALSAR or ERS raw data stated no readable `CollectStart` and counted its
+  times from midnight, and its SIDD repeated the start. Both now state the first pulse's time, and the SICD counts from
+  it. The old files also placed points wrongly where the pulses read span less than about two seconds: up to 0.5 m for
+  every 100 m of height above or below the image plane at 1 s of pulses, 6 m at 0.6 s and 2.5 km at 0.26 s (the worst
+  of 20 times of day on simulated ERS, NISAR and PALSAR orbits; the length of the train decides, not the sensor).
+  Points on the image plane were right, and from 2 s on, so for whole frames, the error is under 3 cm. The antenna's
+  position read from `ARPPoly` was up to 3.4 m off from 4 s of pulses on, and up to thousands of kilometers for the
+  shortest. Write such SICDs and SIDDs again. 0.5.0 wrote them the same way. Sentinel-1's were right.
+- `io.read_collection` raises a `TypeError` for a keyword that no reader takes, and names the nearest one; it dropped a
+  misspelled keyword. A keyword of another format's reader is still dropped with a note.
+- One former called from several threads at once gave wrong images without an error: `ImageFormer` on the `cpu` backend, whose
+  calls shared its work buffers, and `ExactFormer` on `cuda`, whose calls shared its upload buffers. Calls of one former
+  now take turns on every backend and give the images of calls made alone. `stage()` still runs beside a call.
+- `form_image(algorithm='pfa')` has backprojection's scale: a scatterer of amplitude a peaks at a times the window sum. Its
+  pixels were hundreds to hundreds of thousands of times smaller, by a factor that followed the grid's size and spacing and `pfa_guard`, kept
+  from the polar-format program of 0.3.0. The image is otherwise the same: one real factor. The quick look, `process_cphd`
+  and the calibrated products did not use that factor and do not change. `pfa_guard` has no effect any more, and giving it
+  raises a `FastSARDeprecationWarning` ([migrating.md](docs/migrating.md)).
+- `stack.interferogram`'s `displacement_per_radian` had the wrong sign: motion toward the radar came back as motion away
+  from it. It is now -wavelength / (4 pi), so that the phase times it is the motion from the first collection to the
+  second, positive toward the radar. The phase itself and the height's factor do not change
+  ([stack.md](docs/stack.md)).
 - `rgiqe.Radiometry` kept an antenna pattern that the file points off the scene, as unverified, with a flat gain:
   predicted RNIIRS too high away from the reference point and an empty `'black'` area. Most Capella files of
   processors before 2.59 are such ([real-data.md](docs/real-data.md#the-antennas-pointing-in-the-older-files)). Where the

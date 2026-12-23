@@ -69,11 +69,12 @@ def echoes_to_fx(data, p, compressed=False, rwin=None):
     """Raw (or range-compressed) echoes [P, nr] with the fast-time grid and chirp of StripParams p ->
     dict(S [P, n] complex128, fmin, df, ref [P], band) on the n-point range FFT grid of stripmap.backproject:
     matched filter and range window W_r(f_tau/(B/2)) applied unless compressed, ref = c t0/2, band fc +- B/2."""
-    data = np.asarray(data)
+    data = np.asarray(sm._echoes(data))
     P, nr = data.shape
     n = sm._fast(nr + sm._ntp(p))
     f = np.fft.fftfreq(n, 1 / p.fs)
     X = np.fft.fft(data.astype(np.complex128), n, axis=1)
+    rwin = sm._range_window(compressed, rwin)
     if not compressed:
         X *= sm.matched_filter(p, n) * sm.window(rwin)(f / (p.B / 2))
     # sample k of the shifted spectrum sits at f_tau = (k - n//2) fs/n; with ref = c t0/2 the fast-time phase
@@ -127,6 +128,7 @@ def simulate(p, ant, targets, amp=None, beam=None):
 def backproject(data, p, ant, points, *, compressed=False, rwin=None, awin=None, umax=1.0, beam=None, up=16, taps=8):
     """stripmap.backproject on any track: exact time-domain backprojection in float64 at points [..., 3], with
     R = |x - a_p| and u = beam(pulses, x) (default stripmap_beam(p, ant)). The float64 reference for form_mosaic."""
+    data = np.asarray(sm._echoes(data))
     pts = np.asarray(points, np.float64)
     shape, pts = pts.shape[:-1], pts.reshape(-1, 3)
     ant = np.asarray(ant, np.float64)
@@ -135,6 +137,7 @@ def backproject(data, p, ant, points, *, compressed=False, rwin=None, awin=None,
     n = sm._fast(nr + sm._ntp(p))
     f = np.fft.fftfreq(n, 1 / p.fs)
     X = np.fft.fft(np.asarray(data, np.complex128), n, axis=1)
+    rwin = sm._range_window(compressed, rwin)
     if not compressed:
         X *= sm.matched_filter(p, n) * sm.window(rwin)(f / (p.B / 2))
     wa = sm.window(awin)
@@ -1085,6 +1088,7 @@ def form_stripmap(data, p, *, compressed=False, rwin=None, awin=None, umax=1.0, 
     stripmap.focus_stripmap (rows x along track, columns slant range r), which is the plane z = 0 of straight_track.
     rows, cols: (start, stop) of the grid to form (default all). -> (image, r, x) as focus_stripmap. Further keywords
     go to form_mosaic."""
+    data = np.asarray(sm._echoes(data))
     r, x = sm.axes(p, None, data.shape[1], data.shape[0])
     i0, i1 = (0, len(x)) if rows is None else rows
     j0, j1 = (0, len(r)) if cols is None else cols

@@ -412,7 +412,7 @@ def test_auto_backend_counts_the_cut_of_a_toa_file(swath, monkeypatch, request):
         for path in (s['fx'], s['toa']):
             col = io.read_cphd(path)
             imgs.append(fastsar.form_image(col['S'], col['ant'], col['fmin'], col['df'], 96, 96, 0.5, 0.5,
-                                           algorithm='pfa', pfa_guard=10.0))
+                                           algorithm='pfa'))
         assert took == ['cpu', 'cpu'] and peak_db(*imgs) < ROUNDING_DB
 
 

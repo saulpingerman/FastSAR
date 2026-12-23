@@ -37,12 +37,13 @@ def main(argv=None):
     S = sim.simulate_brute(col, targets, np.ones(len(targets))).astype(np.complex64)
     n, sp = 512, 0.2
     grid = (n, n, sp, sp, (0.0, 1.0, 0.0), (1.0, 0.0, 0.0))
-    imgs = {alg: fastsar.form_image(S, col.ant, col.fmin, col.df, *grid, backend='cpu', algorithm=alg,
-                                    **(dict(pfa_guard=40.0) if alg == 'pfa' else {})) for alg in ('ffbp', 'pfa', 'bp')}
+    imgs = {alg: fastsar.form_image(S, col.ant, col.fmin, col.df, *grid, backend='cpu', algorithm=alg)
+            for alg in ('ffbp', 'pfa', 'bp')}
     err = 20 * np.log10(np.abs(imgs['ffbp'] - imgs['bp']).max() / np.abs(imgs['bp']).max())
-    cc = np.corrcoef(np.abs(imgs['pfa']).ravel(), np.abs(imgs['bp']).ravel())[0, 1]      # (polar format: its own scale)
-    print(f'form_image: ffbp against exact backprojection {err:.1f} dB, pfa amplitude correlation {cc:.3f}')
-    assert all(np.isfinite(img).all() for img in imgs.values()) and err < -30.0 and cc > 0.9
+    cc = np.corrcoef(np.abs(imgs['pfa']).ravel(), np.abs(imgs['bp']).ravel())[0, 1]
+    gain = np.abs(imgs['pfa']).max() / np.abs(imgs['bp']).max()
+    print(f'form_image: ffbp against exact backprojection {err:.1f} dB, pfa amplitude correlation {cc:.3f}, peak ratio {gain:.4f}')
+    assert all(np.isfinite(img).all() for img in imgs.values()) and err < -30.0 and cc > 0.9 and abs(gain - 1) < 0.02
     from fastsar import bp
     v = bp.backproject(S, col.ant, col.fmin, col.df, np.vstack([targets, [[7.3, 31.0, 0.0]]]), backend='cpu')
     print(f'backproject: at the targets {np.abs(v[:-1]).min():.1f} to {np.abs(v[:-1]).max():.1f}, elsewhere {abs(v[-1]):.1f}')

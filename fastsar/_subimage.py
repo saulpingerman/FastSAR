@@ -12,7 +12,7 @@ the tile's size. Each tile is quick's polar format of a window that reaches `mar
 side, a lone tile's too; the parts meet at seams, where the two tiles on either side are blended over 2 `blend`
 pixels with weights that add to one (raised cosines), so that no step in the residual shows there. Every tile has
 the same size (the windows of the outer tiles reach beyond the scene and those pixels are dropped), so the backends
-plan and compile for one size, and the image keeps the whole picture's scale.
+plan and compile for one size, and its own gain, backprojection's.
 
 The margin lets the scene beyond a part reach the part's edges. Polar format's two gates pass a window and their
 own edges only, while backprojection's image of a pixel also holds the sidelobes of every scatterer along its row
@@ -237,11 +237,10 @@ def _accumulate_host(out, img, ys, xs, wy, wx, oy, ox):
 
 
 def form(S, ant, fmin, df, nx, ny, spx, spy, e1, e2, *, tiles, read, backend, window=True, support='union',
-         scale=None, margin=None, blend=None, timing=None, info=None):
+         margin=None, blend=None, timing=None, info=None):
     """The complex image [nx, ny] (complex64, azimuth-major as form_image returns it; a CuPy array on 'cuda') of
     the history S [P, K] referenced to |ant|, by kx by ky tiles of polar format (tiles = (kx, ky)), each about its
-    own center, blended at the seams. read: quick._read's tuple. scale: the whole picture's factor (a float),
-    which every tile keeps. margin, blend: MARGIN and BLEND when None. timing: the stages' seconds summed over the
+    own center, blended at the seams. read: quick._read's tuple. margin, blend: MARGIN and BLEND when None. timing: the stages' seconds summed over the
     tiles, and 'upload' and 'mosaic'."""
     from . import quick
     margin = MARGIN if margin is None else int(margin)
@@ -311,7 +310,7 @@ def form(S, ant, fmin, df, nx, ny, spx, spy, e1, e2, *, tiles, read, backend, wi
             tt, ti = {}, {}
             img = quick._pfa(Sd, ant - c, fmin, df, Wx, Wy, spx, spy, e1, e2, correct=True, window=window,
                              backend=backend, complex_image=True, timing=tt, info=ti, warn=first, support=support,
-                             scale=scale, layout='formed', phase=ph, read=read, borrowed=True, shared=shared)
+                             layout='formed', phase=ph, read=read, borrowed=True, shared=shared)
             first = False
             t1 = time.perf_counter()
             oy, ox = sy - py[2], sx - px[2]

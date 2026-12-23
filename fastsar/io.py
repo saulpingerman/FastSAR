@@ -606,6 +606,24 @@ def _start(v):
     return str(v)
 
 
+def _leap_seconds(gps):
+    """GPS less UTC (s) at a GPS time of the Sentinel-1 years: 16 to mid 2015, 17 to 2017, 18 since."""
+    return 16.0 if gps < 1119744016 else 17.0 if gps < 1167264017 else 18.0
+
+
+def _first_pulse(epoch, t0):
+    """A raw reader's meta['start'], the UTC of its first pulse as 'YYYY-MM-DDThh:mm:ss.ffffff', and
+    meta['start_tx_time'], the value of tx_time there. t0 (s) counts from epoch (a date or date-time, UTC), or as GPS
+    seconds for 'GPS'."""
+    if epoch == 'GPS':
+        t0 = float(f'{float(t0):.6f}')
+        epoch, off = '1980-01-06', t0 - _leap_seconds(t0)
+    else:                                        # the microsecond it falls in, so that no pulse precedes the start
+        off = t0 = float(np.floor(float(t0) * 1e6 + 1e-3) / 1e6)
+    utc = np.datetime64(str(epoch).strip().rstrip('Z'), 'ns') + np.timedelta64(int(round(off * 1e9)), 'ns')
+    return dict(start=str(np.datetime64(utc, 'us')), start_tx_time=t0)
+
+
 def _assemble(S, tx, rcv, srp, f0, df, notes, sicd, meta, info, first=0, keep=None, total=None, receive=None,
               troposphere=None):
     """The tail shared by the readers: the local frame at the mid-aperture scene reference point, the reference
@@ -1564,9 +1582,16 @@ def read_collection(path, **kw):
     reader of the mission its leader names: read_ers (ERS-1, ERS-2), read_palsar (ALOS, and any zip, directory or
     IMG-/LED- file otherwise); read_cphd for anything else. A RADARSAT-1 product is refused with a ValueError: its
     reader has never run on a real frame and is not part of 1.0. With the keyword arguments the reader called
-    accepts; the others are dropped, with a note in meta when they were set."""
+    accepts: one that only another format's reader takes is dropped, with a note in meta when it was set, so that one call
+    serves a folder of several formats; one that no reader takes raises TypeError."""
+    import difflib
     import inspect
     import os
+    known = {k for f in (read_cphd, read_nisar, read_sentinel1, read_ers, read_palsar) for k in list(inspect.signature(f).parameters)[1:]}
+    for k in kw:
+        if k not in known:
+            near = difflib.get_close_matches(k, sorted(known), 1, 0.0)[0]
+            raise TypeError(f'read_collection() got an unexpected keyword argument {k!r}: no reader takes it. Did you mean {near!r}?')
     s = str(path).lower()
     base = os.path.basename(s.rstrip('/'))
     ceos = s.endswith(('.zip', '.raw', '.dat', '.001', '.ldr')) or os.path.isdir(path) or base.startswith(('img-', 'led-', 'dat_', 'lea_'))
@@ -1975,9 +2000,8 @@ def read_nisar(path, *, frequency=None, polarization=None, meta=False, height=No
         near_far = [raw.zero_doppler_points(tx_pos[[0, -1]], tx_vel[[0, -1]], r, side, height=height, squint=squint[[0, -1]])
                     for r in (sr[0], r_far)]
         corners = np.stack([near_far[0][0], near_far[1][0], near_far[1][1], near_far[0][1]])
-        start = f'{epoch.strip()}T00:00:00' if 'T' not in epoch else epoch.strip()
         info = dict(tx_time=ut, rcv_time=ut + tau_ref, pulses=(0, P), polarization=pol, channel=f'{frequency}{pol}',
-                    channel_index=[p[0] for p in pols].index(pol), mode='STRIPMAP', start=f'{start} + {ut[0]:.6f} s',
+                    channel_index=[p[0] for p in pols].index(pol), mode='STRIPMAP', **_first_pulse(epoch, ut[0]),
                     collector='NISAR', core_name=core, doppler=float(np.mean(fdc)), prf=prf)
         out = _assemble(S, tx_pos, rcv_pos, srp, fmin, df, notes, None, meta, info, receive=(rcv_vel, rcv_delay),
                         troposphere=td)
@@ -2253,7 +2277,7 @@ def _read_palsar(scene, meta=False, height=None, band_margin=1.0, block=512, tro
                 for r in (sr0[[0, -1]], sr0[[0, -1]] + n_far * dr)]
     corners = np.stack([near_far[0][0], near_far[1][0], near_far[1][1], near_far[0][1]])
     info = dict(tx_time=ut, rcv_time=ut + tau_ref, pulses=(lo, hi), polarization=pol, channel=pol, channel_index=0,
-                mode='SCANSAR' if scansar else 'STRIPMAP', start=f'{y:04d}-{mo:02d}-{d:02d}T00:00:00 + {ut[0]:.6f} s',
+                mode='SCANSAR' if scansar else 'STRIPMAP', **_first_pulse(f'{y:04d}-{mo:02d}-{d:02d}', ut[0]),
                 collector=lead['mission'] or 'ALOS', core_name=lead['scene_id'])
     if entry is not None:
         info.update(burst=entry, slant_range=(float(sr0[0]), float(sr0[0] + n_far * dr)), tx_velocity=None)
@@ -2522,7 +2546,7 @@ def read_ers(path, *, meta=False, height=None, band_margin=1.0, block=1024, trop
     corners = np.stack([near_far[0][0], near_far[1][0], near_far[1][1], near_far[0][1]])
     y, mo, d = lead['sv_day']
     info = dict(tx_time=tx_time, rcv_time=tx_time + tau_ref, pulses=(lo, hi), polarization='VV', channel='VV', channel_index=0,
-                mode='STRIPMAP', start=f'{y:04d}-{mo:02d}-{d:02d}T00:00:00 + {tx_time[0]:.6f} s', collector=lead['mission'],
+                mode='STRIPMAP', **_first_pulse(f'{y:04d}-{mo:02d}-{d:02d}', tx_time[0]), collector=lead['mission'],
                 core_name=name.rsplit('.', 1)[0], doppler=fdc, prf=1.0 / pri, slant_range=(r0, r0 + n_far * dr))
     out = _assemble(S, tx_pos, rcv_pos, srp, fmin, df, notes, None, meta, info, receive=(rcv_vel, rcv_delay),
                     troposphere=td)
@@ -2900,7 +2924,7 @@ def read_sentinel1(path, *, polarization=None, meta=False, height=None, band_mar
     att = s1.attitude_from_packets(hdr)
     info = dict(tx_time=tx_time, rcv_time=tx_time + tau_ref, pulses=(int(echo[0]), int(echo[-1]) + 1), polarization=pol, channel=pol,
                 attitude=(att[0], att[1]) if len(att[0]) else None,
-                channel_index=0, mode='TOPS' if tops else 'STRIPMAP', start=f'GPS {tx_time[0]:.6f} s', collector=base.split('-')[0].upper(),
+                channel_index=0, mode='TOPS' if tops else 'STRIPMAP', **_first_pulse('GPS', tx_time[0]), collector=base.split('-')[0].upper(),
                 core_name=base.rsplit('.', 1)[0])
     info['orbit'] = (ot, op, ov)                   # the state vectors used (GPS seconds, ECF), for zero-Doppler geometry
     if binfo is not None:
@@ -3113,7 +3137,7 @@ def _read_radarsat1(path, *, meta=False, height=None, band_margin=1.0, block=102
     corners = np.stack([near_far[0][0], near_far[1][0], near_far[1][1], near_far[0][1]])
     y, mo, d = lead['sv_day']
     info = dict(tx_time=tx_time, rcv_time=tx_time + tau_ref, pulses=(lo, hi), polarization='HH', channel='HH', channel_index=0,
-                mode='STRIPMAP', start=f'{y:04d}-{mo:02d}-{d:02d}T00:00:00 + {tx_time[0]:.6f} s', collector='RADARSAT-1',
+                mode='STRIPMAP', **_first_pulse(f'{y:04d}-{mo:02d}-{d:02d}', tx_time[0]), collector='RADARSAT-1',
                 core_name=name.rsplit('.', 1)[0], doppler=fdc, prf=1.0 / pri, beam=bname, rank=rank, chirp_rate=rate, pulse_length=T,
                 slant_range=(r0, r0 + n_far * dr))
     out = _assemble(S, tx_pos, rcv_pos, srp, fmin, df, notes, None, meta, info, receive=(rcv_vel, rcv_delay),
