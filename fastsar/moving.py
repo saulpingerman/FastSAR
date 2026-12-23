@@ -1261,7 +1261,7 @@ def _range_area(g, bm, b, opt, step=50.0, limit=30e3):
         raise ValueError(f'area={area!r}: the file describes no antenna pattern, so the signal has no edge '
                          "to follow; only area='tasked' can be processed")
     if rad.pointing is None:                                         # the data contradict the antenna block
-        raise ValueError(rgiqe._untrusted(area))
+        raise ValueError(rgiqe._untrusted(area, rad))
     level = 10 * np.log10(rad._nesz_ref(bw[n0], ns[n0]))
     rads = [rad if n == n0 else rgiqe.Radiometry(opt['cphd'], g['meta'], pulses=span(n), nesz_db=level, adopt=rad,
                                                  **kw) for n in range(_LINES)]

@@ -248,11 +248,12 @@ the one-way pattern. Of the 902 files of processor 2.59 on, 4 are more than one 
 
 The offset lies along the track: about 0.069 in direction cosine (4 degrees, 11 radii) on the spotlights and 0.14 on the
 sliding spotlights. One shift in time per file puts the boresight on the reference point through the whole aperture, to
-half a radius on 177 of the 202, and on 170 of the 175 files where it can be compared that shift is, within a
-second, the time from the start in the file's core name to its first pulse. So the antenna's axis polynomials appear to
-count from the scheduled start, and the pulses from the first pulse. CPHD gives both one origin, and the files state
-the scheduled start to whole seconds only, so FastSAR does not correct the block. `rgiqe.Radiometry` looks for the beam
-in the data and points the pattern at the scene reference point where the beam shows there, else uses no pattern
+half a radius on 177 of the 202, and on 170 of the 175 files where it can be compared that shift is, within a second,
+the time from the start in the file's core name to its first pulse. So the antenna's axis polynomials appear to count
+from the scheduled start, and the pulses from the first pulse. CPHD gives both one origin, and the files state the
+scheduled start to whole seconds only, so FastSAR does not correct the block. `rgiqe.Radiometry` finds no beam where
+such a file points the pattern and uses none. The data seldom settle where the beam is instead: of 35 older spotlights
+checked, 10 showed it within 0.4 radii of the scene reference point, 13 farther from it and 12 not at all
 ([product-options.md](product-options.md#the-antenna-patterns-pointing)). Only the quality areas and the predicted
 RNIIRS depend on it: no Capella file of the archive states a reference level, so no SICD made from one carries scale
 factors, and the images do not use the block unless it agrees with the reference points.

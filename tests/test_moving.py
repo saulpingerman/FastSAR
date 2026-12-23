@@ -836,7 +836,7 @@ def test_a_beam_that_turns_is_not_checked():
     ahead = rgiqe.Radiometry('ahead.cphd', meta, pulses=(400, 2000), nesz_db=-20.0, history=col['S'][400:2000])
     assert ahead.pointing is None and ahead.footprint['status'] == 'unchecked' and 'turns by' in ahead.footprint['reason']
     assert sum('degrees from the scene reference point' in n and 'no trusted antenna pattern' in n for n in ahead.notes) == 1
-    with pytest.raises(ValueError, match='points off the scene'):
+    with pytest.raises(ValueError, match="degrees off the scene reference point.*Process area='tasked'"):
         fastsar.process_cphd('ahead.cphd', backend='cpu', extent=EXT, area='black', nesz_db=-20.0, autofocus=False)
     straight = antenna_strip('straight.cphd', 95.0, 120.0)
     _, m2 = io.read_cphd('straight.cphd', meta=True)
