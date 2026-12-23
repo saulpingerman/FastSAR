@@ -17,34 +17,40 @@ phase correction.
 The TPU kernels fuse rotation and decimation and run the final stage on the matrix units; the CUDA kernels use
 shared-memory filters and run the final stage on the tensor cores (float16, and float32 as three bfloat16 products on
 compute capability 8.0 and later). CUDA and C++ use float64 geometry at every level and their float32 images agree to
-about -87 dB; the JAX program and the TPU kernels compute the last level's geometry in float32.
+about -87 dB where both take the same history (on small grids CUDA gates it in range by default:
+[precision.md](precision.md#the-backends-against-each-other)); the JAX program and the TPU kernels compute the last
+level's geometry in float32.
 
 ### Tile size and range
 
 The final stage models each tile with a plane wave plus an aperture-mean curvature term. The residual grows as the
-square of the tile size and falls with range. With `T='auto'` the error of each tile size is predicted from the geometry; the larger of 32 and 16 that meets `target_db` (default -40 dB) is used, with a warning when neither does
-(`ImageFormer.predicted_error_db`). Spaceborne collections keep T=32 (16 on ARM CPUs, whose four-lane vectors make the 32-pixel final stage the
-slower one); CUDA float16 always uses 32. Test results
+square of the tile size and falls with range. With `T='auto'` the error of each tile size is predicted from the
+geometry; the larger of 32 and 16 that meets `target_db` (default -40 dB) is used, with a warning when neither does
+(`ImageFormer.predicted_error_db`). Spaceborne collections keep T=32 (16 on ARM CPUs, whose four-lane vectors make the
+32-pixel final stage the slower one); CUDA float16 always uses 32. Test results
 (`tests/test_accuracy.py`, 128 by 128 pixels of 0.5 m): at 1 km, T=16 gives -34.8 dB (T=32: -22.5 dB); at 4 km,
 T=16 gives -47.0 dB (T=32: -35.7 dB); at 16 km, T=32 gives -47.7 dB. The prediction is within 1.3 dB of these. At
 600 km both tile sizes give about -63 dB, set by errors other than the tile model.
 
 ## Exact backprojection
 
-`ExactFormer` forms an exact backprojection on the `form_image` grid. The window, the pixel tiles with their centers, and the range bins each pulse can reach depend only on the geometry and are computed when the former is built (from the
-grid's nearest point to the antenna, by projection onto the plane, to its farthest corner). Each pixel's range is
-its tile center's, in float64 once per tile and pulse, plus a third-order expansion in its offset `d` from the
-center: with `u` the unit vector from the antenna to the center, `r` their distance, `du = d.u` and
-`D2 = |d|^2 - du^2`, `|w + d| - |w| = du + D2 / (2 r) - du D2 / (2 r^2)`; no division or square root is evaluated
-per pixel. The next term is at most `h^4 / (8 r^3)` for a tile of half-diagonal `h`. Each former takes the largest
-tile (32 by 32 down to 4 by 4 pixels on the CPU, 8 by 8 on CUDA) whose bound `h^4 / (2 r^3)`, with `r` the smallest
-pixel-to-antenna distance, stays below 3e-4 rad of phase at the highest frequency, and warns when none does. Orbital
-collections keep 32 by 32 tiles; at X band with 1 m pixels, ranges of 1 to 2 km take 8 by 8 tiles. On simulated 128 by 128 pixel scenes (cubic at 4 times, against a float64 backprojection at 64 times oversampling) the error was -67 to -68 dB from 0.5 to 20 km and at 600 km. Range profiles are kept only over the reachable bins and read with cubic
-Lagrange interpolation at `upsample=8` (default) or linear interpolation at `upsample=8`. On the Umbra Panama
-collection cubic interpolation measures -67.4 dB against the float64 reference (that reference's own accuracy:
-against a 64 times float64 truth the regions are -77.5 to -81.7 dB), and linear -56.9 dB (`tests/test_exact.py` checks -65 and -52 dB on simulated scenes at 20 and 600 km).
-The CUDA and C++ kernels implement this; on TPU, `ExactFormer` runs `backproject`'s JAX program with linear interpolation, at
-four times the cubic oversampling (`upsample=32` for the default 8; linear keeps its own).
+`ExactFormer` forms an exact backprojection on the `form_image` grid. The window, the pixel tiles with their centers,
+and the range bins each pulse can reach depend only on the geometry and are computed when the former is built (from the
+grid's nearest point to the antenna, by projection onto the plane, to its farthest corner). Each pixel's range is its
+tile center's, in float64 once per tile and pulse, plus a third-order expansion in its offset `d` from the center: with
+`u` the unit vector from the antenna to the center, `r` their distance, `du = d.u` and `D2 = |d|^2 - du^2`,
+`|w + d| - |w| = du + D2 / (2 r) - du D2 / (2 r^2)`; no division or square root is evaluated per pixel. The next term is
+at most `h^4 / (8 r^3)` for a tile of half-diagonal `h`. Each former takes the largest tile (32 by 32 down to 4 by 4
+pixels on the CPU, 8 by 8 on CUDA) whose bound `h^4 / (2 r^3)`, with `r` the smallest pixel-to-antenna distance, stays
+below 3e-4 rad of phase at the highest frequency, and warns when none does. Orbital collections keep 32 by 32 tiles; at
+X band with 1 m pixels, ranges of 1 to 2 km take 8 by 8 tiles. On simulated 128 by 128 pixel scenes (cubic at 4 times,
+against a float64 backprojection at 64 times oversampling) the error was -67 to -68 dB from 0.5 to 20 km and at 600 km.
+Range profiles are kept only over the reachable bins and read with cubic Lagrange interpolation at `upsample=8`
+(default) or linear interpolation at `upsample=8`. On the Umbra Panama collection cubic interpolation measures -67.4 dB
+against the float64 reference (that reference's own accuracy: against a 64 times float64 truth the regions are -77.5 to
+-81.7 dB), and linear -56.9 dB (`tests/test_exact.py` checks -65 and -52 dB on simulated scenes at 20 and 600 km). The
+CUDA and C++ kernels implement this; on TPU, `ExactFormer` runs `backproject`'s JAX program with linear interpolation,
+at four times the cubic oversampling (`upsample=32` for the default 8; linear keeps its own).
 
 `backproject` forms the image at any points, such as `plane_points(...)` on a DEM; `rcv` makes it bistatic (`ant` is
 then the transmitter) and `ref` handles a moving reference point. Its cost is pulses times points. Each pulse is
@@ -83,18 +89,19 @@ gate's far edge, so what an edge passes wraps to beyond the picture's opposite e
 backprojection shows of it, its sidelobes, to 3 dB; beyond the gates that is less than -50 dB of its peak, where a
 fold would add 0 dB. A scatterer inside a gate's edge leaves its near sidelobes in the far half of the picture,
 50 dB below its peak with the Taylor window (`tests/test_pfa_paths.py`). In the stages `pfa_guard` sets the
-image's scale, as it set the program's, and nothing else. The polar raster is taken about the grid's range axis `e2`, which must point along the mid-aperture line of
-sight in the image plane (the vendors' image grids do, whatever the squint of the collection); a grid rotated from it
-degrades quickly (15 degrees on a squinted Umbra spotlight gave -5 dB against backprojection where the aligned grid
-gave -27 dB) and FastSAR warns beyond 2 degrees. Backprojection takes any grid. FastSAR also warns
-(`DataWarning`) where the azimuth extent formed at once, the grid or a tile's window, exceeds the pulse train's
-unambiguous azimuth extent (the wavelength times the range over twice the pulse spacing, at the band's top): one
-polar-format picture then wraps its azimuth edges onto each other (the North Dakota spotlight of
+image's scale, as it set the program's, and nothing else. The polar raster is taken about the grid's range axis `e2`,
+which must point along the mid-aperture line of sight in the image plane (the vendors' image grids do, whatever the
+squint of the collection); a grid rotated from it degrades quickly (15 degrees on a squinted Umbra spotlight gave -5 dB
+against backprojection where the aligned grid gave -27 dB) and FastSAR warns beyond 2 degrees. Backprojection takes any
+grid. FastSAR also warns (`DataWarning`) where the azimuth extent formed at once, the grid or a tile's window, exceeds
+the pulse train's unambiguous azimuth extent (the wavelength times the range over twice the pulse spacing, at the band's
+top): one polar-format picture then wraps its azimuth edges onto each other (the North Dakota spotlight of
 [precision.md](precision.md#polar-format-with-subimages): 5.0 km tasked against 4.4 km, its outer ring at -6 dB),
-which tiles narrower than the extent, a smaller grid or backprojection avoid. The planar-wavefront assumption displaces scatterers away from the center: on Panama by up to 18 pixels in
-azimuth and 12 in range at the corners. FastSAR removes the displacement predicted from the geometry by a final
-resampling. The error is then -33.7 dB on Panama (Melbourne -35.3 dB, Iowa -37.6 dB). It grows by 13 to 17 dB from
-the inner to the outer ring around the scene center; the factorized image's error stays level:
+which tiles narrower than the extent, a smaller grid or backprojection avoid. The planar-wavefront assumption displaces
+scatterers away from the center: on Panama by up to 18 pixels in azimuth and 12 in range at the corners. FastSAR removes
+the displacement predicted from the geometry by a final resampling. The error is then -33.7 dB on Panama (Melbourne
+-35.3 dB, Iowa -37.6 dB). It grows by 13 to 17 dB from the inner to the outer ring around the scene center; the
+factorized image's error stays level:
 
 ![Error of polar format and factorized backprojection in four rings around the scene center](images/rings.png)
 
@@ -133,7 +140,9 @@ broadside and near, where the residual's two quadratic terms have opposite signs
 1 m resolution seen from 2.5 km are at -48 dB and the middle of its edges at -36 dB (a scatterer there, formed alone
 by one tile: -36.6 dB against exact backprojection). Of the layouts, `'auto'` takes those whose windows lie within
 the pulse train's unambiguous azimuth extent, where any do. Panama gets 5 by 3 tiles, the tasked 5 km of the North
-Dakota spotlight 5 by 2, and the release checks' grids of 1,024 pixels on Umbra and 2,048 on Capella one tile.
+Dakota spotlight 5 by 2, and the release checks' grids of 1,024 pixels on Umbra and 2,048 on Capella one tile. The rule
+weighs curvature alone, not what bright targets beyond the window leave: for ships over open sea use factorized
+backprojection ([precision.md](precision.md#polar-format-with-subimages)).
 
 `pfa_read` chooses the read at the apparent positions, and with `pfa_subimages` it is an 8-tap Kaiser-windowed
 sinc (beta 6) on the padding of 2. Over the band that padding leaves the image (at most half the padded period),

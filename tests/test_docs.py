@@ -67,6 +67,9 @@ STANDINS = {
               [("'umbra_CPHD.cphd'", "'scene_CPHD.cphd'"), ("'umbra_SICD.nitf'", "'scene_SICD.nitf'")]),
     'former': ('an ImageFormer of the scene\'s collection', "col = fastsar.io.read_cphd('scene_CPHD.cphd', "
                "sicd='scene_SICD.nitf')", []),
+    'uneven-orbit': ('range-compressed echoes, antenna positions and measured pulse times of a collection whose pulse '
+                     'interval changes partway', "from docs_data import uneven_orbit\n"
+                     "echoes, p, ant, meta, _ = uneven_orbit()", []),
     'orbit': ('range-compressed echoes of the airborne simulation and its track in 3-D, at 3 km above the scene',
               "from fastsar import stripmap as sm\np = sm.make_params(swath=300.0)\n"
               "echoes = sm.range_compress(sm.simulate(p, [[0.0, p.r0], [5.0, p.r0 + 60.0]]), p, rwin='taylor')\n"
@@ -143,3 +146,29 @@ def test_page(page, files, tmp_path, monkeypatch, jax_cpu):
                 raise AssertionError(f'{where}' + (f' (stand-in {name}: {STANDINS[name][0]})' if name else '') +
                                      f': {type(e).__name__}: {e}\n{code}') from e
         print(f'\n  {where}' + (f' [{name}]' if name else '') + f': {time.perf_counter() - t:.1f} s', end='')
+
+
+def test_uneven_pulses_example():
+    """stripmap-burst.md's resampling example does what the page says: focus_orbit's image of its echoes and antenna
+    positions is close to backprojection at the pulses' measured times, where the pulses as they are, and the example
+    given p.eta for their times (even by construction), are not."""
+    from fastsar import stripmap as sm
+    code, = [c for _, name, c in ALL[os.path.join('docs', 'stripmap-burst.md')] if name == 'uneven-orbit']
+    assert code.count("meta['tx_time']") == 1
+
+    def error(code):
+        echoes, p, ant, meta, true = docs_data.uneven_orbit()
+        ns = dict(np=np, fastsar=fastsar, echoes=echoes, p=p, ant=ant, meta=meta)
+        exec(compile(code, 'the example', 'exec'), ns)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', fastsar.FastSARWarning)          # (the uneven trains')
+            res = sm.focus_orbit(ns['echoes'], ns['p'], ns['ant'], compressed=True, awin='hann', backend='cpu')
+        i, j = np.argmin(np.abs(res['eta'])), np.argmin(np.abs(res['r'] - p.r0))
+        rows, cols = np.arange(i - 16, i + 16), np.arange(j - 16, j + 16)
+        x = np.asarray(res['image'][np.ix_(rows, cols)], np.complex128)
+        ref = sm.backproject(echoes, true, p.v * res['eta'][rows][:, None], res['r'][cols][None, :], compressed=True, awin='hann')
+        g = np.vdot(x, ref) / np.vdot(x, x)
+        return float(10 * np.log10(np.sum(np.abs(g * x - ref) ** 2) / np.sum(np.abs(ref) ** 2)))
+    good, asis, stand_in = error(code), error(''), error(code.replace("meta['tx_time']", 'p.eta'))
+    print(f'\n  the example {good:.1f} dB, the pulses as they are {asis:.1f} dB, with p.eta for the times {stand_in:.1f} dB')
+    assert good < -45 and asis > good + 20 and stand_in > good + 20

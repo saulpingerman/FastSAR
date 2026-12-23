@@ -76,6 +76,11 @@ was published on PyPI.
   seen from 2.5 km -26.3 to -40.0 dB; a scatterer at the center of a collection of 580 pulses of 580 samples -44.7
   to -70.9 dB. A scatterer just beyond a gate now leaves its sidelobes in the picture as exact backprojection has
   them (-48.9 dB of its peak against -49.5 dB; 0.5.0 -52.7 dB). The quick look keeps 0.5.0's raster and polynomial.
+- Documentation: precision.md no longer says that the default images of `cuda` and `cpu` always agree to rounding: on
+  small grids `cuda` gates the history in range, and they differ by -56.4 to -62.2 dB (-90 dB or better with
+  `range_gate=True` on both), as in 0.5.0. It gives the factorized former's accuracy on a sea scene (-58.1 to -62.2 dB)
+  and polar format's limit there. real-data.md lists which Capella images keep the troposphere delay the file states
+  and which have it removed, where it had said that they all keep it.
 - Documentation: the checks against vendors' own products that predated 0.4.0 were measured again at 0.5.0's code, on
   the files they were first made on ([real-data.md](docs/real-data.md)). The correlation of `form_cphd`'s images
   with Umbra's and Capella's SICDs holds with the troposphere delay the files state kept (`troposphere=False`), as

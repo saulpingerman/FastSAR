@@ -24,7 +24,8 @@ the ellipsoid normal, with its origin at the (mid-aperture) scene reference poin
   need `io.sicd_points` and `backproject` ([processing-chain.md](processing-chain.md#2-form))
 - the troposphere delay at the scene reference point, removed by default when the file gives a nonzero delay
   (`troposphere=False` keeps it). Umbra's SICD images keep it, and so does Capella's image of the 2024 spotlight
-  below, while a Capella stripmap of the 0.1.1 checks removed it; with the default, FastSAR's image of a file whose
+  below, while a Capella stripmap of the 0.1.1 checks removed it (Capella's stripmaps and sliding spotlights differ by
+  file: [below](#capellas-images-and-the-stated-delay)); with the default, FastSAR's image of a file whose
   vendor image keeps the delay lies nearer the radar than the vendor's by the delay (3.8 m of slant range on the
   Umbra Panama collection, 2.0 m on that Capella spotlight). ICEYE's files give no delay
   (`TDTropoSRP` is zero) while ICEYE's images include the correction, so an uncorrected image lies about 6 m in
@@ -44,11 +45,11 @@ the ellipsoid normal, with its origin at the (mid-aperture) scene reference poin
   on a device converts such a file on the host, and says so
 - the range window: frequency samples df apart hold one period c / (2 df) of slant range, and repeat it beyond.
   `read_cphd` takes the period about each pulse's scene reference point (`meta['range_window']` and
-  `meta['range_period']`: its center and width; `io.range_window`), and `form_cphd` leaves the pixels beyond it zero, with a note, where a grid is wider
-  than the file's samples reach. The delay window a file states (TOA1 to TOA2) does not place the period:
-  Umbra's files and Capella's spotlights state a window about the reference point, ICEYE's one that starts at
-  it, a Capella stripmap's drifts past it, and the images of all of them lie about the reference point. A stated
-  window wider than the period is reported with a warning. A time-of-arrival file's vectors are the delays they
+  `meta['range_period']`: its center and width; `io.range_window`), and `form_cphd` leaves the pixels beyond it zero,
+  with a note, where a grid is wider than the file's samples reach. The delay window a file states (TOA1 to TOA2) does
+  not place the period: Umbra's files and Capella's spotlights state a window about the reference point, ICEYE's one
+  that starts at it, a Capella stripmap's drifts past it, and the images of all of them lie about the reference point. A
+  stated window wider than the period is reported with a warning. A time-of-arrival file's vectors are the delays they
   hold, so its period lies where `SC0` puts their first sample, about the reference point or not. `backproject`
   and `form_image` take the samples as periodic. The window has been checked on one real collection, the 2022
   Capella dynamic stripmap [below](#capella-dynamic-stripmap-of-2022), on which it was developed, and on
@@ -141,8 +142,9 @@ image by 3.8 m of slant range (11 of the SICD's range pixels), where the correla
 the Capella spotlight's by 2.0 m (8 pixels), where they fall to 0.044 and 0.081 without the SICD and 0.238 and 0.449
 with it. The two stripmaps state no delay.
 
-Amplitude correlation is limited by speckle where the two processors' windows or azimuth bands differ; the averaged intensity is the better indicator of common structure. The 2022 dynamic stripmap (Capella's name for sliding
-spotlight) is the collection [below](#capella-dynamic-stripmap-of-2022), measured there over its whole scene.
+Amplitude correlation is limited by speckle where the two processors' windows or azimuth bands differ; the averaged
+intensity is the better indicator of common structure. The 2022 dynamic stripmap (Capella's name for sliding spotlight)
+is the collection [below](#capella-dynamic-stripmap-of-2022), measured there over its whole scene.
 
 ## Umbra spotlight
 
@@ -195,7 +197,8 @@ Two Capella Open Data collections were compared with the vendor's SICD:
 
 - Stripmap (2021-11-12, 39,898 pulses of 6,003 samples, scene reference point moving 27.5 km):
   [`examples/form_capella_stripmap.py`](../examples/form_capella_stripmap.py) forms a 512 by 512 crop of the
-  vendor's range / zero-Doppler grid by the patch mosaic (165 patches of about 10,300 pulses). The amplitude images correlate at 0.993.
+  vendor's range / zero-Doppler grid by the patch mosaic (165 patches of about 10,300 pulses). The amplitude images
+  correlate at 0.993.
 - Spotlight (2024-10-04, 74,203 pulses of 17,282 samples): exact backprojection onto the vendor's pixels correlates
   with the vendor's polar-format image at 0.78 at the scene center and 0.54 off center, where the vendor's image
   carries the polar-format distortion, with the troposphere delay the file states kept (`troposphere=False`), as
@@ -273,8 +276,8 @@ pulse holds one period c / (2 df) = 1,311 m of slant range, which is 6,561 sampl
 the compressed echo cut to that window about the scene reference point before the transform to frequency. The
 file's own delay window (TOA1 to TOA2) reads 4.1 to 7.1 km beyond the reference point, a length the samples
 cannot hold, and `read_cphd` reports it. Against the vendor's SICD, FastSAR's image matches where the slant range
-is within 656 m of the reference point's (half the period; the edges were located within 25 m of it) and nowhere else. Up to
-0.3.1 the rest of the grid showed the same 1,311 m again, a period away and out of focus; the scene the vendor
+is within 656 m of the reference point's (half the period; the edges were located within 25 m of it) and nowhere else.
+Up to 0.3.1 the rest of the grid showed the same 1,311 m again, a period away and out of focus; the scene the vendor
 imaged there is not in the file. `form_cphd` now leaves those pixels zero (45% of the vendor's footprint) and
 says so.
 
@@ -306,13 +309,37 @@ spotlight and a sliding spotlight). The remaining 0.2 m in slant range and the 0
 not explained. A SICD of this collection now states the part the samples hold as its `ValidData` polygon (in pixels
 and in latitude and longitude), as every SICD whose image has pixels left 0 does.
 
+### Capella's images and the stated delay
+
 Against Capella's own images, FastSAR's images of Capella moving beams lie within 5 m in the median over a scene
-when the troposphere delay the file states is kept (`troposphere=False`), as Capella's images evidently keep it:
-the two held-out moving beams of the 0.5.0 release checks lie 0.08 and 0.11 m along the track and 1.9 and 4.3 m
-across it from Capella's images. FastSAR's default (`troposphere='auto'`) removes the delay the file states, which
-moves the image across the track by the delay's projection on the ground, so the 5 m does not hold by default
-where that projection is large. A 2024 stripmap whose file states 16.06 ns (2.41 m of slant range) at 71.9 degrees
-of grazing lies 7.6 m across the track from Capella's image with the default (7.75 m predicted), as it did in
+when the troposphere delay the file states is kept (`troposphere=False`), except on one stripmap of processor 2.50.2,
+where that puts them 5.77 m off and the default 0.75 m. Capella's images do not all treat the delay alike. Offsets
+across the track, as absolute medians (m), on the stripmaps (SM) and sliding spotlights (SS) with a stated delay:
+
+| Capella processor | Collection | Delay removed (the default) | Delay kept | Closer with the delay |
+|---|---|---|---|---|
+| 2.49.0 | SS, 2023-06-27 | 4.36 | 0.5 (computed) | kept |
+| 2.50.0 | SM, 2023-11-08 | 0.39 | 4.5 (computed) | removed |
+| 2.50.0 | SM, 2023-11-09 | 0.21 | 4.1 (computed) | removed |
+| 2.50.2 | SM, 2023-11-18 | 0.75 | 5.77 | removed |
+| 2.56.5 | SS, 2024-04-05 | 4.04 | 0.7 (computed) | kept |
+| 2.57.4 | SM, 2024-05-25 | 2.63 | 1.7 (computed) | kept |
+| 2.57.4 | SM, 2024-06-07 | 2.44 | 2.1 (computed) | kept |
+| 2.57.4 | SM, 2024-06-12 | 2.26 | 1.8 (computed) | kept |
+| 2.60.3 | SS, 2024-09-07 | 2.68 | 2.04 | kept |
+| 2.61.0 | SM, 2024-09-23 | 7.64 | 0.13 | kept |
+| 2.63.2 | SM, 2024-11-15 | 4.64 | 2.70 | kept |
+| 2.64.3 | SM, 2024-12-15 | 2.45 | 1.24 | kept |
+
+The offsets with the delay removed are measured. Those marked computed are the measured one moved by the stated delay's
+projection on the ground, not a second image. To overlay an image on Capella's, form it both ways and keep the one that
+lies closer; the file does not say which its image follows.
+
+Two more held-out moving beams, of the 0.5.0 release checks, lie 0.08 and 0.11 m along the track and 1.9 and 4.3 m
+across it from Capella's images with the delay kept. FastSAR's default (`troposphere='auto'`) removes the delay the
+file states, which moves the image across the track by the delay's projection on the ground, so the 5 m does not hold by
+default where that projection is large. A 2024 stripmap whose file states 16.06 ns (2.41 m of slant range) at 71.9
+degrees of grazing lies 7.6 m across the track from Capella's image with the default (7.75 m predicted), as it did in
 0.4.1. With the default, the four held-out stripmaps and sliding spotlights of the 0.4.1 release checks lay 0.04
 to 0.12 m along the track and 0.01 to 4.4 m across it, constant over each scene to 0.15 to 0.3 m.
 
@@ -332,11 +359,12 @@ The sample grid. The file states an SC0 (9.41875 GHz) with which its band (FX1 t
 lie on its samples: FX1 falls 4,451 samples before the first of 38,784, and the samples hold the 1.2 GHz in the
 middle of the array. `read_cphd` takes the grid with the stated band's middle on the middle sample (first sample
 8.84690 GHz), warns, and checks the band the samples hold (`io.band_on_grid`), and `quicklook` plans its cut on
-that grid (samples 18,848 to 19,917, about the band's middle); up to 0.3.1 both took SC0 as stated, 572 MHz high. A scatterer's range comes from the slope of the phase over the samples, which SC0 does not enter,
-and its cross-range from the phase itself, in proportion to the frequency, so the image was in focus at the scene
-reference point alone: on the lattice its coherence with the vendor's image was 0.006 (the median; 0.025 at
-most), and 22 of the 25 chips showed no correlation peak at all. With the grid in place every chip matches, and
-the two images keep one scale along the track to 1 part in 100,000.
+that grid (samples 18,848 to 19,917, about the band's middle); up to 0.3.1 both took SC0 as stated, 572 MHz high. A
+scatterer's range comes from the slope of the phase over the samples, which SC0 does not enter, and its cross-range from
+the phase itself, in proportion to the frequency, so the image was in focus at the scene reference point alone: on the
+lattice its coherence with the vendor's image was 0.006 (the median; 0.025 at most), and 22 of the 25 chips showed no
+correlation peak at all. With the grid in place every chip matches, and the two images keep one scale along the track to
+1 part in 100,000.
 
 The troposphere. The file gives no delay (`TDTropoSRP` is zero) and ICEYE's image includes the correction:
 the modeled delay brings the image from 6.0 m of the vendor's in ground range to 0.3 m at the scene center. Since
@@ -448,25 +476,25 @@ Doppler, now the one about the beam's center: a window of pulses about a target'
 already passed it, keeps only the part of its echoes inside that band, so a window for a target should hold its beam
 center (about 3,800 pulses before its zero Doppler at Rosamond in 2026).
 
-Each pixel's troposphere. The raw readers (`read_nisar`, `read_palsar`, `read_ers`, `read_sentinel1`) remove the standard atmosphere's delay (`troposphere='model'`) of each pulse's reference point,
-at mid swath and at the read's `height`, from every range bin of the pulse. A pixel at another range sees the
-atmosphere at another elevation, and one on higher ground has less of it above; up to 0.5.0 such pixels kept the
-difference. Since 1.0 the readers record the delay they removed (`meta['troposphere']`) and the formers take each
-pixel's own instead: `backproject(troposphere=)` for each point (on `cuda` and `jax` for each block of 256 points,
-at its center and with its first-order change across the block, on the device), `form_cphd` for each mosaic patch at its center,
-and `form_sentinel1` for each block of 256 pixels; `form_scansar`'s 50 m power product keeps the burst's. On the
-Rosamond reflectors (above) the per-pulse removal put the slant range at +3.648, +3.768 and +3.383 m with the
-reference at mid swath, at the reflectors' 938 km and at 1,040 km: right only at the reflectors' own range, and
-0.39 m apart. Each pixel's own delay gives +3.769 m for all three (-6.00 m across the track and +0.40 m along it,
-with 1.0's reader, the beam center included), 0.12 m short of JPL's RSLC (+3.888 m), where the mid-swath reference
-left 0.24 m. On the pass of 2026-12-12, in a window of 6,000 pulses about the beam, the three references gave
-+1.139, +1.251 and +0.889 m, and give +1.267 m for all three (JPL's RSLC: +1.367 m), -2.02 m across the track and
--0.49 m along it (JPL's: -0.45 m). On a PALSAR FBS scene of Rosamond (ALPSRP111180690, 2008-02-25; five reflectors
-facing the pass) the per-pulse removal put the reflectors at -4.110, -4.250 and -4.413 m of slant range with the
-reference 60 km before mid swath, at mid swath and 60 km beyond; each pixel's delay gives -4.235 m for all three.
-On look-alikes of every raw reader with scatterers across a 40 km swath, one of them 1,500 m above the others, the
-per-pulse removal left the high one 0.42 to 0.46 m too near, and 0.61 to 0.67 m with the reference 60 km away;
-each pixel's delay puts all of them within 1 cm of a twin look-alike without an atmosphere.
+Each pixel's troposphere. The raw readers (`read_nisar`, `read_palsar`, `read_ers`, `read_sentinel1`) remove the
+standard atmosphere's delay (`troposphere='model'`) of each pulse's reference point, at mid swath and at the read's
+`height`, from every range bin of the pulse. A pixel at another range sees the atmosphere at another elevation, and one
+on higher ground has less of it above; up to 0.5.0 such pixels kept the difference. Since 1.0 the readers record the
+delay they removed (`meta['troposphere']`) and the formers take each pixel's own instead: `backproject(troposphere=)`
+for each point (on `cuda` and `jax` for each block of 256 points, at its center and with its first-order change across
+the block, on the device), `form_cphd` for each mosaic patch at its center, and `form_sentinel1` for each block of 256
+pixels; `form_scansar`'s 50 m power product keeps the burst's. On the Rosamond reflectors (above) the per-pulse removal
+put the slant range at +3.648, +3.768 and +3.383 m with the reference at mid swath, at the reflectors' 938 km and at
+1,040 km: right only at the reflectors' own range, and 0.39 m apart. Each pixel's own delay gives +3.769 m for all three
+(-6.00 m across the track and +0.40 m along it, with 1.0's reader, the beam center included), 0.12 m short of JPL's RSLC
+(+3.888 m), where the mid-swath reference left 0.24 m. On the pass of 2026-12-12, in a window of 6,000 pulses about the
+beam, the three references gave +1.139, +1.251 and +0.889 m, and give +1.267 m for all three (JPL's RSLC: +1.367 m),
+-2.02 m across the track and -0.49 m along it (JPL's: -0.45 m). On a PALSAR FBS scene of Rosamond (ALPSRP111180690,
+2008-02-25; five reflectors facing the pass) the per-pulse removal put the reflectors at -4.110, -4.250 and -4.413 m of
+slant range with the reference 60 km before mid swath, at mid swath and 60 km beyond; each pixel's delay gives -4.235 m
+for all three. On look-alikes of every raw reader with scatterers across a 40 km swath, one of them 1,500 m above the
+others, the per-pulse removal left the high one 0.42 to 0.46 m too near, and 0.61 to 0.67 m with the reference 60 km
+away; each pixel's delay puts all of them within 1 cm of a twin look-alike without an atmosphere.
 
 ## ALOS PALSAR level 1.0
 
@@ -487,13 +515,13 @@ range, in the leader's cross-track terms: 79 to 82 Hz here) passes at its time, 
 range band is unweighted. Formed by exact backprojection on the points of JAXA's grid, FastSAR's image agrees with
 JAXA's in four 1024 by 1024 blocks across the swath at a block coherence of 0.945 to 0.953 (FBD HH), 0.878 to
 0.928 (FBD HV) and 0.889 to 0.939 (FBS), 0.70 to 0.75 in the block at the far edge of the swath (median of the four
-0.948, 0.888 and 0.900), and to 0.2 to 1.2 m in slant range. Along the track JAXA's images lie 15 to 18 m from FastSAR's. FastSAR places the thirteen
-reflectors that face the pass within 0.2 m of their survey along the track in both scenes. In slant range it places
-them +0.5 m (FBD) and -5.3 m (FBS) from the survey, as JAXA's images do to 0.5 m; the L-band ionosphere of the two
-dates (2.7 and 2.8 m one way, CODE's maps) is not removed. The FBS mode's ranges are thus about 8 m short once the
-ionosphere is accounted for, in JAXA's product and FastSAR's alike, an instrument delay that neither processor
-removes. Until 0.5.0 the reader timed each echo one pulse interval early, which put the reflectors 3.0 m behind
-their place along the track.
+0.948, 0.888 and 0.900), and to 0.2 to 1.2 m in slant range. Along the track JAXA's images lie 15 to 18 m from
+FastSAR's. FastSAR places the thirteen reflectors that face the pass within 0.2 m of their survey along the track in
+both scenes. In slant range it places them +0.5 m (FBD) and -5.3 m (FBS) from the survey, as JAXA's images do to 0.5 m;
+the L-band ionosphere of the two dates (2.7 and 2.8 m one way, CODE's maps) is not removed. The FBS mode's ranges are
+thus about 8 m short once the ionosphere is accounted for, in JAXA's product and FastSAR's alike, an instrument delay
+that neither processor removes. Until 0.5.0 the reader timed each echo one pulse interval early, which put the
+reflectors 3.0 m behind their place along the track.
 
 Along the track the reflectors' place depends on the scene's date more than on the processing. On the seven FBD and
 FBS scenes of Rosamond checked so far, the median of the reflectors facing the pass lay from -0.26 to +2.15 m from
@@ -642,11 +670,11 @@ within half a PRF of zero. That holds for the yaw-steered years. ERS-2 was pilot
 2000 and on none from 2001, and its centroid then often lies a PRF or more from zero: on seven frames of 2008 to
 2011 over Alaska it lay 1.1 to 2.5 kHz from zero, one PRF from the reader's estimate, every time. For such data
 the caller gives the centroid with its ambiguity (`doppler=`); at the wrong ambiguity the image forms some 5.7 km
-along the track from its place and blurred, and `doppler='auto'` on ERS-2 data from February 2000 on warns. The orbit is the leader's five state
-vectors in ESA's and ASF's products, which are a restituted or predicted orbit; `orbit=` takes better ones. CCRS's
-leader holds one vector, at the ascending node 40 minutes before the frame (labelled inertial, but Earth-fixed by
-its speed, without the time interval or hour angle the format provides for): the reader integrates the orbit from
-it (central gravity and J2) and warns that the result is only as good as that vector.
+along the track from its place and blurred, and `doppler='auto'` on ERS-2 data from February 2000 on warns. The orbit is
+the leader's five state vectors in ESA's and ASF's products, which are a restituted or predicted orbit; `orbit=` takes
+better ones. CCRS's leader holds one vector, at the ascending node 40 minutes before the frame (labelled inertial, but
+Earth-fixed by its speed, without the time interval or hour angle the format provides for): the reader integrates the
+orbit from it (central gravity and J2) and warns that the result is only as good as that vector.
 
 Checks. An ERS-2 frame over the Mojave (orbit 23027, frame 2907, 1999; ESA's flavor) was formed over a 30 km
 square, geocoded on the Copernicus 30 m DEM, and correlated in 45 tiles against an image simulated from the DEM:
@@ -684,13 +712,13 @@ frames not yet seen. ERS data: ESA 1999 and 2011, ASF 2008 to 2011.
 
 FastSAR 1.0 does not read RADARSAT-1 raw data: the reader (`io.read_radarsat1` in 0.4 and 0.5) has never read a real
 frame, so it left the public API at 1.0.0 and `io.read_collection` (and so `form_cphd`) refuses a RADARSAT-1 product
-with a `ValueError`. It stays in the package as an internal reader, described here for the record. It reads the raw signal product of RADARSAT-1 (RADARSAT-1 Data
-Products Specifications, RSI-GS-026, section 4.2) for the single-beam modes. The leader of a raw product says little; each line carries
-50 bytes of auxiliary data after its prefix, and the reader takes the radar's state from them: the beam, the ADC
-rate (the master oscillator over 4, 7 or 10), the PRF and receive window codes in units of six sample periods, the
-time stamp, the receiver's attenuation and whether the line carries the pulse replica. Every eighth line does,
-ahead of its echo, and its record is longer by the replica, so the reader walks the records by their own length
-fields. Samples are 4-bit two's complement I and Q, one per byte.
+with a `ValueError`. It stays in the package as an internal reader, described here for the record. It reads the raw
+signal product of RADARSAT-1 (RADARSAT-1 Data Products Specifications, RSI-GS-026, section 4.2) for the single-beam
+modes. The leader of a raw product says little; each line carries 50 bytes of auxiliary data after its prefix, and the
+reader takes the radar's state from them: the beam, the ADC rate (the master oscillator over 4, 7 or 10), the PRF and
+receive window codes in units of six sample periods, the time stamp, the receiver's attenuation and whether the line
+carries the pulse replica. Every eighth line does, ahead of its echo, and its record is longer by the replica, so the
+reader walks the records by their own length fields. Samples are 4-bit two's complement I and Q, one per byte.
 
 The lines are scaled by their attenuation, placed on the pulse train their time stamps give (missing lines stay
 zero), and range compressed with a linear FM pulse of the nominal 42 us whose rate is fitted to the file's
@@ -709,7 +737,8 @@ only since October 2026, and the Canadian archive (EODMS) produces CEOS raw prod
 The look-alike in the tests follows the format documents and the two public readers (ASF's MapReady, the
 programs of Cumming and Wong's CD), which disagree on a few points the X-band interface document would settle
 (the attenuation code above 31, the microsecond field, the pulse intervals of beam F3). The time stamp is taken
-as the time the line's window was sampled, as ERS's proved to be; that and the delay are unverified here. ScanSAR products are refused.
+as the time the line's window was sampled, as ERS's proved to be; that and the delay are unverified here. ScanSAR
+products are refused.
 
 ## Sentinel-1 Level-0
 
@@ -747,10 +776,10 @@ samples. On 16 IW and EW products of Sentinel-1A, 1C and 1D it gives ESA's annot
 `read_sentinel1(internal_delay=)` takes a value in seconds instead, 0 for none, or an ESA SLC annotation file for
 ESA's value. In every mode the reader also takes out ESA's SWST bias of the mission and adds a range calibration
 found against surveyed corner reflectors (`sentinel1.echo_delay_correction`, [sentinel1.md](sentinel1.md));
-stripmap takes them since 1.0, IW and EW bursts since 0.4.0. The packets' position records agree with ESA's precise orbit to 1.5 m rms (2.5 m
-at most) on the 2014 San Francisco stripmap datatake; `read_sentinel1(orbit=)` takes an ESA orbit file (AUX_POEORB
-or AUX_RESORB, `sentinel1.orbit_from_file`) or state vectors instead. The standard atmosphere's delay is removed by
-default (`troposphere=False` keeps it, as ESA's products do).
+stripmap takes them since 1.0, IW and EW bursts since 0.4.0. The packets' position records agree with ESA's precise
+orbit to 1.5 m rms (2.5 m at most) on the 2014 San Francisco stripmap datatake; `read_sentinel1(orbit=)` takes an ESA
+orbit file (AUX_POEORB or AUX_RESORB, `sentinel1.orbit_from_file`) or state vectors instead. The standard atmosphere's
+delay is removed by default (`troposphere=False` keeps it, as ESA's products do).
 
 Checked against ESA's SLC of the same datatake in the SLC's own coordinates (each SLC pixel's zero-Doppler time and
 slant range mapped to a ground point through ESA's annotation, our image formed on those points by exact

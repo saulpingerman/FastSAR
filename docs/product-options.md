@@ -212,10 +212,11 @@ both ways are closed forms (`planes.ground_to_slant`, `planes.slant_to_ground`).
 The resampling works on ground axes along the line of sight (`form_cphd(axes='los')`). After the carrier is
 removed (`planes.deramp`, exact at every pixel), the image's spectrum is a parallelogram whose extent across the
 line of sight is the azimuth band alone. Each line across the line of sight is then band limited, and a
-one-dimensional interpolation along it is exact even though the spectrum wraps along the other axis. `planes.to_slant` interpolates along that axis first, which leaves a spectrum that is a
-rectangle in azimuth and ground range, and then along the line of sight. Each pass oversamples by two with an FFT
-and applies an 8-tap Kaiser sinc from a table. `planes.sampling` gives the pixel spacings the ground image needs
-from the collection's own spectrum at points of the scene; `process_cphd` uses 0.96 of their reciprocal.
+one-dimensional interpolation along it is exact even though the spectrum wraps along the other axis. `planes.to_slant`
+interpolates along that axis first, which leaves a spectrum that is a rectangle in azimuth and ground range, and then
+along the line of sight. Each pass oversamples by two with an FFT and applies an 8-tap Kaiser sinc from a table.
+`planes.sampling` gives the pixel spacings the ground image needs from the collection's own spectrum at points of the
+scene; `process_cphd` uses 0.96 of their reciprocal.
 
 ### Forming on the ground, or on the slant plane and projecting
 
@@ -229,12 +230,12 @@ collections over their tasked areas, the slant grid being the rectangle that cov
 | Capella spotlight, 152 Mpx on the ground | 2.3 degrees, 33,073 pulses | 5.8 s | 12.9 s + 4.4 s | 0.45 |
 
 Direct formation is the cheaper one, for two reasons. The projection is a second pass over the image, and the
-slant rectangle that covers a ground rectangle is larger than it wherever the collection is squinted (2.3 times the pixels
-for the Umbra collection and 1.4 times for the Capella one). It is also the exact one. Backprojection onto a plane is exact for the points of that
-plane, and a ground scatterer is not on the slant plane: its range history equals that of its slant-plane image
-point only on a straight track. Over the Umbra aperture the difference is small. Over the longer Capella aperture
-the slant-formed image no longer matches the ground-formed one (the correlation of the two amplitude images, which
-ignores phase altogether, is 0.56). FastSAR therefore
+slant rectangle that covers a ground rectangle is larger than it wherever the collection is squinted (2.3 times the
+pixels for the Umbra collection and 1.4 times for the Capella one). It is also the exact one. Backprojection onto a
+plane is exact for the points of that plane, and a ground scatterer is not on the slant plane: its range history equals
+that of its slant-plane image point only on a straight track. Over the Umbra aperture the difference is small. Over the
+longer Capella aperture the slant-formed image no longer matches the ground-formed one (the correlation of the two
+amplitude images, which ignores phase altogether, is 0.56). FastSAR therefore
 forms on the ground plane always, and derives the slant-plane product from it by the range and range-rate map,
 which is exact at the center of aperture for any track.
 
@@ -281,7 +282,8 @@ positions, for reasons that are not errors of either.
 - The troposphere delay. `read_cphd` removes the delay the CPHD file states ([real-data.md](real-data.md)). Umbra's
   SICD images keep it, so the FastSAR image sits nearer by c times that delay over two: 1.2 m on a collection
   that states 8.1 ns, measured as a constant 4.6 rows against the vendor's image, and 0.07 pixel with
-  `troposphere=False`.
+  `troposphere=False`. Capella's images differ by file
+  ([real-data.md](real-data.md#capellas-images-and-the-stated-delay)).
 - The image formation geometry. Against one Capella spotlight SICD whose scene center point lies 590 m from the
   CPHD's scene reference point, the FastSAR image differs by an azimuth scale of 4e-4 to 6e-4 (3.6 m across a 7 km
   scene), which matches the ratio of the polar angle rates about the two points (5.4e-4). Synthetic point targets
@@ -1118,8 +1120,8 @@ the cosine-on-pedestal weighting that gives the least output. Main lobes keep th
 are removed where the spectrum is a rectangle sampled at an integer multiple of Nyquist. Two steps make it so.
 `weighting.keystone` drops, at each frequency, the pulses outside the azimuth band the lowest frequency reaches
 (the azimuth band of a pulse fan grows with frequency; 2.8% and 2.6% of the samples on the Umbra and Capella
-collections of the table above). The slant image is then resampled at exactly twice Nyquist of the rectangle that is left.
-The result is not band limited and not linear in the scene, so it suits detection and display. A SICD with
+collections of the table above). The slant image is then resampled at exactly twice Nyquist of the rectangle that is
+left. The result is not band limited and not linear in the scene, so it suits detection and display. A SICD with
 `weighting='sva'` is allowed on the slant plane and records the weighting as SVA.
 
 ## Moving-beam collections
@@ -1559,9 +1561,9 @@ set by its amount (the eighth reads -4.89, -1.89 and 8.13 rad at 2, 5 and 15 rad
 17.01 at their median), so the refusal stayed. The return is specular: in the four columns through it 86 to
 92% of its azimuth energy lies in one quarter of the band, its lower look is 8 to 54 times as bright as its
 upper one, and the 16 columns about it read -6.4 rad by themselves, where columns elsewhere whose peak is
-significant read 1.8 to 2.3 rad. Relief does not explain it. Under the cut the GLO-30 surface lies 132 m below the image plane (the scene
-reference point's height), which at -0.025 rad per meter of height in this geometry predicts +3.3 rad over the
-whole cut; within the cut the surface varies by +-7 m (5 to 95%), +-0.2 rad, and under the eighth set it lies
+significant read 1.8 to 2.3 rad. Relief does not explain it. Under the cut the GLO-30 surface lies 132 m below the image
+plane (the scene reference point's height), which at -0.025 rad per meter of height in this geometry predicts +3.3 rad
+over the whole cut; within the cut the surface varies by +-7 m (5 to 95%), +-0.2 rad, and under the eighth set it lies
 at the height of its neighbors. The estimate is now made again from the sets that agree (widths: the median
 over the 40 brightest compact points):
 
@@ -1645,8 +1647,8 @@ default. A uint8 image is taken as display values already.
 
 `write_sidd(path, out, *, remap='nrl', remap_args=None, valid=None, shadows_down=True, version=3,
 product_name=None, classification='UNCLASSIFIED', sicd=None)` writes those pixels as a MONO8I SIDD
-and returns the SIDD metadata (a light object over the XML, with attribute access by the SIDD's element names). It takes products on the
-ground plane and on the slant plane ([below](#the-slant-plane-sidd)). The metadata are:
+and returns the SIDD metadata (a light object over the XML, with attribute access by the SIDD's element names). It takes
+products on the ground plane and on the slant plane ([below](#the-slant-plane-sidd)). The metadata are:
 
 - Measurement: a plane projection (reference point at the center pixel, sample spacings, row and column unit
   vectors in ECF), the aperture position polynomial and one center-of-aperture time, so the SIDD's own projection
@@ -1657,8 +1659,8 @@ ground plane and on the slant plane ([below](#the-slant-plane-sidd)). The metada
   otherwise UP, LEFT, RIGHT or ARBITRARY).
 - ExploitationFeatures: azimuth, graze, slope, tilt, squint and Doppler cone angles, the shadow, layover,
   multipath, ground-track and north directions in the pixel frame, and the resolution, all computed
-  by the standard's definitions from the SICD metadata of the same product (`sicd_meta(out)`, or the `sicd` argument, which is then stored in
-  the file as well).
+  by the standard's definitions from the SICD metadata of the same product (`sicd_meta(out)`, or the `sicd` argument,
+  which is then stored in the file as well).
 - ProductCreation: FastSAR and its version as the processor.
 
 SIDD 3.0 is written by default and 2.0 on request, by FastSAR's own NITF writer. Two NITF header fields differ
@@ -1667,8 +1669,8 @@ subheader, and the image segment's corner coordinates, which sarpy truncates to 
 rounds. `classification` is `'UNCLASSIFIED'` or a dict of the ISM markings (`classification`, `ownerProducer`, ...).
 
 In `tests/test_sidd.py`, on a simulated collection flown both ways, the round trip keeps every pixel, the SIDD's
-projection of the measured peaks falls within 0.1 pixel of the true target positions (0.01 pixel measured), an asymmetric
-target pattern appears with range down the rows and unmirrored for either look direction, and sarkit's
+projection of the measured peaks falls within 0.1 pixel of the true target positions (0.01 pixel measured), an
+asymmetric target pattern appears with range down the rows and unmirrored for either look direction, and sarkit's
 consistency check (Python 3.11 or later) reports no errors for SIDD 3.0, SIDD 2.0, a masked product and an
 embedded SICD.
 

@@ -8,6 +8,7 @@ antenna pattern the files state. They are small enough
 that every block of the docs runs in seconds on two CPU cores, and none of them is a real radar's file: they stand
 in for the vendor files the docs name.
 """
+import dataclasses
 import os
 import shutil
 
@@ -75,6 +76,23 @@ def _dem(path):
     with rasterio.open(path, 'w', driver='GTiff', width=n, height=n, count=1, dtype='float32', crs='EPSG:4326',
                        transform=from_origin(west - step / 2, north + step / 2, step, step)) as f:
         f.write(h, 1)
+
+
+def uneven_orbit(step=0.01):
+    """echoes, p, ant, meta, true for stripmap-burst.md's resampling example: the airborne simulation with a pulse
+    interval that grows by `step` of itself partway through the collection. p has the mean rate, meta['tx_time'] the
+    pulses' own times (which p.eta does not show), true is p with those times as its eta, for a reference."""
+    from fastsar import stripmap as sm
+    p = sm.make_params(swath=300.0)
+    d = np.where(np.arange(p.na - 1) < p.na // 2, 1.0, 1.0 + step)
+    t = p.eta0 + np.concatenate([[0.0], np.cumsum(d)]) * (p.na - 1) / d.sum() / p.prf
+
+    class Uneven(sm.StripParams):
+        eta = property(lambda self: t)
+    true = Uneven(**{f.name: getattr(p, f.name) for f in dataclasses.fields(p)})
+    echoes = sm.range_compress(sm.simulate(true, [[0.0, p.r0], [5.0, p.r0 + 60.0]]), p, rwin='taylor')
+    ant = np.stack([p.v * t, np.full(p.na, -4000.0), np.full(p.na, 3000.0)], 1)
+    return echoes, p, ant, dict(tx_time=t), true
 
 
 def write(directory):

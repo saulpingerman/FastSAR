@@ -21,11 +21,12 @@ m = quality.point_target(img, ij, d_az=x[1] - x[0], d_rg=r[1] - r[0])     # reso
 
 The simulator is exact in float64. Omega-k uses the exact reference phase and Stolt mapping; RDA corrects the
 exact migration by sinc interpolation, with optional secondary range compression (SRC). Both run in float32 by
-default (`dtype='float64'` for float64). Float64 backprojection (`'bp'`) is the reference; all three share the zero-Doppler grid and complex scale.
-Omega-k and RDA run on every backend (`backend=`: `'auto'`, `'cpu'`, `'cuda'`, `'jax'`, `'tpu'`): one azimuth
-transform, the range processing of each block of Doppler rows on the device, one inverse azimuth transform. Their
-phases are split so that float32 devices keep float64 accuracy ([precision.md](precision.md#omega-k-and-the-range-doppler-algorithm));
-times are in [performance.md](performance.md#omega-k-and-rda).
+default (`dtype='float64'` for float64). Float64 backprojection (`'bp'`) is the reference; all three share the
+zero-Doppler grid and complex scale. Omega-k and RDA run on every backend (`backend=`: `'auto'`, `'cpu'`, `'cuda'`,
+`'jax'`, `'tpu'`): one azimuth transform, the range processing of each block of Doppler rows on the device, one inverse
+azimuth transform. Their phases are split so that float32 devices keep float64 accuracy
+([precision.md](precision.md#omega-k-and-the-range-doppler-algorithm)); times are in
+[performance.md](performance.md#omega-k-and-rda).
 
 Test results (`tests/test_stripmap.py`: 9.6 GHz, 100 MHz, PRF 650 Hz, 200 m/s, 5 km, five targets), error against
 backprojection on 64 by 64 pixel patches:
@@ -48,6 +49,35 @@ img, eta, r = res['image'], res['eta'], res['r']                       # rows: z
 pts = res['points'](rows[:, None], cols[None, :])                      # the pixels' points on the plane z = height
 print(res['notes'])
 ```
+
+Evenly spaced pulses. Omega-k and RDA transform along the pulses, so `focus_orbit` takes pulse i to leave at `eta0 +
+i / prf`. A CPHD file's pulse interval can change within the collection, and then its pulses must be resampled first.
+On a Capella stripmap of 2024-12-15 the interval grows by 5.3 ns partway through 13,000 pulses, which puts pulses up
+to 0.11 m off an even spacing. Taken as they are, they give -42.7 to -42.9 dB against float64 backprojection.
+Resampled as below, they give -68.5 to -68.7 dB (omega-k, at 0 and +-1.5 km; -61.4 to -61.8 dB with the default 8
+taps). `focus_orbit` warns where the antenna positions depart from a smooth track by more than a hundredth of a
+wavelength; its predicted error leaves that departure out.
+
+`t` must be the measured transmit times, one for each row of `echoes`: `meta['tx_time']` of
+`io.read_cphd(..., meta=True)`, read with the same `pulses=` as the echoes. `p.eta` is not it: it is `eta0 + i / prf`,
+even by construction, and resampling by it changes nothing.
+
+<!-- snippet: uneven-orbit -->
+```python
+from dataclasses import replace
+from fastsar import resample
+from scipy.interpolate import CubicSpline
+t = meta['tx_time']                                    # measured, one per row of echoes (not p.eta)
+even = np.linspace(t[0], t[-1], len(t))
+pos = np.interp(even, t, np.arange(len(t)))            # where each even time lies among the pulses
+echoes = resample.lines(echoes.T, np.broadcast_to(pos, (p.nr, len(t))), taps=16).T
+ant = CubicSpline(t, ant)(even)
+p = replace(p, prf=(len(t) - 1) / (t[-1] - t[0]), eta0=t[0])
+```
+
+The echoes must lie about zero Doppler for this, as a stripmap steered to zero Doppler does: take a squinted beam's
+Doppler centroid out before the interpolation and put it back after it. Images by backprojection (`form_cphd`,
+`patches`) use each pulse's own position and need none of it.
 
 Omega-k and RDA model a straight track. An orbit's range history R(t) is close to the hyperbola
 R^2 = r^2 + V^2 (t - t0)^2 of an effective straight track, but the effective speed V depends on the range: on a
@@ -100,9 +130,9 @@ and the fitted hyperbola's apex departs from the orbit's zero-Doppler point: `fo
 per block, its drift across the block under the block's velocity (centimeters in azimuth, a fraction of a millimeter
 in range at 2 degrees) and evaluates the track there by a low-degree polynomial. On the simulated orbit at 2 degrees
 (200 MHz, 0, 1.2 and 2.5 km, the pixels at their true zero-Doppler points): omega-k with blocks -67.0 to -67.5 dB,
-one velocity -64.7, -38.0 and -26.1 dB. RDA's secondary range compression is of second order: at 200 MHz and 2 degrees RDA reaches
--31.5 dB on the orbit and -37.8 dB on a straight track, as 0.5.0's did (omega-k -81.0 dB on the same echoes); use
-omega-k for squinted wide-band data.
+one velocity -64.7, -38.0 and -26.1 dB. RDA's secondary range compression is of second order: at 200 MHz and 2 degrees
+RDA reaches -31.5 dB on the orbit and -37.8 dB on a straight track, as 0.5.0's did (omega-k -81.0 dB on the same
+echoes); use omega-k for squinted wide-band data.
 
 ## Long apertures and arbitrary tracks
 
