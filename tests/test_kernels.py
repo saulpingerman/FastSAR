@@ -269,7 +269,7 @@ col = sim.make_collect(res=0.5, scene=30.0, r0=5e3)
 S = sim.simulate_brute(col, np.array([[3.0, -2.0, 0.0], [-5.0, 4.0, 0.0]]), np.ones(2)).astype(np.complex64)
 out = []
 for alg in ('ffbp', 'pfa', 'bp'):
-    kw = dict(T=16, levels=2) if alg == 'ffbp' else dict(pfa_guard=2.0) if alg == 'pfa' else {}
+    kw = dict(T=16, levels=2) if alg == 'ffbp' else {}
     out.append(fastsar.form_image(S, col.ant, col.fmin, col.df, 64, 64, 0.5, 0.5, (0.0, 1.0, 0.0), (1.0, 0.0, 0.0),
                                   backend='cpu', algorithm=alg, **kw))
 np.save(sys.argv[2], np.stack(out))

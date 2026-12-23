@@ -251,7 +251,7 @@ def _form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spa
                azimuth_window=None, band=None, grid=None, shift=None, range_gate='auto', pmax='auto', _plan=None):
     """form_cphd's work. _plan: a caller's own grid (process_cphd, stack.process_stack): a function of the
     collection's geometry returning a dict of the grid's settings, or None."""
-    from .api import ImageFormer, _backend, _pmax_arg, _plans_note
+    from .api import ImageFormer, _backend, _beyond_is_cut, _pmax_arg, _plans_note
     from . import patches
     pmax = _pmax_arg(pmax)
     if mode not in ('auto', 'spotlight', 'moving'):
@@ -516,11 +516,13 @@ def _form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spa
         if autofocus:
             from .autofocus import autofocus as pga_autofocus
             kept = []
-            img, phi = pga_autofocus(S, ant - c, f0, df, nx, ny, spx, spy, e1, e2, _keep=kept, **kw)
+            with _beyond_is_cut(wcen is not None):         # (_range_window zeroes the pixels beyond)
+                img, phi = pga_autofocus(S, ant - c, f0, df, nx, ny, spx, spy, e1, e2, _keep=kept, **kw)
             notes.append(f'autofocus: removed a phase error of {np.std(phi):.2f} rad rms (constant and linear terms excluded)')
             notes.append(kept[0].plan_note)
         else:
-            former = ImageFormer(ant - c, f0, df, K, nx, ny, spx, spy, e1, e2, range_gate=range_gate, **kw)
+            with _beyond_is_cut(wcen is not None):
+                former = ImageFormer(ant - c, f0, df, K, nx, ny, spx, spy, e1, e2, range_gate=range_gate, **kw)
             img = former(S)
             if former.range_gate is not None:
                 notes.append(former.range_gate['note'])

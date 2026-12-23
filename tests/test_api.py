@@ -1,5 +1,6 @@
 """form_image on a simulated spotlight scene: every available backend against the plain JAX program, and polar
 format against factorized backprojection (amplitude, since polar format's residual is larger)."""
+import os
 import time
 from types import SimpleNamespace
 
@@ -56,7 +57,7 @@ def test_cuda_float16(scene):
 
 def test_pfa(scene, ref):
     c = scene.col
-    pf = fastsar.form_image(scene.S, c.ant, c.fmin, c.df, **GRID, algorithm='pfa', pfa_guard=10.0)
+    pf = fastsar.form_image(scene.S, c.ant, c.fmin, c.df, **GRID, algorithm='pfa')
     cc = np.corrcoef(np.abs(pf).ravel(), np.abs(ref).ravel())[0, 1]
     print(f'pfa amplitude correlation with ffbp: {cc:.3f}')
     assert cc > 0.9, cc
@@ -119,14 +120,14 @@ def test_pfa_support(scene):
                                           np.array(GRID['e1']), np.array(GRID['e2']), True, support=support)
     gu, gi = geo('union'), geo('inscribed')
     assert gi['nkr'] <= gu['nkr'] and gi['nka'] <= gu['nka'] and (gi['nkr'] < gu['nkr'] or gi['nka'] < gu['nka'])
-    img = fastsar.form_image(scene.S, c.ant, c.fmin, c.df, **GRID, algorithm='pfa', pfa_guard=10.0, pfa_support='inscribed')
-    ref = fastsar.form_image(scene.S, c.ant, c.fmin, c.df, **GRID, algorithm='pfa', pfa_guard=10.0)
+    img = fastsar.form_image(scene.S, c.ant, c.fmin, c.df, **GRID, algorithm='pfa', pfa_support='inscribed')
+    ref = fastsar.form_image(scene.S, c.ant, c.fmin, c.df, **GRID, algorithm='pfa')
     assert img.shape == ref.shape and np.isfinite(img).all()
     e = rel_db(img, ref)
     print(f'pfa inscribed against union: raster {gi["nkr"]} x {gi["nka"]} vs {gu["nkr"]} x {gu["nka"]}, difference {e:.1f} dB')
     assert e < -15
     with pytest.raises(ValueError, match='support'):
-        fastsar.form_image(scene.S, c.ant, c.fmin, c.df, **GRID, algorithm='pfa', pfa_guard=10.0, pfa_support='circumscribed')
+        fastsar.form_image(scene.S, c.ant, c.fmin, c.df, **GRID, algorithm='pfa', pfa_support='circumscribed')
 
 
 @pytest.fixture(scope='module')
@@ -598,3 +599,237 @@ def test_auto_leaves_the_tpu_when_jax_is_put_on_its_cpu(monkeypatch):
             assert 'tpu' not in api._auto_backends() and api._resolved('auto') != 'tpu'
             assert api._resolved('tpu') == 'tpu'                        # asked for by name: taken
     assert api._resolved('auto') == 'tpu'
+
+
+@pytest.mark.parametrize('backend', ['cpu', 'jax', pytest.param('cuda', marks=pytest.mark.cuda)])
+@pytest.mark.parametrize('kind', ['ffbp', 'float16', 'gated', 'exact'])
+def test_one_former_called_from_threads(kind, backend, request):
+    """One former, two histories, called from two threads at once, many times: every image is the one a call alone gives,
+    bit for bit. The calls take turns, since they share the former's work buffers; stage(), which prepares the next
+    history, runs beside a call."""
+    from concurrent.futures import ThreadPoolExecutor
+    if backend == 'jax':
+        request.getfixturevalue('jax_cpu')
+    if kind == 'float16' and backend == 'cpu':
+        pytest.skip('the cpu backend forms in float32')
+    c = sim.make_collect(res=0.5, scene=100.0, r0=1e4, graze_deg=35.0)
+    S = [sim.simulate_brute(c, np.array([[x, 2.0, 0.0]]), np.ones(1)).astype(np.complex64) for x in (-10.0, 10.0)]
+    a = (c.ant, c.fmin, c.df, c.K, 256, 256, 0.4, 0.4, (0.0, 1.0, 0.0), (1.0, 0.0, 0.0))
+    f = fastsar.ExactFormer(*a, backend=backend) if kind == 'exact' else fastsar.ImageFormer(
+        *a, backend=backend, **dict(ffbp={}, float16=dict(precision='float16'), gated=dict(range_gate=True))[kind])
+    alone = [np.array(f(s)) for s in S]
+    assert not np.array_equal(*alone)
+    call, stage = f, getattr(f, 'stage', None)
+    if backend == 'jax':                     # JAX's default device holds for the thread that set it: the workers take this one's
+        import jax
+        dev = jax.config.jax_default_device
+
+        def on_dev(g):
+            def run(s):
+                with jax.default_device(dev):
+                    return g(s)
+            return run
+        call, stage = on_dev(f), on_dev(stage)
+    with ThreadPoolExecutor(2) as ex:
+        for _ in range(12 if backend != 'jax' else 4):
+            for got, want in zip(ex.map(call, S), alone):
+                assert np.array_equal(got, want)
+        if kind != 'exact':                                          # staged on one thread while the other forms
+            for k in range(6 if backend != 'jax' else 3):
+                now, ahead = ex.submit(call, S[k % 2]), ex.submit(stage, S[(k + 1) % 2])
+                assert np.array_equal(now.result(), alone[k % 2]) and np.array_equal(f(ahead.result()), alone[(k + 1) % 2])
+
+
+def test_staging_does_not_wait_for_a_call(monkeypatch):
+    """former.stage() returns while a call of the same former is under way on another thread, which a second call waits
+    for: a mosaic stages its next patches while one forms."""
+    import threading
+    c = sim.make_collect(res=0.5, scene=30.0, r0=5e3)
+    S = sim.simulate_brute(c, np.zeros((1, 3)), np.ones(1)).astype(np.complex64)
+    f = fastsar.ImageFormer(c.ant, c.fmin, c.df, c.K, 64, 64, 0.5, 0.5, (0.0, 1.0, 0.0), (1.0, 0.0, 0.0), backend='cpu')
+    inside, go, order = threading.Event(), threading.Event(), []
+    real = f._form_image
+
+    def slow(S):
+        inside.set()
+        assert go.wait(30)
+        order.append('formed')
+        return real(S)
+    monkeypatch.setattr(f, '_form_image', slow)
+    first = threading.Thread(target=f, args=(S,))
+    first.start()
+    assert inside.wait(30)
+    f.stage(S)
+    order.append('staged')
+    second = threading.Thread(target=f, args=(S,))
+    second.start()
+    second.join(0.2)
+    assert second.is_alive() and order == ['staged']
+    go.set()
+    first.join(30), second.join(30)
+    assert order == ['staged', 'formed', 'formed']
+
+
+def _messages(f, *a, **k):
+    import warnings
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter('always')
+        out = f(*a, **k)
+    return out, [str(x.message) for x in w if issubclass(x.category, fastsar.FastSARWarning)]
+
+
+def test_a_grid_deeper_than_the_range_period_warns(tmp_path):
+    """A factorized image on a grid that spans more than c / (2 df) of range repeats each scatterer one period away: a
+    warning gives the span and the period. A grid within it says nothing, and form_cphd, which zeroes the pixels beyond
+    the period, neither."""
+    c = sim.make_collect(res=0.5, scene=60.0, r0=1e4, graze_deg=35.0)
+    S = sim.simulate_brute(c, np.array([[20.0, 0.0, 0.0]]), np.ones(1)).astype(np.complex64)
+    period = 299792458.0 / (2 * c.df)
+    form = lambda ny, **kw: fastsar.form_image(S, c.ant, c.fmin, c.df, 64, ny, 0.5, 0.4, (0.0, 1.0, 0.0), (1.0, 0.0, 0.0), **kw)
+    ny = int(2.2 * period / np.cos(np.radians(35.0)) / 0.4)
+    img, said = _messages(form, ny, backend='cpu')
+    assert len(said) == 1 and 'without ambiguity' in said[0] and f'the {period:.1f} m' in said[0] and 'smaller grid' in said[0]
+    row, j = np.abs(img[32]), ny // 2 + 50
+    ghost = j - int(round(period / np.cos(np.radians(35.0)) / 0.4))
+    assert row[ghost - 3:ghost + 4].max() > 0.5 * row[j - 1:j + 2].max()               # the ghost it speaks of
+    assert _messages(form, int(0.9 * period / 0.4), backend='cpu')[1] == []
+    path = str(tmp_path / 'deep.cphd')
+    sim.write_cphd(path, c, S, 40.0, -77.0, 100.0, 0.0)
+    for kw in ({}, dict(autofocus=True)):
+        out, said = _messages(fastsar.form_cphd, path, backend='cpu', extent=(30.0, 2.2 * period), spacing=0.5, **kw)
+        assert not any('ambiguity' in m for m in said) and out['range_window']['held'] < 0.9
+
+
+def test_polar_format_on_a_grid_deeper_than_the_range_period_warns():
+    """Polar format on such a grid can show a scatterer one period from its place and nothing at its place: the warning
+    says so, once, for one picture and for tiles, and a grid within the period says nothing."""
+    c = sim.make_collect(res=0.5, scene=60.0, r0=1e4, graze_deg=35.0)
+    S = sim.simulate_brute(c, np.array([[80.0, 0.0, 0.0]]), np.ones(1)).astype(np.complex64)
+    period = 299792458.0 / (2 * c.df)
+    form = lambda ny, **kw: fastsar.form_image(S, c.ant, c.fmin, c.df, 48, ny, 0.5, 0.4, (0.0, 1.0, 0.0), (1.0, 0.0, 0.0), algorithm='pfa',
+                                               backend='cpu', **kw)
+    img, said = _messages(form, 600)
+    said = [m for m in said if 'ambiguity' in m]
+    assert len(said) == 1 and said[0].startswith('polar format: the grid spans') and f'{period:.1f} m' in said[0]
+    assert 'not at its place' in said[0] and 'smaller grid' in said[0]
+    row, true = np.abs(img[24]), 300 + 200
+    shown = int(np.argmax(row))
+    assert abs(shown - (true - round(period / np.cos(np.radians(35.0)) / 0.4))) < 4 and row[true - 4:true + 5].max() < 0.1 * row[shown]
+    assert len([m for m in _messages(form, 600, pfa_subimages=(1, 2))[1] if 'resolve without ambiguity' in m]) == 1
+    assert not [m for m in _messages(form, int(0.9 * period / 0.4))[1] if 'resolve without ambiguity' in m]
+
+
+def test_polar_format_on_an_uneven_train_warns(tmp_path):
+    """Polar format says so where the pulse train makes its error larger than the documented one: more than a twentieth of the
+    slots empty, or pulses unevenly spaced. The estimate is within 6 dB of the measured error. An even train, one with a few
+    pulses missing, a train whose rate changes smoothly and empty pulses put into the slots say nothing."""
+    c = sim.make_collect(res=0.5, scene=60.0, r0=1e4, graze_deg=35.0)
+    P, k = c.Np, np.arange(c.Np)
+    rng = np.random.default_rng(1)
+    pos = np.c_[rng.uniform(-15, 15, (12, 2)), np.zeros(12)]
+    smooth = [np.polynomial.Polynomial.fit(k, c.ant[:, i], 5) for i in range(3)]
+    at = lambda n: np.stack([f(n) for f in smooth], 1)
+    u = k / (P - 1)
+
+    def form(ant, S, **kw):
+        return fastsar.form_image(S, ant, c.fmin, c.df, 96, 96, 0.4, 0.4, (0.0, 1.0, 0.0), (1.0, 0.0, 0.0), backend='cpu', **kw)
+
+    def error(ant):
+        S = sim.simulate_brute(sim.Collect(fmin=c.fmin, df=c.df, K=c.K, ant=ant, res=0.5), pos, np.ones(12)).astype(np.complex64)
+        img, said = _messages(form, ant, S, algorithm='pfa')
+        ref = form(ant, S, algorithm='bp')
+        return 10 * np.log10(np.sum(np.abs(img - ref) ** 2) / np.sum(np.abs(ref) ** 2)), said, S
+    gap = np.r_[0:80, 134:P]
+    for ant, word in ((c.ant[gap], '25% of the pulse slots are empty'), (c.ant[k % 7 != 0], '14% of the pulse slots are empty'),
+                      (at(np.clip(k + 0.12 * rng.standard_normal(P), 0, P - 1)), 'not evenly spaced')):
+        db, said, _ = error(ant)
+        assert len(said) == 1 and word in said[0] and "algorithm='bp'" in said[0], said
+        assert abs(float(said[0].split('error of about ')[1].split(' dB')[0]) - db) < 6 and db > -32, (db, said)
+    for ant in (c.ant, np.delete(c.ant, rng.choice(np.arange(5, P - 5), 6, False), 0), at((P - 1) * (u + 0.05 * (u * u - u)))):
+        db, said, _ = error(ant)
+        assert said == [] and db < -40, (db, said)
+    _, _, S = error(c.ant)
+    S[80:134] = 0                                                       # the slots there, their pulses empty
+    img, said = _messages(form, c.ant, S, algorithm='pfa')
+    ref = form(c.ant, S, algorithm='bp')
+    assert said == [] and np.linalg.norm(img - ref) / np.linalg.norm(ref) < 0.01
+
+
+def test_the_uneven_train_estimate_stays_small():
+    """The estimate behind the uneven-train warning holds a few arrays of the pulse train whatever the geometry: a grid that
+    polar format refuses (the look angle not monotonic, a range axis toward the radar) and a gap of most of the train."""
+    import tracemalloc
+    from fastsar import quick
+    c = sim.make_collect(res=0.5, scene=60.0, r0=1e4, graze_deg=35.0)
+    X, Y = np.array([1.0, 0.0, 0.0]), np.array([0.0, 1.0, 0.0])
+    split = np.concatenate([c.ant[:20], c.ant[-20:]])
+    for ant, e1, e2, says in ((c.ant, X, Y, False), (c.ant, Y, -X, False), (split, Y, X, True)):
+        tracemalloc.start()
+        found = quick._uneven(ant, c.fmin, c.df, c.K, 4096, 0.4, e1, e2)
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        assert peak < 1e8 and bool(found) == says, (peak, found)
+
+
+def test_staging_keeps_to_one_program(jax_cpu, monkeypatch):
+    """A call that replaces the former's program (for lack of device memory) while another thread stages a history: the staged
+    history is padded for, and says it is for, the program it began with, so that the next call lays it out anew."""
+    from fastsar import ffbp2
+    c = sim.make_collect(res=0.5, scene=30.0, r0=5e3)
+    S = sim.simulate_brute(c, np.zeros((1, 3)), np.ones(1)).astype(np.complex64)
+    f = fastsar.ImageFormer(c.ant, c.fmin, c.df, c.K, 64, 64, 0.5, 0.5, (0.0, 1.0, 0.0), (1.0, 0.0, 0.0), backend='jax')
+    want, first = f(S), f._fn
+    real, padded = ffbp2.prepare, []
+
+    class Other:                                 # another program of the same former
+        def pad(self, *a):
+            padded.append('other')
+            return first_pad(*a)
+
+        def __call__(self, *a):
+            return first(*a)
+
+        def __getattr__(self, name):
+            return getattr(first, name)
+    first_pad, other = first.pad, Other()
+    monkeypatch.setattr(first, 'pad', lambda *a: padded.append('first') or first_pad(*a))
+
+    def swapped(*a, **k):                        # the other thread's call, between the scaling and the padding
+        f._fn = other
+        return real(*a, **k)
+    monkeypatch.setattr(ffbp2, 'prepare', swapped)
+    staged = f.stage(S)
+    monkeypatch.setattr(ffbp2, 'prepare', real)
+    assert staged.fn is first and padded == ['first']
+    assert np.linalg.norm(f(staged) - want) < 1e-5 * np.linalg.norm(want)
+
+
+def _peak_in_a_worker(k):
+    c = sim.make_collect(res=0.5, scene=30.0, r0=5e3)
+    S = sim.simulate_brute(c, np.array([[float(k), 0.0, 0.0]]), np.ones(1)).astype(np.complex64)
+    out = [fastsar.form_image(S, c.ant, c.fmin, c.df, 64, 64, 0.5, 0.5, (0.0, 1.0, 0.0), (1.0, 0.0, 0.0), algorithm=a, backend='cpu')
+           for a in ('ffbp', 'bp', 'pfa')]
+    return [float(np.abs(v).max()) for v in out]
+
+
+def test_spawned_workers_form_after_the_parent_has():
+    """platforms.md: workers started with 'spawn' or 'forkserver' form images after the parent process has formed one (a
+    forked one hangs), and give its images."""
+    import multiprocessing as mp
+    want = [_peak_in_a_worker(k) for k in range(2)]
+    for method in ('spawn', 'forkserver'):
+        if method in mp.get_all_start_methods():
+            with mp.get_context(method).Pool(1) as pool:
+                got = pool.map_async(_peak_in_a_worker, range(2)).get(timeout=180)
+            assert np.allclose(got, want, rtol=1e-6), method
+
+
+def test_the_docs_say_what_threads_and_processes_may_share():
+    """platforms.md states the start method and every former's sharing, and no page still calls a former unsafe."""
+    root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'docs')
+    with open(os.path.join(root, 'platforms.md')) as f:
+        section = f.read().split('## Threads and processes\n')[1].split('\n## ')[0]
+    assert '`io.read_cphd`' in section and 'before the process has called FastSAR' in section and 'before the first image' not in section
+    assert all(v in section for v in ("get_context('spawn')", 'fork', '`ImageFormer`', '`ExactFormer`', '`tops.BurstFormer`', 'release'))
+    with open(os.path.join(root, 'api.md')) as f:
+        assert 'not safe to call from two threads' not in f.read()

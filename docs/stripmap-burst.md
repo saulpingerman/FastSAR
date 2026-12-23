@@ -22,7 +22,8 @@ m = quality.point_target(img, ij, d_az=x[1] - x[0], d_rg=r[1] - r[0])     # reso
 The simulator is exact in float64. Omega-k uses the exact reference phase and Stolt mapping; RDA corrects the
 exact migration by sinc interpolation, with optional secondary range compression (SRC). Both run in float32 by
 default (`dtype='float64'` for float64). Float64 backprojection (`'bp'`) is the reference; all three share the
-zero-Doppler grid and complex scale. Omega-k and RDA run on every backend (`backend=`: `'auto'`, `'cpu'`, `'cuda'`,
+zero-Doppler grid and complex scale. `rwin` is applied with the matched filter, so on range-compressed data
+(`compressed=True`) it does nothing and warns: compress with `sm.range_compress(raw, p, rwin=...)`. Omega-k and RDA run on every backend (`backend=`: `'auto'`, `'cpu'`, `'cuda'`,
 `'jax'`, `'tpu'`): one azimuth transform, the range processing of each block of Doppler rows on the device, one inverse
 azimuth transform. Their phases are split so that float32 devices keep float64 accuracy
 ([precision.md](precision.md#omega-k-and-the-range-doppler-algorithm)); times are in

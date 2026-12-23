@@ -14,6 +14,16 @@ run at every release, experimental when it works but is not tested that way, and
 | macOS on Apple silicon | `cpu` | CI on every push from 0.5.0 (GitHub's macos-15 runner), split as described below |
 | Python 3.11 to 3.14 | all | CI on Linux for each version (3.10, whose end of life was October 2026, was dropped at 1.0.0) |
 
+**Long processes with JAX on a Blackwell GPU.** On a workstation with an RTX PRO 6000 Blackwell (driver 595.71.05, JAX
+0.11.2), a process that ran FastSAR's tests of the `jax` and `cuda` backends one after another met a GPU memory fault
+inside a JAX program after 26 to 34 minutes. Every later GPU call of that process then failed with an error
+(`CUDA_ERROR_ILLEGAL_ADDRESS`); a new process works. No image was wrong without an error in the runs that compared
+them. The same tests on an L4, an A100 and an H100 have not met it. The cause is not known, and `jax.clear_caches()`
+between the tests did not prevent it. With `backend='cuda'` or `'auto'` on such a machine, `form_image`, `form_cphd`,
+`process_cphd`, `process_stack`, `quicklook`, `backproject` and the stripmap focusers compile no JAX program. Of the 19
+calls checked, two run JAX on its default device without being asked to: `burst.focus_burst` on a TOPS burst and
+`stripmap.range_compress`.
+
 The GPU backend needs an Nvidia driver for CUDA 12 or later; a CUDA 13 driver runs the CUDA 12 runtime that
 FastSAR installs. The wheels carry prebuilt CPU kernels, so no compiler is needed; where one is present the
 kernels are compiled for the exact processor on first use (`python -m fastsar.doctor` says which are in use).
@@ -55,6 +65,33 @@ on the programs measured).
 `ImageFormer(backend='tpu')` raises the `MemoryError` when it is built, from the plan,
 before it compiles a program or uploads anything. Streaming on the `tpu` backend is planned for 1.1
 ([performance.md](performance.md#memory)).
+
+## Threads and processes
+
+**Worker processes.** Start them with `spawn` (or `forkserver`), not `fork`: once a call of FastSAR has started threads in
+the parent, a forked child inherits the kernels' thread pools without their threads, and its first call hangs without an
+error. Reading a file (`io.read_cphd`) or remapping an image (`remap.nrl`) starts them, not only forming one. `fork` is
+`multiprocessing`'s default on Linux up to Python 3.13.
+
+```
+import multiprocessing as mp
+with mp.get_context('spawn').Pool(4) as pool:      # under if __name__ == '__main__':
+    pool.map(form_one, paths)
+```
+
+A `PyTorch` `DataLoader` takes `multiprocessing_context='spawn'`. A pool forked before the process has called FastSAR
+at all also works. Each process starts the backend for itself, and a GPU's memory is shared among them.
+
+**Threads.** What several threads may share:
+
+| Object | Shared by threads |
+|---|---|
+| The functions (`form_image`, `process_cphd`, `quicklook`, the readers, ...) | yes, each call with its own output file |
+| `ImageFormer`, `ExactFormer` | yes: calls take turns, and each gives the image it gives alone. `ImageFormer.stage` runs beside a call. For images at the same time, give each thread a former |
+| `tops.BurstFormer` | `plane` yes; `release` only after every `plane` has returned |
+| Histories, results and `meta` | to read. `stack.shift_image(inplace=True)` and `moving.baseband` write into the image given |
+
+The calls share the host's cores and the device's memory, so threads that form at the same time gain little on one device.
 
 ## Experimental
 

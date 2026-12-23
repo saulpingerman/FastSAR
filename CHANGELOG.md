@@ -7,28 +7,44 @@ was published on PyPI.
 
 FastSAR 1.0.0 freezes the public API. From here on FastSAR follows semantic versioning: a call that works in 1.0 keeps
 working through 1.x, and [docs/versioning.md](docs/versioning.md) says what that covers. The calls that 0.5.0
-deprecated are gone, and so are Python 3.10 and the RADARSAT-1 reader. Code that runs under 0.5 without a
-`FastSARDeprecationWarning` runs on 1.0, with one exception: quality areas of older Capella files, which 0.5.0 formed
-wrongly or empty, are now refused (Fixed, below). [docs/migrating.md](docs/migrating.md#from-05-to-10) gives the line
-to write instead of each removed call.
+deprecated are gone, and so are Python 3.10 and the RADARSAT-1 reader.
+[docs/migrating.md](docs/migrating.md#from-05-to-10) gives the line to write instead of each removed call.
 
 Omega-k and the range-Doppler algorithm now run wholly on the CPU, GPU or TPU and focus stripmaps collected from orbit;
 a 16384 by 4096 stripmap takes 28 times (RDA on 8 CPU cores) to 160 times (omega-k on a GPU) less time than in 0.5.0.
 Polar format can correct its wavefront curvature and then reaches interferometric quality. NISAR images are formed at
 the center of the radar's beam, where corner reflectors are 10 dB stronger.
 
-What changes in the images, for the same call as in 0.5.0:
+What changes without a change of call. The first four mean that results of 0.5.0 and earlier may need correcting:
 
-- Factorized and exact backprojection of CPHD files: nothing. Umbra's and Capella's images are bit for bit 0.5.0's, and
-  ICEYE's are the same to rounding (-203 dB).
-- Polar format (`algorithm='pfa'`): slightly closer to exact backprojection on orbital scenes (by 0.1 dB at most on
-  two), much closer on scenes seen from a few kilometers. The quick look's picture does not change.
-- Omega-k and RDA: the same to float32 rounding (-122 dB or better).
-- NISAR: formed about the beam's center instead of zero Doppler, and sharper along the track.
-- Sentinel-1 stripmap: 1.09 m farther in slant range on Sentinel-1A, where ESA's current products lie.
-- ALOS PALSAR: each beam's window moves by up to half a meter of slant range, to where the beams agree.
-- Every raw reader's data: each pixel has its own troposphere delay removed, which moves pixels far from mid swath by
-  up to a few decimeters.
+- Polar format's pixels are far larger. `form_image(algorithm='pfa')` returned pixels on a scale of its own, which
+  followed the collection, the grid and `pfa_guard`; it now has backprojection's. The new pixels are 84,000 to 905,000
+  times the old on three spaceborne spotlights, and 276 to 1,341 times on small simulated scenes. One gain corrects an
+  old image or a threshold set on one: the ratio of the new image to the old on that grid. `quicklook`, `form_cphd`,
+  `process_cphd` and their SICD and SIDD products never had that scale.
+- `stack.interferogram`'s `displacement_per_radian` is negative. It had the wrong sign since 0.3.0, so motion toward
+  the radar read as motion away from it: multiply displacements computed with it by -1. The phase, the coherence and
+  the height do not change.
+- SICDs and SIDDs of NISAR, PALSAR and ERS raw data written by 0.5.0 and earlier state no readable collection start.
+  Those of less than about two seconds of pulses also misplace points above and below the image plane, by 0.5 m for
+  every 100 m of height at 1 s of pulses and far more below that. Write them again.
+- One `ImageFormer` on the `cpu` backend, or one `ExactFormer` on `cuda`, called from several threads at once gave
+  wrong images without an error. Calls of one former now take turns. Form images made that way again.
+- Three calls that gave a wrong answer in silence now raise: a keyword that no reader takes in `io.read_collection`
+  (`TypeError`, with the nearest name), real-valued echoes in the stripmap, burst and patch focusers (`TypeError`), and
+  quality areas of most Capella files of processors before 2.59 (`ValueError`).
+- New warnings where a call gives a poorer image than it could, listed under Added. Code that turns warnings into
+  errors will stop there.
+- Factorized and exact backprojection of CPHD files give the images of 0.5.0: Umbra's and Capella's bit for bit,
+  ICEYE's to rounding (-203 dB).
+- Polar format is also closer to exact backprojection once the scale is taken out: by 0.1 dB at most on two orbital
+  scenes, much more on scenes seen from a few kilometers. The quick look's picture does not change.
+- Omega-k and RDA are the same to float32 rounding (-122 dB or better).
+- NISAR images are formed about the beam's center instead of zero Doppler, and are sharper along the track.
+- Sentinel-1 stripmap images lie 1.09 m farther in slant range on Sentinel-1A, where ESA's current products lie.
+- ALOS PALSAR's beams each move by up to half a meter of slant range, to where they agree.
+- Images of raw data have each pixel's own troposphere delay removed, which moves pixels far from mid swath by up to a
+  few decimeters.
 
 The release records in the README and in [docs/performance.md](docs/performance.md) are those of 0.5.0. They hold for
 1.0.0's factorized and exact images, which are the same. Float16 on the `cuda` backend is faster than they say (Fixed,
@@ -76,8 +92,19 @@ below), and the default polar format 0.03 to 0.14 s slower on a workstation GPU.
 - `form_image(..., algorithm='pfa')` warns (`DataWarning`) where the grid, or a tile's window, spans more azimuth than
   the pulse train's unambiguous azimuth extent, naming that extent: one polar-format picture wraps its azimuth edges
   onto each other there (the North Dakota spotlight: 5.0 km tasked against 4.4 km).
+- Three warnings (`FastSARWarning`) where a call gave a poorer image in silence: `rwin=` with `compressed=True` in the
+  omega-k, range-Doppler, orbit, burst and patch focusers, which do not apply it; polar format on a pulse train with
+  more than 5% of its slots empty or with unevenly spaced pulses, where its error passes -32 dB; and a factorized image
+  on a grid deeper than c / (2 df), which shows ghosts (exact backprojection refuses such a grid), or a polar-format
+  one, which can show a scatterer one period from its place and not at it. Each says what to do. No image changes.
+- `meta['start_tx_time']` of the raw readers: the value of `tx_time` at `meta['start']`.
 - `sim.write_nisar(beam=)`: the echoes weighted by a squinted azimuth beam, for the reader's centroid; the look-alike
   now writes `isDithered` as its pulses are.
+- Documentation: api.md gives the unit and the frame of every entry of the results and of the readers' `meta` ([Units
+  and frames of the results](docs/api.md#units-and-frames-of-the-results)).
+  [platforms.md](docs/platforms.md#threads-and-processes) says which objects threads may share, and that worker
+  processes are started with `spawn`: a process forked after a call of FastSAR that starts threads, a read or a remap
+  among them, can hang at its first call.
 
 ### Changed
 
@@ -92,17 +119,17 @@ below), and the default polar format 0.03 to 0.14 s slower on a workstation GPU.
   ([performance.md](docs/performance.md#omega-k-and-rda)). The images agree with 0.5's to float32 rounding: the energy
   of the difference is -122.2 to -126.0 dB of the image's on `cpu`, -122.5 to -126.1 dB on `cuda`, -127.5 to -133.0 dB
   on `jax` ([precision.md](docs/precision.md#omega-k-and-the-range-doppler-algorithm)).
-- The default output of `form_image(..., algorithm='pfa')` changes: its corrected image is now formed on a polar raster
-  that reaches 8 samples past the band's edges, where the gates spread the edges of the band and of the aperture (0.5.0
-  cut them off), and with a displacement polynomial of the lowest degree from 3 to 7 that places the carrier phase to
-  2e-4 rad (0.5.0 took a cubic, whose fit error turns the carrier: up to 0.7 degrees over the whole Panama picture, 28
-  degrees over a 230 m scene seen from 4 km). Measured against exact backprojection: Panama -33.67 to -33.68 dB, the
-  phase statistic of its bright scatterers 4.32 to 4.23 degrees (the residual curvature sets both); the squinted Umbra
-  North Dakota spotlight -32.69 to -32.80 dB (within its pulse train's unambiguous azimuth extent), its phase statistic
-  3.03 to 2.98 degrees; a simulated squinted scene seen from 2.5 km -26.3 to -40.0 dB; a scatterer at the center of a
-  collection of 580 pulses of 580 samples -44.7 to -70.9 dB. A scatterer just beyond a gate now leaves its sidelobes in
-  the picture as exact backprojection has them (-48.9 dB of its peak against -49.5 dB; 0.5.0 -52.7 dB). The quick look
-  keeps 0.5.0's raster and polynomial.
+- The default output of `form_image(..., algorithm='pfa')` changes beyond its scale (Fixed, below): its corrected image
+  is now formed on a polar raster that reaches 8 samples past the band's edges, where the gates spread the edges of the
+  band and of the aperture (0.5.0 cut them off), and with a displacement polynomial of the lowest degree from 3 to 7
+  that places the carrier phase to 2e-4 rad (0.5.0 took a cubic, whose fit error turns the carrier: up to 0.7 degrees
+  over the whole Panama picture, 28 degrees over a 230 m scene seen from 4 km). Measured against exact backprojection:
+  Panama -33.67 to -33.68 dB, the phase statistic of its bright scatterers 4.32 to 4.23 degrees (the residual curvature
+  sets both); the squinted Umbra North Dakota spotlight -32.69 to -32.80 dB (within its pulse train's unambiguous
+  azimuth extent), its phase statistic 3.03 to 2.98 degrees; a simulated squinted scene seen from 2.5 km -26.3 to -40.0
+  dB; a scatterer at the center of a collection of 580 pulses of 580 samples -44.7 to -70.9 dB. A scatterer just beyond
+  a gate now leaves its sidelobes in the picture as exact backprojection has them (-48.9 dB of its peak against -49.5
+  dB; 0.5.0 -52.7 dB). The quick look keeps 0.5.0's raster and polynomial.
 - `io.read_nisar`'s reference points, and so the swath footprint it gives (`image_area`), lie at the beam center
   instead of zero Doppler (Fixed, below); `doppler=None` gives 0.5.0's. A dithered NISAR history resampled onto uniform
   pulses holds the band of one PRF about the beam's center, so a window of pulses about a target's zero Doppler, which
@@ -120,6 +147,12 @@ below), and the default polar format 0.03 to 0.14 s slower on a workstation GPU.
   release may give a class a faster plan where no record image loses more than 0.5 dB, with a changelog line
   ([versioning.md](docs/versioning.md#the-default-plan)); `pmax=0.4` gives 0.5's images in every 1.x release. A `pmax`
   that is neither `'auto'` nor a number between 0 and 1 raises `ValueError`.
+
+### Deprecated
+
+- `form_image(pfa_guard=)` has no effect any more and warns with a `FastSARDeprecationWarning`; 2.0 removes it. It was
+  the margin that 0.3.0's polar-format program kept free of wrap-around, and since then set nothing but the image's
+  scale.
 
 ### Removed
 
@@ -149,6 +182,34 @@ Also removed:
 
 ### Fixed
 
+- `form_image(algorithm='pfa')` has backprojection's scale: a scatterer of amplitude a peaks at a times the window sum.
+  Its pixels were hundreds to hundreds of thousands of times smaller, by a factor that followed the grid's size and
+  spacing and `pfa_guard`, kept from the polar-format program of 0.3.0. The image is otherwise the same but for one
+  real factor and the changes above. The quick look, `process_cphd` and the calibrated products did not use that factor
+  and do not change.
+- `stack.interferogram`'s `displacement_per_radian` had the wrong sign: motion toward the radar came back as motion
+  away from it. It is now -wavelength / (4 pi), so that the phase times it is the motion from the first collection to
+  the second, positive toward the radar. The phase itself and the height's factor do not change
+  ([stack.md](docs/stack.md)).
+- The SICD of an image formed from NISAR, PALSAR or ERS raw data stated no readable `CollectStart` and counted its
+  times from midnight, and its SIDD repeated the start. Both now state the first pulse's time, and the SICD counts from
+  it. The old files also placed points wrongly where the pulses read span less than about two seconds: up to 0.5 m for
+  every 100 m of height above or below the image plane at 1 s of pulses, 6 m at 0.6 s and 2.5 km at 0.26 s (the worst
+  of 20 times of day on simulated ERS, NISAR and PALSAR orbits; the length of the train decides, not the sensor).
+  Points on the image plane were right, and from 2 s on, so for whole frames, the error is under 3 cm. The antenna's
+  position read from `ARPPoly` was up to 3.4 m off from 4 s of pulses on, and up to thousands of kilometers for the
+  shortest. Sentinel-1's were right.
+- `meta['start']` is an ISO 8601 UTC time from every reader: the raw readers wrote `'2026-01-01T00:00:00 + 1.0 s'` or
+  `'GPS 1.4e9 s'`, and `stack.baseline`'s `days` was `None` for their images.
+- One former called from several threads at once gave wrong images without an error: `ImageFormer` on the `cpu`
+  backend, whose calls shared its work buffers, and `ExactFormer` on `cuda`, whose calls shared its upload buffers.
+  Calls of one former now take turns on every backend and give the images of calls made alone. `stage()` still runs
+  beside a call.
+- `io.read_collection` raises a `TypeError` for a keyword that no reader takes, and names the nearest one; it dropped a
+  misspelled keyword. A keyword of another format's reader is still dropped with a note.
+- `stripmap.omegak`, `rda`, `focus_orbit`, `range_compress` and `backproject`, `burst.focus_burst` and `backproject`,
+  and `patches.echoes_to_fx`, `form_stripmap` and `backproject` raise a `TypeError` for real-valued echoes, as
+  `form_image` does; they took them as if the imaginary part were zero.
 - NISAR: `io.read_nisar` placed each pulse's reference point at zero Doppler, and `form_cphd`'s moving mode centers
   each pixel's processed azimuth band on it. NISAR's beam leads zero Doppler by about 1 kHz (JPL's RSLCs state 940 to
   980 Hz at Rosamond in 2026, half the PRF), so NISAR images were formed from the side of the beam, its center 5 dB
@@ -272,6 +333,16 @@ Also removed:
   gives the same to 0.005.
 - `quicklook(backend='auto')` counts samples, not the picture's pixels, so near the size where the host and the GPU
   take the same time it can take the slower one.
+- Long processes with JAX on a Blackwell GPU: on a workstation with an RTX PRO 6000 Blackwell (driver 595.71.05, JAX
+  0.11.2), a process that ran the tests of the `jax` and `cuda` backends one after another met a GPU memory fault
+  inside a JAX program after 26 to 34 minutes, and every later GPU call of that process failed with an error
+  (`CUDA_ERROR_ILLEGAL_ADDRESS`). A new process works, no image was wrong without an error in the runs that compared
+  them, and an L4, an A100 and an H100 have not met it. The cause is not known.
+  [platforms.md](docs/platforms.md#supported) says which calls use JAX without being asked.
+- NaN values are not handled everywhere. One NaN pixel makes the whole picture of `remap.nrl` (the default remap) and
+  `remap.log` black. On `jax`, `backproject` blanks the 256 points around a NaN height, and a void coded as -9999
+  degrades its neighbors. `products.geolocate` returns the points that did not converge, at vertical steps of a DEM, as
+  if found.
 - The `tpu` backend holds the whole phase history on the device and raises `MemoryError` beyond the limit above; the
   `cuda`, `jax` and `cpu` backends stream it. Sentinel-1 bursts have no `jax` or `tpu` former and ScanSAR none on a
   TPU. All three are planned for 1.1.

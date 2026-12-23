@@ -295,3 +295,83 @@ def test_speed_guard(alg, limit):
     ta = best(lambda: fn(x, p, compressed=True, awin='hann', backend='cpu'))
     print(f'\n{alg}: {ta:.3f} s, 2-D FFT {tf:.4f} s, ratio {ta / tf:.1f} ({_threads()} threads)')
     assert ta < limit * tf, (alg, ta, tf)
+
+
+def test_a_range_window_on_compressed_data_warns():
+    """rwin= with compressed=True: every focuser says once that the window is not applied and how to get it, and forms the
+    image it forms without. Without a window, or with one on raw echoes, nothing is said; compressing with the window
+    gives the image of the raw echoes with it."""
+    import warnings
+    import fastsar
+    from fastsar import burst as bm, patches as pt
+    p = sm.make_params(na=128, swath=60.0)
+    tg = np.array([[0.0, p.r0]])
+    raw = sm.simulate(p, tg)
+    r, x = sm.axes(p)
+    X, R = x[60:68, None], r[None, 40:48]
+    line = pt.straight_track(p)
+    track = line + np.array([0.0, -p.r0 * np.cos(0.6), p.r0 * np.sin(0.6)])
+    b = bm.make_bursts('scansar', nburst=1, n=64, swath=60.0)[0]
+    be = bm.simulate(b, tg)
+    rb, _ = sm.axes(b)
+    pts = np.stack([np.zeros(4), r[40:44], np.zeros(4)], 1)
+    calls = dict(
+        omegak=lambda d, **k: sm.omegak(d, p, backend='cpu', **k)[0], rda=lambda d, **k: sm.rda(d, p, backend='cpu', **k)[0],
+        focus_stripmap=lambda d, **k: sm.focus_stripmap(d, p, 'omegak', backend='cpu', **k)[0],
+        backproject=lambda d, **k: sm.backproject(d, p, X, R, **k),
+        focus_orbit=lambda d, **k: sm.focus_orbit(d, p, track, src=False, backend='cpu', **k)['image'],
+        patches=lambda d, **k: pt.backproject(d, p, line, pts, **k),
+        echoes_to_fx=lambda d, **k: pt.echoes_to_fx(d, p, **k)['S'],
+        form_stripmap=lambda d, **k: pt.form_stripmap(d, p, rows=(48, 80), backend='cpu', **k)[0],
+        focus_burst=lambda d, **k: bm.focus_burst(d, b, backend='cpu', **k)[0],
+        burst_backproject=lambda d, **k: bm.backproject(d, b, np.zeros((1, 4)), rb[None, 40:44], **k))
+    for name, f in calls.items():
+        d, q = (be, b) if 'burst' in name else (raw, p)
+        rc = sm.range_compress(d, q)
+        with warnings.catch_warnings(record=True) as said:
+            warnings.simplefilter('always')
+            bare, plain = f(rc, compressed=True), f(d, rwin='taylor')
+            assert not [w for w in said if 'rwin' in str(w.message)], name
+            got = f(rc, compressed=True, rwin='taylor')
+        said = [w for w in said if 'rwin' in str(w.message)]
+        assert len(said) == 1 and said[0].category is fastsar.FastSARWarning and said[0].filename == __file__, name
+        assert "rwin='taylor' is not applied" in str(said[0].message) and 'range_compress(raw, p, rwin=' in str(said[0].message)
+        assert np.array_equal(got, bare), name
+        assert rel_db(f(sm.range_compress(d, q, 'taylor'), compressed=True), plain) < -30, name
+
+
+def test_real_valued_echoes_are_refused():
+    """The focusers and the exact references take complex echoes: real or integer samples (an I/Q pair left interleaved, one channel alone) raise a
+    TypeError that says how to make them complex, and the same echoes as complex numbers form."""
+    from fastsar import burst as bm, patches as pt
+    p = sm.make_params(na=128, swath=60.0)
+    raw = sm.simulate(p, [[0.0, p.r0]])
+    b = bm.make_bursts('scansar', nburst=1, n=64, swath=60.0)[0]
+    echo = bm.simulate(b, [[0.0, b.r0]])
+    track = pt.straight_track(p) + np.array([0.0, -p.r0 * np.cos(0.6), p.r0 * np.sin(0.6)])
+    calls = dict(omegak=(raw, lambda d: sm.omegak(d, p, backend='cpu')), rda=(raw, lambda d: sm.rda(d, p, backend='cpu')),
+                 focus_stripmap=(raw, lambda d: sm.focus_stripmap(d, p, 'rda', backend='cpu')),
+                 focus_orbit=(raw, lambda d: sm.focus_orbit(d, p, track, src=False, backend='cpu')),
+                 focus_burst=(echo, lambda d: bm.focus_burst(d, b, backend='cpu')),
+                 range_compress=(raw, lambda d: sm.range_compress(d, p)),
+                 backproject=(raw, lambda d: sm.backproject(d, p, np.zeros((1, 4)), p.r0 + np.arange(4.0)[None])),
+                 burst_backproject=(echo, lambda d: bm.backproject(d, b, np.zeros((1, 4)), b.r0 + np.arange(4.0)[None])),
+                 echoes_to_fx=(raw, lambda d: pt.echoes_to_fx(d, p)),
+                 form_stripmap=(raw, lambda d: pt.form_stripmap(d, p, rows=(48, 80), backend='cpu')),
+                 patches_backproject=(raw, lambda d: pt.backproject(d, p, pt.straight_track(p), np.array([[0.0, p.r0, 0.0]]))))
+    for name, (d, f) in calls.items():
+        for bad in (d.real, d.real.astype(np.float32), np.round(d.real * 100).astype(np.int16)):
+            with pytest.raises(TypeError, match=r'echoes must be complex .*data\[..., 0\]'):
+                f(bad)
+        f(d.astype(np.complex64))
+        if 'burst' not in name:
+            f(d.tolist())
+
+
+def test_a_real_phase_history_of_a_mosaic_is_refused():
+    """patches.form_mosaic refuses a real phase history as form_image does."""
+    from fastsar import patches as pt
+    p = sm.make_params(na=128, swath=60.0)
+    fx = pt.echoes_to_fx(sm.simulate(p, [[0.0, p.r0]]), p)
+    with pytest.raises(TypeError, match='must be complex'):
+        pt.form_mosaic(dict(fx, S=fx['S'].real), pt.straight_track(p), (0.0, p.r0, 0.0), 32, 32, 1.0, 1.0, backend='cpu')

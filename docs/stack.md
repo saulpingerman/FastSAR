@@ -254,8 +254,10 @@ On the pairs measured it moved the translation by 0.01 to 0.1 pixel and raised t
   coherence. Both images lie on one plane, so ground in the plane has no phase and there is no flat-earth
   fringe; one linear fringe, which a difference of orbit errors leaves, is removed where the image has one, and
   the topographic phase of a surface `dem(lat, lon)` if one is given. A point h above the plane turns the phase
-  by 2 pi h / `height_of_ambiguity`; motion d toward the radar by 4 pi d / wavelength (`height_per_radian`,
-  `displacement_per_radian`). `flatness` summarizes what is left at the scale of 128 pixels.
+  by 2 pi h / `height_of_ambiguity`, and motion d toward the radar from a to b by -4 pi d / wavelength. The phase
+  times `height_per_radian` is the height, and times `displacement_per_radian` (negative) the motion along the line
+  of sight, positive toward the radar. a is the reference collection, the first given by default, and
+  `baseline['days']` is b's start less a's. `flatness` summarizes what is left at the scale of 128 pixels.
 - `stack.coherent_sum(a, b)`: the second image brought to the first's phase (the fringe, and the phase of the
   surroundings of each pixel) and amplitude, and added. Signal adds in amplitude and noise in power, so the
   signal-to-noise ratio gains 1 + coherence, 3 dB at most, at full resolution. `gain` reports it as measured:

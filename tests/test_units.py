@@ -446,7 +446,7 @@ def test_input_checks(scene):
     expect(bad, 'ImageFormer: backend passed by position', lambda: fastsar.ImageFormer(col.ant, col.fmin, col.df, K, *g, 'cpu'), TypeError)
     expect(bad, "algorithm='pfa' with e1 across the track (look angle not monotonic)",
            lambda: fastsar.form_image(S, col.ant, col.fmin, col.df, 64, 64, 0.5, 0.5, (1.0, 0.0, 0.0), (0.0, 1.0, 0.0),
-                                      algorithm='pfa', pfa_guard=5.0), ValueError)
+                                      algorithm='pfa'), ValueError)
     expect(bad, 'former called with NaN', lambda: former(Sn), ValueError)
     small = fastsar.form_image(S, col.ant, col.fmin, col.df, 6, 4, 0.5, 0.5, GRID['e1'], GRID['e2'], backend='cpu')
     check(bad, '6 x 4 grid (smaller than a tile) against the 128 x 128 image', rel_db(small, ref_img[61:67, 62:66]), -80)
@@ -497,7 +497,7 @@ def test_reference_range(fine):
     ir = fastsar.form_image(Sr, colr.ant, colr.fmin, colr.df, **kwr)
     ir2 = fastsar.form_image(Sr2, colr.ant, colr.fmin, colr.df, ref=refr, **kwr)
     check(bad, 'form_image with ref against the |ant|-referenced image', 10 * np.log10(np.sum(abs(ir2 - ir) ** 2) / np.sum(abs(ir) ** 2)), -90)
-    kwp = dict(kwr, algorithm='pfa', pfa_guard=10.0, e1=(0.0, 1.0, 0.0), e2=(1.0, 0.0, 0.0))     # e1 along the track
+    kwp = dict(kwr, algorithm='pfa', e1=(0.0, 1.0, 0.0), e2=(1.0, 0.0, 0.0))     # e1 along the track
     ipr = fastsar.form_image(Sr, colr.ant, colr.fmin, colr.df, **kwp)
     ipr2 = fastsar.form_image(Sr2, colr.ant, colr.fmin, colr.df, ref=refr, **kwp)
     check(bad, "algorithm='pfa' with ref against the |ant|-referenced image", rel_db(ipr2, ipr), -90)

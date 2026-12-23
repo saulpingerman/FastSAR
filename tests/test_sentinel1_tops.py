@@ -440,6 +440,10 @@ def test_burst_former(tops, backend, precision, monkeypatch):
     assert np.abs(g - a).max() <= 1e-5 * np.abs(a).max()
     f.release()
     assert not f._rc
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(3) as ex:                        # one former asked from several threads, its profiles not made yet
+        assert all(np.array_equal(host(v), a) for v in ex.map(lambda _: f.plane(origin, nx, ny, spx, spy, e1, e2), range(6)))
+    f.release()
     if precision == 'float32':
         assert np.array_equal(ftops.ground_burst(col, meta, origin, nx, ny, spx, spy, e1, e2, backend=backend, bandwidth=BAND), a)
     # the other windows and options of the single-precision kernels against float64

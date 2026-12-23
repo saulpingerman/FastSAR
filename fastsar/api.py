@@ -30,10 +30,9 @@ half path, a vendor's reference point); both algorithms honor it (polar format r
 pfa_support: 'union' (default) keeps every pulse's band on the polar-format raster, the trapezoidal support of
 backprojection; 'inscribed' keeps the rectangle common to all pulses, a clean window at the cost of the bandwidth
 outside it (half the range bandwidth in the ground plane of a squinted orbital spotlight, little in the slant plane).
-pfa_guard: polar format's stages (the default on every backend) keep wrap-around out of the image with two gates of
-their own, in range and in azimuth, whose edges lie the larger of 8 pixels and 3% of the half extent beyond the
-picture and its displacement; pfa_guard sets the image's scale there (the size of the azimuth transform it gave the
-JAX program of 0.3.0, removed in 1.0.0) and nothing else.
+pfa_guard: no effect, deprecated. Polar format keeps wrap-around out of the image with two gates of its own, in range
+and in azimuth, whose edges lie the larger of 8 pixels and 3% of the half extent beyond the picture and its
+displacement. Its image has backprojection's scale, as every image of FastSAR (docs/products.md).
 
 pfa_subimages: polar format with its wavefront curvature corrected (fastsar._subimage): None (default) forms the
 picture about the scene reference point, as before; 'auto' forms it in the fewest tiles that hold the residual
@@ -573,6 +572,63 @@ def _gate_plan(ant, ref, fmin, df, K, nx, ny, spx, spy, e1, e2):
                 fmin=float(f0 + k0 * df2), df=float(df2))
 
 
+_CUT = threading.local()     # .on: the caller zeroes what lies beyond the samples' range period (form_cphd)
+
+
+class _beyond_is_cut:
+    """with _beyond_is_cut(on): this thread's formers do not warn of a grid deeper than the range period."""
+
+    def __init__(self, on=True):
+        self.on = on
+
+    def __enter__(self):
+        self.was, _CUT.on = getattr(_CUT, 'on', False), self.on
+
+    def __exit__(self, *exc):
+        _CUT.on = self.was
+
+
+def _warn_if_deep(ant, df, nx, ny, spx, spy, e1, e2, polar=False):
+    """A warning where the grid spans more range from one pulse than the samples resolve without ambiguity, c / (2 df):
+    exact backprojection refuses such a grid, the factorized former repeats the scene on it, and polar format's range gate
+    may keep the repetition and drop the scatterer (polar=True)."""
+    period = 299792458.0 / (2.0 * df)
+    if getattr(_CUT, 'on', False) or np.hypot((nx - 1) * spx, (ny - 1) * spy) <= period:
+        return
+    from .exact import _distance_to_rectangle
+    e1, e2 = np.asarray(e1, np.float64), np.asarray(e2, np.float64)
+    x0 = -(nx / 2.0) * spx * e1 - (ny / 2.0) * spy * e2
+    a, b = (nx - 1) * spx, (ny - 1) * spy
+    near = _distance_to_rectangle(ant, x0, e1, e2, 0.0, a, 0.0, b)
+    far = np.linalg.norm(np.array([x0 + u * e1 + v * e2 for u in (0.0, a) for v in (0.0, b)])[None] - ant[:, None], axis=2).max(1)
+    span = float((far - near).max())
+    if span > period:
+        seen = ('a scatterer can appear about that far from its place in range, and not at its place' if polar else
+                'every scatterer appears again about that far from its place in range, as a ghost that can be nearly as strong')
+        _warnings.warn(f'{"polar format: " if polar else ""}the grid spans up to {span:.1f} m of range from one pulse, more than the '
+                       f'{period:.1f} m, c / (2 df), that the samples resolve without ambiguity: {seen}. Form a smaller grid (or several), or use samples spaced more finely in frequency')
+
+
+class _Turn:
+    """What makes the calls of one former take turns: they share its work buffers, its programs and its device blocks. A
+    lock that the same thread may take again; a copy of the former shares the buffers, so it shares the turn."""
+
+    def __init__(self):
+        self._lock = threading.RLock()
+
+    def __enter__(self):
+        self._lock.acquire()
+
+    def __exit__(self, *exc):
+        self._lock.release()
+
+    def __deepcopy__(self, memo):
+        return self
+
+    def __reduce__(self):                     # a former sent to another process takes turns of its own there
+        return _Turn, ()
+
+
 class _Staged:
     """A phase history staged for a JAX or TPU former (ImageFormer.stage): the host array, its device planes and
     scale, and the program they were padded for. Without planes (hre None) the history stays on the host: as the
@@ -622,6 +678,7 @@ class ImageFormer:
     the plan in words."""
 
     _padded = None              # _MosaicFormer's padded= (patches.form_mosaic)
+    _deep = True                # warn of a grid deeper than the range period (a mosaic's patches are cut to their own ranges)
 
     def __init__(self, ant, fmin, df, K, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), *, backend='auto',
                  precision='float32', window=True, T='auto', levels=None, pmax='auto', target_db=-40.0, aperture_weight=None,
@@ -637,6 +694,7 @@ class ImageFormer:
                          dict(window=window, pmax=pmax, target_db=target_db, aperture_weight=aperture_weight, ref=ref,
                               range_gate=range_gate, **({} if padded is None else dict(padded=padded))))
         self._f32 = None
+        self._turn = _Turn()                 # calls of this former take turns (__call__)
         if self.K < 2:
             raise ValueError(f'K must be at least 2 frequency samples, got {K}')
         if not (np.isfinite(fmin) and np.isfinite(df) and fmin > 0 and df > 0):
@@ -644,6 +702,8 @@ class ImageFormer:
         self.window = window
         col = Collect(fmin=float(fmin), df=float(df), K=self.K, ant=self.ant, res=0.5)
         nx, ny, e1, e2 = _check_grid(nx, ny, spx, spy, e1, e2)
+        if self._deep:
+            _warn_if_deep(self.ant, float(df), nx, ny, spx, spy, e1, e2)
         b = _backend(backend)
         self.backend = 'cpu' if b == 'metal' else b          # no Metal kernels for the factorized former
         self._weighted = aperture_weight is not None
@@ -830,16 +890,18 @@ class ImageFormer:
         S = self._host(S) if self.range_gate is None else self._gate(S)
         if self._streams():
             return _Staged(S, None, None, None, None)
-        hre, him, scale = self._upload(S)
-        return _Staged(S, hre, him, scale, self._fn)
+        fn = self._fn                        # read once: a call on another thread may put a smaller program in its place
+        hre, him, scale = self._upload(S, fn)
+        return _Staged(S, hre, him, scale, fn)
 
-    def _upload(self, S):
-        """The host history scaled, uploaded and padded for this former's program: (hre, him, scale). A history whose
-        planes do not fit in device memory raises MemoryError."""
+    def _upload(self, S, fn=None):
+        """The host history scaled, uploaded and padded for the program fn (this former's when None): (hre, him, scale). A
+        history whose planes do not fit in device memory raises MemoryError."""
         from . import ffbp2
+        fn = self._fn if fn is None else fn
         try:
-            hre, him, scale = ffbp2.prepare(self._pol, S, getattr(self._fn, 'layout', None))
-            hre, him = self._fn.pad(hre, him)
+            hre, him, scale = ffbp2.prepare(self._pol, S, getattr(fn, 'layout', None))
+            hre, him = fn.pad(hre, him)
         except Exception as e:
             # a device out of memory, whatever class the runtime raised it as (JaxRuntimeError for a failed
             # computation; a buffer allocation that fails on a TPU has surfaced as a ValueError)
@@ -936,7 +998,14 @@ class ImageFormer:
         history scaled to its peak: sums of many pulses and samples on a bright scene) is formed again at float32 on
         the same backend, and former.fallback says so. The pixels are tested on the device, not on the host: the
         cuda former tests its image itself (and raises), and the jax and tpu programs' parts are tested before they
-        come to the host (_jax_image)."""
+        come to the host (_jax_image).
+
+        Calls of one former from several threads take turns, and each gets the image it would get alone; stage() does
+        not wait for a turn, so that the next history can be prepared while one forms."""
+        with self._turn:
+            return self._call(S)
+
+    def _call(self, S):
         if self.precision != 'float16':
             return self._form_image(S)[0]
         try:
@@ -964,7 +1033,8 @@ class ImageFormer:
         """A float32 former of the same backend, grid, tiles and levels (built once)."""
         if self._f32 is None:
             a, kw = self._rebuild
-            self._f32 = type(self)(*a, backend=self.backend, precision='float32', T=self.T, levels=self.levels, **kw)
+            with _beyond_is_cut():                       # (this former has warned of its grid)
+                self._f32 = type(self)(*a, backend=self.backend, precision='float32', T=self.T, levels=self.levels, **kw)
         return self._f32
 
     def _form_image(self, S):
@@ -1380,13 +1450,15 @@ class _MosaicFormer(ImageFormer):
     then averaged over the aperture's pulses alone, and the jax and tpu backends apply it in the form of the cpu and
     cuda final stages, (w0 + gx dx)(1 + gy / w0 dy), in one final stage (without padded: w0 + gx dx + gy dy, three)."""
 
+    _deep = False
+
     def __init__(self, *args, padded=None, **kw):
         self._padded = padded
         super().__init__(*args, **kw)
 
 
 def form_image(S, ant, fmin, df, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), *, algorithm='ffbp',
-               backend='auto', precision='float32', window=True, T='auto', levels=None, pmax='auto', pfa_guard=300.0, pfa_support='union', target_db=-40.0,
+               backend='auto', precision='float32', window=True, T='auto', levels=None, pmax='auto', pfa_guard=None, pfa_support='union', target_db=-40.0,
                ref=None, interp=None, upsample=None, center=None, range_gate='auto', pfa_subimages=None, pfa_read=None):
     """Form the complex image [nx, ny] (complex64). See the module docstring for the arguments. precision, T, levels,
     pmax, target_db and range_gate (ImageFormer's) apply to factorized backprojection, pfa_guard, pfa_support,
@@ -1396,6 +1468,9 @@ def form_image(S, ant, fmin, df, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
     on every call."""
     if algorithm not in ('ffbp', 'pfa', 'bp'):
         raise ValueError("algorithm must be 'ffbp', 'pfa' or 'bp'")
+    if pfa_guard is not None:
+        _warnings.deprecated('form_image: pfa_guard has no effect. Polar format keeps wrap-around out of the image with gates of its '
+                      "own, and its image has backprojection's scale", '1.0', '2.0')
     if algorithm != 'bp':
         for n, v in (('interp', interp), ('upsample', upsample), ('center', center)):
             if v is not None:
@@ -1427,7 +1502,7 @@ def form_image(S, ant, fmin, df, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
                 raise ValueError(f'ref must hold one range per pulse ({P}), got shape {np.shape(ref)}')
             S = rereference(S, float(fmin), float(df), np.asarray(ref, np.float64) - np.linalg.norm(col.ant, axis=1))
         e1, e2 = np.asarray(e1, np.float64), np.asarray(e2, np.float64)
-        return _pfa_staged(S, col, nx, ny, spx, spy, e1, e2, pfa_guard, window, pfa_support, how, pfa_subimages,
+        return _pfa_staged(S, col, nx, ny, spx, spy, e1, e2, window, pfa_support, how, pfa_subimages,
                            pfa_read)
     return ImageFormer(ant, fmin, df, S.shape[1], nx, ny, spx, spy, e1, e2, backend=backend, precision=precision,
                        window=window, T=T, levels=levels, pmax=pmax, target_db=target_db, ref=ref,
@@ -1481,24 +1556,22 @@ def _pfa_auto(samples):
     return quick._auto(int(samples))
 
 
-def _pfa_staged(S, col, nx, ny, spx, spy, e1, e2, guard, window, support, backend, subimages=None, read=None,
+def _pfa_staged(S, col, nx, ny, spx, spy, e1, e2, window, support, backend, subimages=None, read=None,
                 info=None):
     """Polar format by the stages of fastsar.quick (each pulse gated to the scene's range bins and read at the
     raster's range wavenumbers, each range wavenumber gated to the scene's azimuth extent and read at the raster's
-    azimuth wavenumbers at the pulses' own spacing, the padded transforms, the read at the apparent positions): the
-    image of the JAX program to its accuracy, at its scale, which is the raster's sum over the transform's range
-    period and not backprojection's sum over the samples. guard sets that scale as it did (the size of the
-    program's azimuth transform) and nothing else. What it did for the program, keep echoes from beyond the image
-    from wrapping into it, the two gates do here at any distance: their edges (quick._geometry's gx, gy: the larger
+    azimuth wavenumbers at the pulses' own spacing, the padded transforms, the read at the apparent positions), at
+    backprojection's scale: a scatterer of sample amplitude a peaks at a times the window sum (quick._geometry's
+    gain, the raster's cell over the samples'). Echoes from beyond the image are kept from wrapping into it by the two
+    gates, at any distance: their edges (quick._geometry's gx, gy: the larger
     of 8 pixels and 3% of the half extent, a raised cosine) lie beyond the picture and its displacement, and the
     raster's periods hold the picture, the displacement and a gate's far edge, so what an edge passes wraps to
     beyond the picture's opposite edge. A scatterer inside a gate's edge leaves its near sidelobes in the far
     half of the picture, 50 dB below its peak with the Taylor window (tests/test_pfa_paths.py).
 
-    subimages: None, 'auto' or (kx, ky): subimage polar format (fastsar._subimage), every tile at the whole
-    picture's scale (k times the whole picture's |dts|), with the read `read` ('kaiser' when None). info: a dict
+    subimages: None, 'auto' or (kx, ky): subimage polar format (fastsar._subimage), with the read `read` ('kaiser' when None). info: a dict
     that receives the layout, the predicted residual curvature and the read."""
-    from . import pfa2, quick
+    from . import quick
     P, K = S.shape
     bad = []
 
@@ -1508,15 +1581,17 @@ def _pfa_staged(S, col, nx, ny, spx, spy, e1, e2, guard, window, support, backen
     quick._blocks(scan, P, int(max(1, (1 << 18) // K)))
     if bad:
         _check_history(S, P)                        # raises, naming the first pulse
-    ur = float(-(col.ant[P // 2] / np.linalg.norm(col.ant[P // 2])) @ e2)
-    nfx = pfa2._fft_size(nx + int(2 * guard / spx))
-    k = 4.0 * (col.fmin + (K // 2) * col.df) * col.df * ur * ur * spx * spy * nfx / 299792458.0 ** 2      # times |dt|
     info = {} if info is None else info
+    _warn_if_deep(col.ant, col.df, nx, ny, spx, spy, e1, e2, polar=True)
+    rough = quick._uneven(col.ant, col.fmin, col.df, K, nx, spx, e1, e2, window)
+    if rough:
+        _warnings.warn(f"{rough}. Use algorithm='bp', which sums the pulses where they are, or put empty (zero) pulses into the "
+                       'missing slots, with their positions, as io.read_cphd does')
     if subimages is None and read is None:
         _pfa_ambiguity(col, K, nx, ny, spx, spy, e1, e2, (1, 1))
         img = quick._pfa(S, col.ant, col.fmin, col.df, nx, ny, spx, spy, e1, e2, correct=True, window=window,
                          backend=backend, complex_image=True, info=info, warn=True, support=support,
-                         scale=lambda g: k * abs(g['dts']), layout='azimuth', poly='auto', edge=quick.EDGE)
+                         layout='azimuth', poly='auto', edge=quick.EDGE)
     else:
         from . import _subimage
         rd = quick._read('kaiser' if (read is None and subimages is not None) else read)
@@ -1530,13 +1605,8 @@ def _pfa_staged(S, col, nx, ny, spx, spy, e1, e2, guard, window, support, backen
             subimages, res, margin = (1, 1), None, 0
         info.update(read=rd[:3], residual_db=None if res is None else res[1])
         _pfa_ambiguity(col, K, nx, ny, spx, spy, e1, e2, subimages, margin)
-        # the whole picture's |dts| (quick._geometry's, about the scene reference point), for every tile's scale
-        u = col.ant / np.linalg.norm(col.ant, axis=1)[:, None]
-        t = (u @ e1) / -(u @ e2)
-        dts = (t[-1] - t[0]) / int(quick._places(t)[-1])
         img = _subimage.form(S, col.ant, col.fmin, col.df, nx, ny, spx, spy, e1, e2, tiles=subimages, read=rd,
-                             backend=backend, window=window, support=support, scale=k * abs(dts), margin=margin,
-                             info=info)
+                             backend=backend, window=window, support=support, margin=margin, info=info)
     return _to_host(img) if type(img).__module__.startswith('cupy') else img
 
 
