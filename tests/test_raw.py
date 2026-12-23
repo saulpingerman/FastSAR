@@ -1332,3 +1332,37 @@ def test_troposphere_offset_reference():
     trop = dict(delay=io.troposphere_delay(tx, tx, srp), origin=np.zeros(3), R=np.eye(3))
     off = io._troposphere_offset(trop, tx, np.stack([srp[2], srp[2] + 1500.0 * up, srp[2] + 30e3 * east]))[0]
     assert abs(off[0]) < 1e-6 and off[1] < -0.3 and off[2] > 0.01
+
+
+@pytest.mark.parametrize('name', ['nisar', 'palsar', 'sentinel1', 'ers'])
+def test_start_is_iso_utc(name, request, tmp_path):
+    """meta['start'] is the UTC of the first pulse in ISO 8601, as read_cphd's is the collection's, whatever epoch tx_time
+    counts from; start_tx_time is tx_time there. An image's SICD states that start and counts its times from it, and a
+    pair's days follow from the two starts."""
+    import datetime
+    import re
+    from fastsar import stack
+    case = request.getfixturevalue(name)
+    path = case.get('path') or case['dir']
+    kw = dict(pulses=(20, 200)) if name in ('sentinel1', 'ers') else {}
+    _, meta = io.read_collection(path, meta=True, height=h0, **kw)
+    assert re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}', meta['start']), meta['start']
+    t0 = float(meta['tx_time'][0])
+    assert abs(meta['start_tx_time'] - t0) < 1e-6
+    start = datetime.datetime.fromisoformat(meta['start'])
+    if name == 'sentinel1':                      # GPS seconds, 18 s ahead of UTC in these years
+        assert abs(io.gps_seconds(meta['start']) - t0) < 2e-6
+    else:                                        # seconds of the state vectors' day
+        assert abs((start - start.replace(hour=0, minute=0, second=0, microsecond=0)).total_seconds() - t0 % 86400.0) < 2e-6
+    if name == 'ers':
+        return                                   # (850 km away: its images are test_form_ers's)
+    out = fastsar.form_cphd(path, backend='cpu', spacing=1.0, height=h0, extent=(40.0, 40.0))
+    sm = products.sicd_meta(out)[0]
+    t = np.asarray(out['meta']['tx_time'])
+    late = np.datetime64(out['meta']['start']) - np.datetime64(sm.Timeline.CollectStart.rstrip('Z'))
+    assert 0 <= late / np.timedelta64(1, 'us') <= (1 if name == 'sentinel1' else 0)        # (its times: GPS seconds, to 0.2 us)
+    assert sm.Timeline.CollectDuration == pytest.approx(t[-1] - t[0], abs=1e-5)
+    assert 0 <= sm.ImageFormation.TStartProc < sm.ImageFormation.TEndProc <= sm.Timeline.CollectDuration + 1e-9
+    g = stack.geometry(out)
+    later = dict(g, start=str(np.datetime64(g['start']) + np.timedelta64(12 * 86400, 's')))
+    assert stack.baseline(g, later, tuple(float(v[0]) for v in case['truth'][:2]))['days'] == pytest.approx(12.0)

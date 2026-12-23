@@ -259,7 +259,7 @@ Warning classes ([versioning.md](versioning.md#warnings)); filter by class, sinc
   `rcv`, `ref`, `R`, `origin`, `srp`, `tx_time`, `rcv_time`, `range_window` and `range_period` (the one-way range about
   which each pulse's samples hold one period c / (2 df), and the period), `pulses`, `vectors` (only where the file
   leaves out slots of its pulse train, which the reader fills with empty pulses: the file's vector of each row, -1 for
-  an empty pulse put in a slot), `polarization`, `channel`, `mode`, `start`, `collector`, `core_name`, `cphd_version`,
+  an empty pulse put in a slot), `polarization`, `channel`, `mode`, `start` (UTC, `'YYYY-MM-DDThh:mm:ss.ffffff'`), `collector`, `core_name`, `cphd_version`,
   `domain`, `notes` (which for a 0.3 file begin with `'CPHD 0.3 file'`). In a 0.3 file the TropoSRP field, whose units
   0.3 does not define, is reported in `notes` and not applied (`troposphere='model'` applies the modeled delay, and
   `troposphere='file'` is refused); a 0.3 file whose frequencies are offsets from a reference frequency it does not give

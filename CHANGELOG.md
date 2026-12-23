@@ -54,6 +54,11 @@ was published on PyPI.
 
 ### Changed
 
+- `form_image(algorithm='pfa')` returns pixels hundreds to thousands of times larger than 0.5's (276 to 1,341 times on eight
+  grids at the default `pfa_guard`; the factor follows the grid's size and spacing): it now has backprojection's scale. To
+  keep a threshold set on the old pixels, multiply it by one gain, the ratio of the new image to the old one on your grid.
+- `stack.interferogram`'s `displacement_per_radian` is negative. Displacements computed with it since 0.3.0 have the wrong
+  sign: multiply them by -1.
 - `stripmap.omegak` and `stripmap.rda` run wholly on the device: the float64 phases and interpolation positions that
   0.5 computed with NumPy on the host are split into one-axis factors (float64 on the host, reduced modulo one
   cycle) and small two-axis remainders computed where the transforms run (C++ kernels with OpenMP on `cpu`, CuPy
@@ -147,6 +152,14 @@ unchanged.
 
 ### Fixed
 
+- `meta['start']` is an ISO 8601 UTC time from every reader: the raw readers wrote `'2026-01-01T00:00:00 + 1.0 s'` or
+  `'GPS 1.4e9 s'`, and `stack.baseline`'s `days` was `None` for their images. The new `meta['start_tx_time']` is the value
+  of `tx_time` at that start.
+- The SICD of an image formed from NISAR, PALSAR or ERS raw data stated no readable `CollectStart` and counted its times
+  from midnight, and its SIDD repeated the start. Both now state the first pulse's time, and the SICD counts from it. Points
+  projected through the old SICDs were consistent (0.2 mm at 13 h of the day and a 2.2 s aperture), but the antenna
+  position read from `ARPPoly` was up to 7 m off. 0.5.0 wrote them the same way. Sentinel-1's
+  were right.
 - `io.read_collection` raises a `TypeError` for a keyword that no reader takes, and names the nearest one; it dropped a
   misspelled keyword. A keyword of another format's reader is still dropped with a note.
 - One `ImageFormer` called from several threads at once gave wrong images on the `cpu` backend, without an error: the calls
