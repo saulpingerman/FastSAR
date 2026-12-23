@@ -238,6 +238,18 @@ def test_read_collection_dispatch(nisar):
     assert col['S'].shape[0] > 0 and any('troposphere delay removed' in n for n in meta['notes'])
 
 
+def test_read_collection_refuses_an_unknown_keyword(nisar):
+    """A keyword no reader knows is an error that names the nearest one, before the file is opened; one that another
+    format's reader takes is dropped, with a note."""
+    for wrong, right in (('tropopshere', 'troposphere'), ('poalrization', 'polarization'), ('pulse', 'pulses')):
+        with pytest.raises(TypeError, match=f"unexpected keyword argument '{wrong}'.*mean '{right}'"):
+            io.read_collection(nisar['path'], meta=True, **{wrong: 1})
+        with pytest.raises(TypeError, match=wrong):
+            io.read_collection('no such file.cphd', **{wrong: 1})
+    _, meta = io.read_collection(nisar['path'], meta=True, swath='IW2', block=16)
+    assert any('not applicable to a NISAR file: swath' in n for n in meta['notes'])
+
+
 @pytest.fixture(scope='module')
 def palsar(tmp_path_factory):
     """The same scene written as an ALOS PALSAR level 1.0 look-alike (CEOS leader and image files)."""

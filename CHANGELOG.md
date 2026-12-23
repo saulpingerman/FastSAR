@@ -147,6 +147,8 @@ unchanged.
 
 ### Fixed
 
+- `io.read_collection` raises a `TypeError` for a keyword that no reader takes, and names the nearest one; it dropped a
+  misspelled keyword. A keyword of another format's reader is still dropped with a note.
 - One `ImageFormer` called from several threads at once gave wrong images on the `cpu` backend, without an error: the calls
   shared the former's work buffers. Calls of one former now take turns on every backend and give the images of calls
   made alone, and `ExactFormer`'s, which share upload buffers on `cuda`, do too. `stage()` still runs beside a call.

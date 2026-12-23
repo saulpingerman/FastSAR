@@ -267,7 +267,8 @@ Warning classes ([versioning.md](versioning.md#warnings)); filter by class, sinc
 - `read_collection(path, **kw)`: dispatches on the path: `.h5` to `read_nisar`, Sentinel-1 product names (`S1...`,
   raw or `.SAFE`) to `read_sentinel1`, a CEOS product (a directory, a zip, or a data file beside its leader) by the
   mission its leader names to `read_ers` or `read_palsar` (a RADARSAT-1 product is refused with a `ValueError`: its
-  reader never ran on a real frame), anything else to `read_cphd`.
+  reader never ran on a real frame), anything else to `read_cphd`. A keyword that only another format's reader takes is
+  dropped with a note in `meta`; one that no reader takes raises a `TypeError`.
 - `read_nisar(path, *, frequency=None, polarization=None, meta=False, height=None, band_margin=1.0, block=1024,
   range_delay=None, troposphere='model', orbit=None, reference_range=None, doppler='auto')`: a
   NISAR L0B RRSD granule as `read_cphd` returns a CPHD (range compressed, frequency domain, a moving scene
