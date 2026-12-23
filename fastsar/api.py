@@ -588,9 +588,10 @@ class _beyond_is_cut:
         _CUT.on = self.was
 
 
-def _warn_if_deep(ant, df, nx, ny, spx, spy, e1, e2):
+def _warn_if_deep(ant, df, nx, ny, spx, spy, e1, e2, polar=False):
     """A warning where the grid spans more range from one pulse than the samples resolve without ambiguity, c / (2 df):
-    exact backprojection refuses such a grid, the factorized former repeats the scene on it."""
+    exact backprojection refuses such a grid, the factorized former repeats the scene on it, and polar format's range gate
+    may keep the repetition and drop the scatterer (polar=True)."""
     period = 299792458.0 / (2.0 * df)
     if getattr(_CUT, 'on', False) or np.hypot((nx - 1) * spx, (ny - 1) * spy) <= period:
         return
@@ -602,9 +603,10 @@ def _warn_if_deep(ant, df, nx, ny, spx, spy, e1, e2):
     far = np.linalg.norm(np.array([x0 + u * e1 + v * e2 for u in (0.0, a) for v in (0.0, b)])[None] - ant[:, None], axis=2).max(1)
     span = float((far - near).max())
     if span > period:
-        _warnings.warn(f'the grid spans up to {span:.1f} m of range from one pulse, more than the {period:.1f} m, c / (2 df), that the '
-                       'samples resolve without ambiguity: every scatterer appears again about that far from its place in range, '
-                       'as a ghost that can be nearly as strong. Form a smaller grid (or several), or use samples spaced more finely in frequency')
+        seen = ('a scatterer can appear about that far from its place in range, and not at its place' if polar else
+                'every scatterer appears again about that far from its place in range, as a ghost that can be nearly as strong')
+        _warnings.warn(f'{"polar format: " if polar else ""}the grid spans up to {span:.1f} m of range from one pulse, more than the '
+                       f'{period:.1f} m, c / (2 df), that the samples resolve without ambiguity: {seen}. Form a smaller grid (or several), or use samples spaced more finely in frequency')
 
 
 class _Turn:
@@ -1578,6 +1580,7 @@ def _pfa_staged(S, col, nx, ny, spx, spy, e1, e2, window, support, backend, subi
     if bad:
         _check_history(S, P)                        # raises, naming the first pulse
     info = {} if info is None else info
+    _warn_if_deep(col.ant, col.df, nx, ny, spx, spy, e1, e2, polar=True)
     rough = quick._uneven(col.ant, col.fmin, col.df, K, nx, spx, e1, e2, window)
     if rough:
         _warnings.warn(f"{rough}. Use algorithm='bp', which sums the pulses where they are, or put empty (zero) pulses into the "

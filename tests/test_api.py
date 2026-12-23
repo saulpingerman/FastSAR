@@ -700,6 +700,25 @@ def test_a_grid_deeper_than_the_range_period_warns(tmp_path):
         assert not any('ambiguity' in m for m in said) and out['range_window']['held'] < 0.9
 
 
+def test_polar_format_on_a_grid_deeper_than_the_range_period_warns():
+    """Polar format on such a grid can show a scatterer one period from its place and nothing at its place: the warning
+    says so, once, for one picture and for tiles, and a grid within the period says nothing."""
+    c = sim.make_collect(res=0.5, scene=60.0, r0=1e4, graze_deg=35.0)
+    S = sim.simulate_brute(c, np.array([[80.0, 0.0, 0.0]]), np.ones(1)).astype(np.complex64)
+    period = 299792458.0 / (2 * c.df)
+    form = lambda ny, **kw: fastsar.form_image(S, c.ant, c.fmin, c.df, 48, ny, 0.5, 0.4, (0.0, 1.0, 0.0), (1.0, 0.0, 0.0), algorithm='pfa',
+                                               backend='cpu', **kw)
+    img, said = _messages(form, 600)
+    said = [m for m in said if 'ambiguity' in m]
+    assert len(said) == 1 and said[0].startswith('polar format: the grid spans') and f'{period:.1f} m' in said[0]
+    assert 'not at its place' in said[0] and 'smaller grid' in said[0]
+    row, true = np.abs(img[24]), 300 + 200
+    shown = int(np.argmax(row))
+    assert abs(shown - (true - round(period / np.cos(np.radians(35.0)) / 0.4))) < 4 and row[true - 4:true + 5].max() < 0.1 * row[shown]
+    assert len([m for m in _messages(form, 600, pfa_subimages=(1, 2))[1] if 'resolve without ambiguity' in m]) == 1
+    assert not [m for m in _messages(form, int(0.9 * period / 0.4))[1] if 'resolve without ambiguity' in m]
+
+
 def test_polar_format_on_an_uneven_train_warns(tmp_path):
     """Polar format says so where the pulse train makes its error larger than the documented one: more than a twentieth of the
     slots empty, or pulses unevenly spaced. The estimate is within 6 dB of the measured error. An even train, one with a few
