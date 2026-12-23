@@ -12,8 +12,8 @@ deprecated are gone, and so are Python 3.10 and the RADARSAT-1 reader. Code that
 wrongly or empty, are now refused (Fixed, below). [docs/migrating.md](docs/migrating.md#from-05-to-10) gives the line
 to write instead of each removed call.
 
-Omega-k and the range-Doppler algorithm now run wholly on the CPU, GPU or TPU, 28 to 160 times faster than in 0.5.0 on
-a 16384 by 4096 stripmap, and focus stripmaps collected from orbit. Polar format can correct its wavefront curvature
+Omega-k and the range-Doppler algorithm now run wholly on the CPU, GPU or TPU and focus stripmaps collected from orbit; a
+16384 by 4096 stripmap takes 28 times (RDA on 8 CPU cores) to 160 times (omega-k on a GPU) less time than in 0.5.0. Polar format can correct its wavefront curvature
 and then reaches interferometric quality. NISAR images are formed at the center of the radar's beam, where corner
 reflectors are 10 dB stronger.
 
