@@ -359,7 +359,10 @@ def focus_orbit(data, p, ant, *, algorithm='omegak', compressed=False, rwin=None
     indices, broadcast, -> the pixels' points [..., 3] of the local frame on the plane), velocity, blocks (per block:
     columns, v, r_ref, e_off_s, r_off_m, sig_s_per_m, predicted_error_db), predicted_error_db (the model's worst),
     velocity_gradient (d(V^2)/dr, m/s^2), aperture_s, track_residual_m (of the polynomial fit of ant: the lowest
-    degree from 3 to 7 within 10 nanometers), notes)."""
+    degree from 3 to 7 within 10 nanometers), notes). predicted_error_db is the velocity model's error alone. It does
+    not hold where track_residual_m is above a hundredth of a wavelength, which a FastSARWarning and a note then say:
+    usually the pulses are not evenly spaced in time (some Capella files change their pulse interval within the
+    collection), and the echoes and ant must be resampled to even times first."""
     from . import _wk
     if algorithm not in ('omegak', 'rda'):
         raise ValueError("algorithm must be 'omegak' or 'rda'")
