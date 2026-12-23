@@ -163,6 +163,8 @@ unchanged.
 
 ### Fixed
 
+- `stripmap.omegak`, `rda`, `focus_orbit` and `burst.focus_burst` raise a `TypeError` for real-valued echoes, as `form_image` does;
+  they focused them as if the imaginary part were zero.
 - `meta['start']` is an ISO 8601 UTC time from every reader: the raw readers wrote `'2026-01-01T00:00:00 + 1.0 s'` or
   `'GPS 1.4e9 s'`, and `stack.baseline`'s `days` was `None` for their images. The new `meta['start_tx_time']` is the value
   of `tx_time` at that start.

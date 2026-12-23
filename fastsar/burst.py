@@ -195,6 +195,7 @@ def focus_burst(raw, bp, algorithm='omegak', *, compressed=False, rwin=None, awi
         raise ValueError("algorithm must be 'omegak' or 'rda'")
     alg = sm.omegak if algorithm == 'omegak' else sm.rda
     rwin = sm._range_window(compressed, rwin)
+    raw = sm._echoes(raw)
     import jax.numpy as jnp
     na, nr = raw.shape
     r_ref = bp.r0 if r_ref is None else r_ref

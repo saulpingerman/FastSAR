@@ -194,6 +194,17 @@ def window(spec):
     return lambda t: np.where(np.abs(t) <= 1, fn(np.clip(np.asarray(t, np.float64), -1, 1)), 0.0)
 
 
+def _echoes(data):
+    """data as an array of echoes: complex samples, or a TypeError as form_image's (real samples were focused as the real part
+    of a signal, with a mirrored second image)."""
+    if not hasattr(data, 'dtype'):
+        data = np.asarray(data)
+    if data.dtype.kind != 'c':
+        raise TypeError(f'echoes must be complex (complex64 or complex128), got {data.dtype}: an I/Q pair interleaved along the last '
+                        'axis is data[..., 0] + 1j * data[..., 1]')
+    return data
+
+
 def _range_window(compressed, rwin):
     """The range window a focuser applies: rwin, or None for range-compressed data, where the window belongs to the
     compression already done; a window given there is warned about."""
@@ -276,6 +287,7 @@ def _x64(dtype):
 
 def _straight(data, p, algorithm, r_ref, kw):
     from . import _wk
+    data = _echoes(data)
     na, nr = np.shape(data)
     r_ref = p.r0 if r_ref is None else r_ref
     blk = _wk.Block(v=p.v, r_ref=r_ref, sq=p.squint, La=p.La, jin0=0, nin=nr, c0=0, nc=nr)
@@ -381,7 +393,7 @@ def focus_orbit(data, p, ant, *, algorithm='omegak', compressed=False, rwin=None
     from . import _wk
     if algorithm not in ('omegak', 'rda'):
         raise ValueError("algorithm must be 'omegak' or 'rda'")
-    data = np.asarray(data)
+    data = np.asarray(_echoes(data))
     if data.shape != (p.na, p.nr):
         raise ValueError(f'data must be [p.na, p.nr] = [{p.na}, {p.nr}], got {data.shape}')
     plan = _wk.orbit_plan(p, ant, algorithm=algorithm, velocity=velocity, target_db=target_db, block=block,

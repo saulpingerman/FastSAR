@@ -338,3 +338,23 @@ def test_a_range_window_on_compressed_data_warns():
         assert "rwin='taylor' is not applied" in str(said[0].message) and 'range_compress(raw, p, rwin=' in str(said[0].message)
         assert np.array_equal(got, bare), name
         assert rel_db(f(sm.range_compress(d, q, 'taylor'), compressed=True), plain) < -30, name
+
+
+def test_real_valued_echoes_are_refused():
+    """The focusers take complex echoes: real or integer samples (an I/Q pair left interleaved, one channel alone) raise a
+    TypeError that says how to make them complex, and the same echoes as complex numbers form."""
+    from fastsar import burst as bm, patches as pt
+    p = sm.make_params(na=128, swath=60.0)
+    raw = sm.simulate(p, [[0.0, p.r0]])
+    b = bm.make_bursts('scansar', nburst=1, n=64, swath=60.0)[0]
+    echo = bm.simulate(b, [[0.0, b.r0]])
+    track = pt.straight_track(p) + np.array([0.0, -p.r0 * np.cos(0.6), p.r0 * np.sin(0.6)])
+    calls = dict(omegak=(raw, lambda d: sm.omegak(d, p, backend='cpu')), rda=(raw, lambda d: sm.rda(d, p, backend='cpu')),
+                 focus_stripmap=(raw, lambda d: sm.focus_stripmap(d, p, 'rda', backend='cpu')),
+                 focus_orbit=(raw, lambda d: sm.focus_orbit(d, p, track, src=False, backend='cpu')),
+                 focus_burst=(echo, lambda d: bm.focus_burst(d, b, backend='cpu')))
+    for name, (d, f) in calls.items():
+        for bad in (d.real, d.real.astype(np.float32), np.round(d.real * 100).astype(np.int16)):
+            with pytest.raises(TypeError, match=r'echoes must be complex .*data\[..., 0\]'):
+                f(bad)
+        f(d.astype(np.complex64)), f(d.tolist() if name != 'focus_burst' else d)
