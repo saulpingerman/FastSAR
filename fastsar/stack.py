@@ -1643,9 +1643,11 @@ def interferogram(a, b, window=7, *, fringe=True, dem=None, dem_step=4, floor=Tr
     Phase. Both images are formed on one plane, so ground in that plane has no phase in a b* whatever the two
     look directions (there is no flat-earth fringe to remove). A scatterer h above the plane turns the phase by
     2 pi h / height_of_ambiguity, with 1 / height_of_ambiguity = rho (tan(graze a) - tan(graze b)), rho the radius
-    of the common ground wavenumber band (signed: positive when a looks down more steeply). A displacement d of
-    the ground toward the radar between the two collections turns it by 4 pi d / wavelength (b after a: positive
-    phase for motion toward the radar). The phase is that of a b* averaged over the window, after the fringe and
+    of the common ground wavenumber band (signed: positive when a looks down more steeply). Ground that lies d
+    nearer the radar in b than in a turns it by -4 pi d / wavelength: motion toward the radar from a to b gives a
+    negative phase, and the phase times displacement_per_radian (negative) is that motion, positive toward the
+    radar. a is process_stack's reference, the first collection unless reference= says otherwise, whichever was
+    collected first (baseline['days'], b's start less a's, says which). The phase is that of a b* averaged over the window, after the fringe and
     the topography, less its value over the most coherent tenth of the scene (an orbit error of a fraction of the
     wavelength makes the absolute phase meaningless). Earth curvature counts as height: the plane stands d^2 /
     (2 R) above the surface a distance d from the grid center, which a dem accounts for and a small height of
@@ -1655,7 +1657,8 @@ def interferogram(a, b, window=7, *, fringe=True, dem=None, dem_step=4, floor=Tr
     image is 0), coherence [nx, ny] float32 (over the same window, same fringe), product 'interferogram', window,
     fringe (cycles per pixel along the axes, as removed), fringe_per_km (cycles), fringe_found, phase_offset (rad,
     removed), height_of_ambiguity (m, at the grid center; None for equal grazing angles), height_per_radian,
-    displacement_per_radian (m of line-of-sight motion), wavelength, topography (whether a dem was removed),
+    displacement_per_radian (m of line-of-sight motion from a to b, positive toward the radar: -wavelength / (4 pi)),
+    wavelength, topography (whether a dem was removed),
     phase_std (rad: of the phase where the coherence exceeds 0.6), flatness (dict: the phase of the complex mean
     over blocks of 128 pixels at least 5% coherent: std, p5, p95 in rad, blocks), median, mean, p90, above_0p5,
     above_0p7 (of the coherence), floor and samples (coherence's), baseline, timing."""
@@ -1725,7 +1728,7 @@ def interferogram(a, b, window=7, *, fringe=True, dem=None, dem_step=4, floor=Tr
                fringe_per_km=(float(f[0] / a['spx'] * 1e3), float(f[1] / a['spy'] * 1e3)), fringe_found=bool(found),
                phase_offset=off, height_of_ambiguity=hamb,
                height_per_radian=None if hamb is None else hamb / (2 * np.pi),
-               displacement_per_radian=lam / (4 * np.pi), wavelength=lam, topography=dem is not None, phase_std=pstd,
+               displacement_per_radian=-lam / (4 * np.pi), wavelength=lam, topography=dem is not None, phase_std=pstd,
                flatness=flat, floor=fl, samples=samples, baseline=_pair_baseline(a, b), grid=g0,
                notes=notes + [f'interferogram of two images over {w} x {w} pixels'
                               + (', one linear fringe removed' if found else '')],

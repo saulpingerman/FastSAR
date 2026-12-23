@@ -392,7 +392,8 @@ JAX) and return arrays of the same kind.
   `capable_fraction`, `changed_fraction`, `coherent_fraction`, `ratio_sigma`.
 - `interferogram(a, b, window=7, *, fringe=True, dem=None, dem_step=4, floor=True)`: of a registered pair formed
   on its common support: `image` (the phase, rad), `coherence`, `fringe`, `fringe_per_km`, `fringe_found`,
-  `phase_offset`, `height_of_ambiguity`, `height_per_radian`, `displacement_per_radian`, `wavelength`,
+  `phase_offset`, `height_of_ambiguity`, `height_per_radian`,
+  `displacement_per_radian` (negative: the phase times it is motion toward the radar from a to b), `wavelength`,
   `topography`, `phase_std`, `flatness`, and the coherence's statistics and `floor`.
   `coherent_sum(a, b, window=15, *, equalize=True, coherence_window=7, dark=0.01)`: `image` (complex), `gain`
   (`signal`, `noise`, `snr`, `second`, `expected`, `incoherent`, `coherence`), `amplitude_factor`, `fringe`.

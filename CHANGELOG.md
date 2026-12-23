@@ -147,6 +147,10 @@ unchanged.
 
 ### Fixed
 
+- `stack.interferogram`'s `displacement_per_radian` had the wrong sign: motion toward the radar came back as motion away
+  from it. It is now -wavelength / (4 pi), so that the phase times it is the motion from the first collection to the
+  second, positive toward the radar. The phase itself and the height's factor do not change
+  ([stack.md](docs/stack.md)).
 - `rgiqe.Radiometry` kept an antenna pattern that the file points off the scene, as unverified, with a flat gain:
   predicted RNIIRS too high away from the reference point and an empty `'black'` area. Most Capella files of
   processors before 2.59 are such ([real-data.md](docs/real-data.md#the-antennas-pointing-in-the-older-files)). Where the

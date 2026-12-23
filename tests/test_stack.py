@@ -538,6 +538,38 @@ def test_trimming_restores_coherence(pairs, which):
     assert width(r) <= width(own)
 
 
+@pytest.mark.parametrize('what, amount', [('toward', 0.003), ('toward', -0.003), ('height', 0.15), ('height', -0.15)])
+def test_the_signs_of_motion_and_height(tmp_path, what, amount):
+    """The phase of an interferogram times its factors: the middle of a scene that lies 3 mm nearer the radar (or
+    farther) in the second collection comes back as motion toward it (or away), and the middle raised (or lowered) by
+    15 cm between two grazing angles as height, each with its sign. With the collections given the other way round the
+    motion is the opposite one, and the days between them too."""
+    rng, n = np.random.default_rng(0), 1500
+    pos = np.c_[rng.uniform(-45, 45, (n, 2)), np.zeros(n)]
+    amp = rng.standard_normal(n) + 1j * rng.standard_normal(n)
+    cols = [sim.make_collect(res=0.8, scene=80.0, r0=8e3, graze_deg=g) for g in (35.0, 35.0 if what == 'toward' else 35.6)]
+    mid = np.exp(-(pos[:, 0] ** 2 + pos[:, 1] ** 2) / 15.0 ** 2)[:, None]
+    u = cols[0].ant[cols[0].Np // 2]
+    u = u / np.linalg.norm(u) if what == 'toward' else np.array([0.0, 0.0, 1.0])
+    moved = [pos, pos + amount * u * mid] if what == 'toward' else [pos + amount * u * mid] * 2
+    files = []
+    for k, (c, p) in enumerate(zip(cols, moved)):
+        files.append(str(tmp_path / f'{k}.cphd'))
+        sim.write_cphd(files[-1], c, sim.simulate_brute(c, p, amp).astype(np.complex64), LAT, LON, H0, start=f'2026-01-0{k + 1}T00:00:00.000000Z')
+
+    def read(order, key):
+        r = fastsar.process_stack(order, product='interferogram', backend='cpu', register=False)
+        z, (i, j) = np.exp(1j * r['image']), np.array(r['image'].shape) // 2
+        edge = z[12:26, 12:26].mean()
+        return float(np.angle(z[i - 6:i + 7, j - 6:j + 7].mean() * np.conj(edge))) * r[key], r['baseline']['days']
+    key = 'displacement_per_radian' if what == 'toward' else 'height_per_radian'
+    (got, days), (back, days2) = read(files, key), read(files[::-1], key)
+    print(f'{what} {1e3 * amount:+.0f} mm: read {1e3 * got:+.2f} mm, the collections the other way round {1e3 * back:+.2f} mm')
+    assert days == 1 and days2 == -1
+    assert 0.8 * abs(amount) < got * np.sign(amount) < 1.1 * abs(amount)
+    assert abs(back + got if what == 'toward' else back - got) < 0.1 * abs(amount)
+
+
 def test_interferogram_of_a_height_step(pairs, tmp_path, need):
     """The phase of ground that stands higher, against the height of ambiguity; a surface given removes it."""
     (a, b), cs = on_support(pairs.gr, pairs.grid)
@@ -553,7 +585,7 @@ def test_interferogram_of_a_height_step(pairs, tmp_path, need):
     assert np.abs(ifg['image']).max() <= np.pi + 1e-5
     assert abs(ifg['height_of_ambiguity'] / cs['height_of_ambiguity'] - 1) < 0.01 and abs(step(ifg) - want) < 0.05
     assert abs(ifg['height_per_radian'] * 2 * np.pi - ifg['height_of_ambiguity']) < 1e-9 and not ifg['topography']
-    assert abs(ifg['displacement_per_radian'] - ifg['wavelength'] / (4 * np.pi)) < 1e-12
+    assert abs(ifg['displacement_per_radian'] + ifg['wavelength'] / (4 * np.pi)) < 1e-12
     assert 0.03 < ifg['wavelength'] < 0.032
     assert abs(float(np.median(ifg['coherence'][24:-24, 24:-24])) - pairs.true) < 0.02 and ifg['floor']['median'] < 0.45
     E, N, U = sim.enu_axes(LAT, LON)
