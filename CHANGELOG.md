@@ -168,11 +168,14 @@ unchanged.
 - `meta['start']` is an ISO 8601 UTC time from every reader: the raw readers wrote `'2026-01-01T00:00:00 + 1.0 s'` or
   `'GPS 1.4e9 s'`, and `stack.baseline`'s `days` was `None` for their images. The new `meta['start_tx_time']` is the value
   of `tx_time` at that start.
-- The SICD of an image formed from NISAR, PALSAR or ERS raw data stated no readable `CollectStart` and counted its times
-  from midnight, and its SIDD repeated the start. Both now state the first pulse's time, and the SICD counts from it. Points
-  projected through the old SICDs were consistent (0.2 mm at 13 h of the day and a 2.2 s aperture), but the antenna
-  position read from `ARPPoly` was up to 7 m off. 0.5.0 wrote them the same way. Sentinel-1's
-  were right.
+- The SICD of an image formed from NISAR, PALSAR or ERS raw data stated no readable `CollectStart` and counted its
+  times from midnight, and its SIDD repeated the start. Both now state the first pulse's time, and the SICD counts from
+  it. The old files also placed points wrongly where the pulses read span less than about two seconds: up to 0.5 m for
+  every 100 m of height above or below the image plane at 1 s of pulses, 6 m at 0.6 s and 2.5 km at 0.26 s (the worst
+  of 20 times of day on simulated ERS, NISAR and PALSAR orbits; the length of the train decides, not the sensor).
+  Points on the image plane were right, and from 2 s on, so for whole frames, the error is under 3 cm. The antenna's
+  position read from `ARPPoly` was up to 3.4 m off from 4 s of pulses on, and up to thousands of kilometers for the
+  shortest. Write such SICDs and SIDDs again. 0.5.0 wrote them the same way. Sentinel-1's were right.
 - `io.read_collection` raises a `TypeError` for a keyword that no reader takes, and names the nearest one; it dropped a
   misspelled keyword. A keyword of another format's reader is still dropped with a note.
 - One former called from several threads at once gave wrong images without an error: `ImageFormer` on the `cpu` backend, whose
