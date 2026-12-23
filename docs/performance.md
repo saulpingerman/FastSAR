@@ -688,11 +688,11 @@ goes to the GPU from about 4.4e7 samples of an FX cut (3.2e7 with CuPy imported)
 vectors cost 1.5 ns a sample on the host and 0.3 ns on the GPU. A started GPU takes every cut; it was as fast as the
 host or faster from the smallest.
 
-Each quick look goes where it ends sooner, by itself. A look that the host forms faster than the GPU with its start
-stays on the host, and so does every later look of the same cut while the GPU has not started: a process that makes
-many such looks pays up to the difference on each, where starting the GPU would have paid once, but no look is slower
-than the other path would have made it. A cut that the host forms slower than the GPU by more than the start goes to
-the GPU at once, and a process that has started the GPU takes it for every cut it forms faster. 0.5.0 kept a
+Each quick look goes where the model has it end sooner, by itself. A look that the host forms faster than the GPU with
+its start stays on the host, and so does every later look of the same cut while the GPU has not started: a process
+that makes many such looks pays up to the difference on each, where starting the GPU would have paid once. A cut that
+the host forms slower than the GPU by more than the start goes to the GPU at once, and a process that has started the
+GPU takes it for every cut it forms faster. 0.5.0 kept a
 process's looks on the host below 1e8 samples until the GPU had started. This was the known issue of 0.5.0: on the
 host of an L4 instance, 1,024-pixel quick looks of 10,000-pulse cuts of two Capella spotlights rewritten as TOA took
 0.24 to 0.26 s against 0.09 s on the GPU, at the second call as at the first.
@@ -713,13 +713,20 @@ the whole TOA vectors, and the start without and with CuPy imported:
 | any other (the workstation) | 8 (8) | 0.046 s, 8.4, 1.46 | 0.030 s, 0.35, 0.31 | 0.37, 0.27 s |
 | A100 (a2-ultragpu-1g) | 12 (12) | 0.048 s, 19.1, 2.64 | 0.047 s, 0.55, 0.59 | 0.67, 0.48 s |
 | H100 (a3-highgpu-1g) | 26 (26) | 0.050 s, 6.5, 0.99 | 0.029 s, 0.29, 0.27 | 0.46, 0.34 s |
-| L4 (g2-standard-4 and g2-standard-32) | 4 (32) | 0.054 s, 53.1, 5.86 | 0.051 s, 1.31, 0.72 | 0.65, 0.31 s |
+| L4 (g2-standard-4 and g2-standard-32) | 4 (32) | 0.054 s, 53.1, 5.86 | 0.051 s, 1.31, 0.72 | 0.52, 0.31 s |
 
 With its own constants each machine took the faster path in every case: the workstation 42 of 42, the A100's 41 of
 41, the H100's 40 of 40, and the L4's 41 of 41 at 4 vCPUs and 40 of 40 at 32. The A100 machine and the L4's of 32
 vCPUs were right with the workstation's constants too. The H100 class covers the PCIe and NVL cards, which were
 not measured; the H100 machine's choices stay the same with its GPU's terms up to 2.5 times those fitted, since the
 host's terms are far larger.
+
+The model can still take the slower path. It counts a cut's samples and not the picture's pixels, and the resampling
+and the display take longer for a larger picture of the same samples. On the L4's machine of 32 vCPUs a cut of 7.3e7
+samples took the host 0.71 s in a later look as a picture of 3,304 pixels a side, and 0.95 s as one of 4,096. With a
+start of 0.65 s, the 4-vCPU machine's own, the model kept the first look at that second cut on the host, 1.16 s
+against 0.91 s on the GPU, and the first look at a cut of 7.5e7 samples of another collection, 1.11 s against 0.89 s.
+The L4's start is now the median over the cuts of both machines, 0.52 s, which gives the GPU both looks.
 
 The host's terms scale from the threads of the fit to the quick look's workers w: the cut's samples as
 (threads / w)^p, the whole TOA vectors as (threads / w)^q, with w taken as the most threads measured on the class

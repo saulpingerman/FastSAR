@@ -1231,7 +1231,8 @@ def test_auto_host_scales_with_the_threads(monkeypatch):
 # workstation, results/int100/gate for the cloud machines; three looks in each fresh process, two or three processes
 # a cut and mode): the cut, its samples (pulses by samples), the samples of its whole TOA vectors, and seconds, the
 # medians over the processes: the host's first look and its later ones, the GPU's first look and its later ones, and
-# the GPU's first look in a process that imported CuPy before it.
+# the GPU's first look in a process that imported CuPy before it. The last two rows of g2-standard-32 are cuts of two
+# other Capella spotlights, whose first look the L4 class kept on the host while its CUDA_START was 0.65 s.
 K11_MACHINES = [
     ('workstation', 'default', 8, '''
         fx 128       109698         0 0.155 0.033 0.421 0.032 0.316
@@ -1312,6 +1313,8 @@ K11_MACHINES = [
         toa 1024    7005159 113031450 0.563 0.368 0.833 0.123 0.681
         toa 2048   28005400 225990000 0.970 0.770 0.949 0.213 0.781
         toa 4096   72818991 364244850 1.595 1.386 1.061 0.328 0.905
+        fx 4096    72863565         0 1.161 0.955 0.913 0.173 0.753
+        fx 4096    74727740         0 1.106 0.880 0.889 0.142 0.733
     '''),
 ]
 
@@ -1363,6 +1366,7 @@ def test_auto_takes_the_faster_path_on_each_measured_machine(name, cls, threads,
     """K11: on each machine measured, its class's constants at its threads make quick._auto take the faster
     measured path in every case where the paths differ (_k11_cases): the L4 class on its machines of 4 and 32
     vCPUs. The workstation's constants missed on the H100's host of 26 threads and the L4's slower host (printed)."""
+    assert quick.AUTO_BY_GPU['L4']['CUDA_START'] == 0.52
     counted, missed = _k11_cases(rows, cls, threads, monkeypatch)
     base, base_missed = _k11_cases(rows, 'default', threads, monkeypatch)
     print(f"{name} ({cls}, {threads} threads): {counted - len(missed)} of {counted} with its constants, "
