@@ -58,8 +58,9 @@ before it compiles a program or uploads anything. Streaming on the `tpu` backend
 
 ## Threads and processes
 
-**Worker processes.** Start them with `spawn` (or `forkserver`), not `fork`, once the process has formed an image: a
-forked child inherits the kernels' thread pools without their threads, and its first call hangs without an error. `fork` is
+**Worker processes.** Start them with `spawn` (or `forkserver`), not `fork`: once a call of FastSAR has started threads in
+the parent, a forked child inherits the kernels' thread pools without their threads, and its first call hangs without an
+error. Reading a file (`io.read_cphd`) or remapping an image (`remap.nrl`) starts them, not only forming one. `fork` is
 `multiprocessing`'s default on Linux up to Python 3.13.
 
 ```
@@ -68,8 +69,8 @@ with mp.get_context('spawn').Pool(4) as pool:      # under if __name__ == '__mai
     pool.map(form_one, paths)
 ```
 
-A `PyTorch` `DataLoader` takes `multiprocessing_context='spawn'`. A pool forked before the first image also works. Each
-process starts the backend for itself, and a GPU's memory is shared among them.
+A `PyTorch` `DataLoader` takes `multiprocessing_context='spawn'`. A pool forked before the process has called FastSAR
+at all also works. Each process starts the backend for itself, and a GPU's memory is shared among them.
 
 **Threads.** What several threads may share:
 

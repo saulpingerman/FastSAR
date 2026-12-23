@@ -796,6 +796,7 @@ def test_the_docs_say_what_threads_and_processes_may_share():
     root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'docs')
     with open(os.path.join(root, 'platforms.md')) as f:
         section = f.read().split('## Threads and processes\n')[1].split('\n## ')[0]
+    assert '`io.read_cphd`' in section and 'before the process has called FastSAR' in section and 'before the first image' not in section
     assert all(v in section for v in ("get_context('spawn')", 'fork', '`ImageFormer`', '`ExactFormer`', '`tops.BurstFormer`', 'release'))
     with open(os.path.join(root, 'api.md')) as f:
         assert 'not safe to call from two threads' not in f.read()
