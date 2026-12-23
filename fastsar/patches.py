@@ -74,6 +74,7 @@ def echoes_to_fx(data, p, compressed=False, rwin=None):
     n = sm._fast(nr + sm._ntp(p))
     f = np.fft.fftfreq(n, 1 / p.fs)
     X = np.fft.fft(data.astype(np.complex128), n, axis=1)
+    rwin = sm._range_window(compressed, rwin)
     if not compressed:
         X *= sm.matched_filter(p, n) * sm.window(rwin)(f / (p.B / 2))
     # sample k of the shifted spectrum sits at f_tau = (k - n//2) fs/n; with ref = c t0/2 the fast-time phase
@@ -135,6 +136,7 @@ def backproject(data, p, ant, points, *, compressed=False, rwin=None, awin=None,
     n = sm._fast(nr + sm._ntp(p))
     f = np.fft.fftfreq(n, 1 / p.fs)
     X = np.fft.fft(np.asarray(data, np.complex128), n, axis=1)
+    rwin = sm._range_window(compressed, rwin)
     if not compressed:
         X *= sm.matched_filter(p, n) * sm.window(rwin)(f / (p.B / 2))
     wa = sm.window(awin)

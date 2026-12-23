@@ -209,7 +209,11 @@ Three things make the stages hold on any collection and any pair of grid axes:
 - Missing pulses. A collection may lack pulses of its evenly timed sequence (the Umbra collection lacks 6 of
   9,038). Along the pulses that are there the phase of a scatterer away from the center steps across a gap. Each
   pulse is set at its place and a missing one's place stays zero, as backprojection sums nothing for it. On the
-  Umbra collection's full-resolution slant grid this took the error at the corners from -26 to -36 dB.
+  Umbra collection's full-resolution slant grid this took the error at the corners from -26 to -36 dB. A train with more
+  than a twentieth of its slots empty is taken as it is, and one with a jitter in its spacing cannot be placed: the error
+  on simulated scenes is then -18 dB with a quarter of the pulses missing in one gap, -23 to -32 dB with 6 to 14% missing
+  and up to -31 dB with a jitter of a tenth of the spacing, and FastSAR warns with an estimate of it. `algorithm='bp'` sums the pulses where they are; `io.read_cphd` puts
+  empty pulses into missing slots, and then nothing is lost.
 
 Devices. On the CPU each of the first two stages is one pass per block of rows on a thread pool, every transform
 runs along the rows of its array, and the kernels read their weights from polyphase tables of 2048 positions per

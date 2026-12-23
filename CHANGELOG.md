@@ -7,6 +7,10 @@ was published on PyPI.
 
 ### Added
 
+- Three warnings (`FastSARWarning`) where a call gave a poorer image in silence: `rwin=` with `compressed=True` in the omega-k,
+  range-Doppler, orbit, burst and patch focusers, which do not apply it; polar format on a pulse train with more than 5% of
+  its slots empty or with unevenly spaced pulses, where its error passes -32 dB; and a factorized image on a grid deeper
+  than c / (2 df), which shows ghosts (exact backprojection refuses such a grid). Each says what to do. No image changes.
 - api.md gives the unit and the frame of every entry of the results and of the readers' `meta`
   ([Units and frames of the results](docs/api.md#units-and-frames-of-the-results)).
 - `stripmap.focus_orbit`: omega-k or the range-Doppler algorithm for a stripmap collected along an orbit, from

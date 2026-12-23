@@ -572,6 +572,41 @@ def _gate_plan(ant, ref, fmin, df, K, nx, ny, spx, spy, e1, e2):
                 fmin=float(f0 + k0 * df2), df=float(df2))
 
 
+_CUT = threading.local()     # .on: the caller zeroes what lies beyond the samples' range period (form_cphd)
+
+
+class _beyond_is_cut:
+    """with _beyond_is_cut(on): this thread's formers do not warn of a grid deeper than the range period."""
+
+    def __init__(self, on=True):
+        self.on = on
+
+    def __enter__(self):
+        self.was, _CUT.on = getattr(_CUT, 'on', False), self.on
+
+    def __exit__(self, *exc):
+        _CUT.on = self.was
+
+
+def _warn_if_deep(ant, df, nx, ny, spx, spy, e1, e2):
+    """A warning where the grid spans more range from one pulse than the samples resolve without ambiguity, c / (2 df):
+    exact backprojection refuses such a grid, the factorized former repeats the scene on it."""
+    period = 299792458.0 / (2.0 * df)
+    if getattr(_CUT, 'on', False) or np.hypot((nx - 1) * spx, (ny - 1) * spy) <= period:
+        return
+    from .exact import _distance_to_rectangle
+    e1, e2 = np.asarray(e1, np.float64), np.asarray(e2, np.float64)
+    x0 = -(nx / 2.0) * spx * e1 - (ny / 2.0) * spy * e2
+    a, b = (nx - 1) * spx, (ny - 1) * spy
+    near = _distance_to_rectangle(ant, x0, e1, e2, 0.0, a, 0.0, b)
+    far = np.linalg.norm(np.array([x0 + u * e1 + v * e2 for u in (0.0, a) for v in (0.0, b)])[None] - ant[:, None], axis=2).max(1)
+    span = float((far - near).max())
+    if span > period:
+        _warnings.warn(f'the grid spans up to {span:.1f} m of range from one pulse, more than the {period:.1f} m, c / (2 df), that the '
+                       'samples resolve without ambiguity: every scatterer appears again about that far from its place in range, '
+                       'as a ghost that can be nearly as strong. Form a smaller grid (or several), or use samples spaced more finely in frequency')
+
+
 class _Turn:
     """What makes the calls of one former take turns: they share its work buffers, its programs and its device blocks. A
     lock that the same thread may take again; a copy of the former shares the buffers, so it shares the turn."""
@@ -641,6 +676,7 @@ class ImageFormer:
     the plan in words."""
 
     _padded = None              # _MosaicFormer's padded= (patches.form_mosaic)
+    _deep = True                # warn of a grid deeper than the range period (a mosaic's patches are cut to their own ranges)
 
     def __init__(self, ant, fmin, df, K, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), *, backend='auto',
                  precision='float32', window=True, T='auto', levels=None, pmax='auto', target_db=-40.0, aperture_weight=None,
@@ -664,6 +700,8 @@ class ImageFormer:
         self.window = window
         col = Collect(fmin=float(fmin), df=float(df), K=self.K, ant=self.ant, res=0.5)
         nx, ny, e1, e2 = _check_grid(nx, ny, spx, spy, e1, e2)
+        if self._deep:
+            _warn_if_deep(self.ant, float(df), nx, ny, spx, spy, e1, e2)
         b = _backend(backend)
         self.backend = 'cpu' if b == 'metal' else b          # no Metal kernels for the factorized former
         self._weighted = aperture_weight is not None
@@ -991,7 +1029,8 @@ class ImageFormer:
         """A float32 former of the same backend, grid, tiles and levels (built once)."""
         if self._f32 is None:
             a, kw = self._rebuild
-            self._f32 = type(self)(*a, backend=self.backend, precision='float32', T=self.T, levels=self.levels, **kw)
+            with _beyond_is_cut():                       # (this former has warned of its grid)
+                self._f32 = type(self)(*a, backend=self.backend, precision='float32', T=self.T, levels=self.levels, **kw)
         return self._f32
 
     def _form_image(self, S):
@@ -1407,6 +1446,8 @@ class _MosaicFormer(ImageFormer):
     then averaged over the aperture's pulses alone, and the jax and tpu backends apply it in the form of the cpu and
     cuda final stages, (w0 + gx dx)(1 + gy / w0 dy), in one final stage (without padded: w0 + gx dx + gy dy, three)."""
 
+    _deep = False
+
     def __init__(self, *args, padded=None, **kw):
         self._padded = padded
         super().__init__(*args, **kw)
@@ -1537,6 +1578,10 @@ def _pfa_staged(S, col, nx, ny, spx, spy, e1, e2, window, support, backend, subi
     if bad:
         _check_history(S, P)                        # raises, naming the first pulse
     info = {} if info is None else info
+    rough = quick._uneven(col.ant, col.fmin, col.df, K, nx, spx, e1, e2, window)
+    if rough:
+        _warnings.warn(f"{rough}. Use algorithm='bp', which sums the pulses where they are, or put empty (zero) pulses into the "
+                       'missing slots, with their positions, as io.read_cphd does')
     if subimages is None and read is None:
         _pfa_ambiguity(col, K, nx, ny, spx, spy, e1, e2, (1, 1))
         img = quick._pfa(S, col.ant, col.fmin, col.df, nx, ny, spx, spy, e1, e2, correct=True, window=window,

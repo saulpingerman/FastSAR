@@ -143,6 +143,7 @@ def simulate(bp, targets, amp=None):
 def backproject(data, bp, x, r, *, compressed=False, rwin=None, awin=None, umax=1.0, up=16, taps=8):
     """float64 time-domain backprojection of one burst at zero-Doppler points (x, r): stripmap.backproject with the
     weight W_a(u_p/umax), |u_p| <= umax, taken relative to the beam of each pulse."""
+    rwin = sm._range_window(compressed, rwin)
     if bp.kpsi == 0:
         return sm.backproject(data, bp, x, r, compressed=compressed, rwin=rwin, awin=awin, umax=umax, up=up, taps=taps)
     return sum(sm.backproject(data[i:i + 1], replace(bp, na=1, eta0=e, squint=s), x, r, compressed=compressed,
@@ -193,6 +194,7 @@ def focus_burst(raw, bp, algorithm='omegak', *, compressed=False, rwin=None, awi
     if algorithm not in ('omegak', 'rda'):
         raise ValueError("algorithm must be 'omegak' or 'rda'")
     alg = sm.omegak if algorithm == 'omegak' else sm.rda
+    rwin = sm._range_window(compressed, rwin)
     import jax.numpy as jnp
     na, nr = raw.shape
     r_ref = bp.r0 if r_ref is None else r_ref

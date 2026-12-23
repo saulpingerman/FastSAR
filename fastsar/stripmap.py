@@ -194,6 +194,18 @@ def window(spec):
     return lambda t: np.where(np.abs(t) <= 1, fn(np.clip(np.asarray(t, np.float64), -1, 1)), 0.0)
 
 
+def _range_window(compressed, rwin):
+    """The range window a focuser applies: rwin, or None for range-compressed data, where the window belongs to the
+    compression already done; a window given there is warned about."""
+    if not compressed or rwin is None or (isinstance(rwin, str) and rwin == 'none'):
+        return None if compressed else rwin
+    from . import _warnings
+    _warnings.warn(f'rwin={rwin!r} is not applied to range-compressed data (compressed=True): the image has the range sidelobes of '
+                   'the compression that was done. Pass the raw echoes with rwin, or compress them with '
+                   'stripmap.range_compress(raw, p, rwin=...) first')
+    return None
+
+
 def _ntp(p):
     return int(np.floor(p.Tp / 2 * p.fs)) * 2 + 1
 
@@ -282,6 +294,7 @@ def omegak(data, p, *, compressed=False, rwin=None, awin=None, umax=1.0, r_ref=N
     spectrum; from range-compressed input the window's band edge is interpolated as it stands.
     backend: 'auto' (default: tpu, else cuda, else cpu, as form_image), 'cpu', 'cuda', 'jax' (any device JAX has)
     or 'tpu' (Precision in the module docstring). -> (image [na, nr], r, x)."""
+    rwin = _range_window(compressed, rwin)
     kw = dict(compressed=compressed, rwin=rwin, awin=awin, umax=umax, src=False, dtype=dtype, taps=taps, backend=backend)
     return _straight(data, p, 'omegak', r_ref, kw)
 
@@ -293,6 +306,7 @@ def rda(data, p, *, compressed=False, rwin=None, awin=None, umax=1.0, r_ref=None
     D = cos(theta) = sqrt(1 - (c f_eta/2 v fc)^2), range IFFT to twice the sampling rate, RCMC by Kaiser-windowed
     sinc interpolation of each Doppler row at the exact migration r/D (r the output column's range), azimuth matched
     filter exp(+j 4 pi fc D r/c), azimuth IFFT. backend: as omegak. -> (image [na, nr], r, x)."""
+    rwin = _range_window(compressed, rwin)
     kw = dict(compressed=compressed, rwin=rwin, awin=awin, umax=umax, src=src, dtype=dtype, taps=taps, backend=backend)
     return _straight(data, p, 'rda', r_ref, kw)
 
@@ -307,6 +321,7 @@ def backproject(data, p, x, r, *, compressed=False, rwin=None, awin=None, umax=1
     n = _fast(nr + _ntp(p))
     f = np.fft.fftfreq(n, 1 / p.fs)
     X = np.fft.fft(np.asarray(data, np.complex128), n, axis=1)
+    rwin = _range_window(compressed, rwin)
     if not compressed:
         X *= matched_filter(p, n) * window(rwin)(f / (p.B / 2))
     wa = window(awin)
@@ -372,6 +387,7 @@ def focus_orbit(data, p, ant, *, algorithm='omegak', compressed=False, rwin=None
     plan = _wk.orbit_plan(p, ant, algorithm=algorithm, velocity=velocity, target_db=target_db, block=block,
                           height=height, awin=awin, umax=umax)
     cdt = np.complex128 if dtype == 'float64' else np.complex64
+    rwin = _range_window(compressed, rwin)
     if not compressed:
         data = _wk.compress(data, p, rwin, backend, cdt)
     # the echoes are band limited now: the range band is not cut again at B / 2 (a cut at the data's own band edge

@@ -1,5 +1,6 @@
 """form_image on a simulated spotlight scene: every available backend against the plain JAX program, and polar
 format against factorized backprojection (amplitude, since polar format's residual is larger)."""
+import os
 import time
 from types import SimpleNamespace
 
@@ -656,3 +657,69 @@ def test_staging_does_not_wait_for_a_call(monkeypatch):
     go.set()
     first.join(30), second.join(30)
     assert order == ['staged', 'formed', 'formed']
+
+
+def _messages(f, *a, **k):
+    import warnings
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter('always')
+        out = f(*a, **k)
+    return out, [str(x.message) for x in w if issubclass(x.category, fastsar.FastSARWarning)]
+
+
+def test_a_grid_deeper_than_the_range_period_warns(tmp_path):
+    """A factorized image on a grid that spans more than c / (2 df) of range repeats each scatterer one period away: a
+    warning gives the span and the period. A grid within it says nothing, and form_cphd, which zeroes the pixels beyond
+    the period, neither."""
+    c = sim.make_collect(res=0.5, scene=60.0, r0=1e4, graze_deg=35.0)
+    S = sim.simulate_brute(c, np.array([[20.0, 0.0, 0.0]]), np.ones(1)).astype(np.complex64)
+    period = 299792458.0 / (2 * c.df)
+    form = lambda ny, **kw: fastsar.form_image(S, c.ant, c.fmin, c.df, 64, ny, 0.5, 0.4, (0.0, 1.0, 0.0), (1.0, 0.0, 0.0), **kw)
+    ny = int(2.2 * period / np.cos(np.radians(35.0)) / 0.4)
+    img, said = _messages(form, ny, backend='cpu')
+    assert len(said) == 1 and 'without ambiguity' in said[0] and f'the {period:.1f} m' in said[0] and 'smaller grid' in said[0]
+    row, j = np.abs(img[32]), ny // 2 + 50
+    ghost = j - int(round(period / np.cos(np.radians(35.0)) / 0.4))
+    assert row[ghost - 3:ghost + 4].max() > 0.5 * row[j - 1:j + 2].max()               # the ghost it speaks of
+    assert _messages(form, int(0.9 * period / 0.4), backend='cpu')[1] == []
+    path = str(tmp_path / 'deep.cphd')
+    sim.write_cphd(path, c, S, 40.0, -77.0, 100.0, 0.0)
+    for kw in ({}, dict(autofocus=True)):
+        out, said = _messages(fastsar.form_cphd, path, backend='cpu', extent=(30.0, 2.2 * period), spacing=0.5, **kw)
+        assert not any('ambiguity' in m for m in said) and out['range_window']['held'] < 0.9
+
+
+def test_polar_format_on_an_uneven_train_warns(tmp_path):
+    """Polar format says so where the pulse train makes its error larger than the documented one: more than a twentieth of the
+    slots empty, or pulses unevenly spaced. The estimate is within 6 dB of the measured error. An even train, one with a few
+    pulses missing, a train whose rate changes smoothly and empty pulses put into the slots say nothing."""
+    c = sim.make_collect(res=0.5, scene=60.0, r0=1e4, graze_deg=35.0)
+    P, k = c.Np, np.arange(c.Np)
+    rng = np.random.default_rng(1)
+    pos = np.c_[rng.uniform(-15, 15, (12, 2)), np.zeros(12)]
+    smooth = [np.polynomial.Polynomial.fit(k, c.ant[:, i], 5) for i in range(3)]
+    at = lambda n: np.stack([f(n) for f in smooth], 1)
+    u = k / (P - 1)
+
+    def form(ant, S, **kw):
+        return fastsar.form_image(S, ant, c.fmin, c.df, 96, 96, 0.4, 0.4, (0.0, 1.0, 0.0), (1.0, 0.0, 0.0), backend='cpu', **kw)
+
+    def error(ant):
+        S = sim.simulate_brute(sim.Collect(fmin=c.fmin, df=c.df, K=c.K, ant=ant, res=0.5), pos, np.ones(12)).astype(np.complex64)
+        img, said = _messages(form, ant, S, algorithm='pfa')
+        ref = form(ant, S, algorithm='bp')
+        return 10 * np.log10(np.sum(np.abs(img - ref) ** 2) / np.sum(np.abs(ref) ** 2)), said, S
+    gap = np.r_[0:80, 134:P]
+    for ant, word in ((c.ant[gap], '25% of the pulse slots are empty'), (c.ant[k % 7 != 0], '14% of the pulse slots are empty'),
+                      (at(np.clip(k + 0.12 * rng.standard_normal(P), 0, P - 1)), 'not evenly spaced')):
+        db, said, _ = error(ant)
+        assert len(said) == 1 and word in said[0] and "algorithm='bp'" in said[0], said
+        assert abs(float(said[0].split('error of about ')[1].split(' dB')[0]) - db) < 6 and db > -32, (db, said)
+    for ant in (c.ant, np.delete(c.ant, rng.choice(np.arange(5, P - 5), 6, False), 0), at((P - 1) * (u + 0.05 * (u * u - u)))):
+        db, said, _ = error(ant)
+        assert said == [] and db < -40, (db, said)
+    _, _, S = error(c.ant)
+    S[80:134] = 0                                                       # the slots there, their pulses empty
+    img, said = _messages(form, c.ant, S, algorithm='pfa')
+    ref = form(c.ant, S, algorithm='bp')
+    assert said == [] and np.linalg.norm(img - ref) / np.linalg.norm(ref) < 0.01

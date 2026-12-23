@@ -731,6 +731,77 @@ def _places(t):
     return np.concatenate([[0], np.cumsum(np.where(gap, m, 1.0))]).astype(np.int64)
 
 
+TRAIN_DB = -32.0    # the largest error of a polar-format picture on the release checks' spotlights (docs/precision.md)
+
+
+def _train_error(ant, fmin, df, K, nx, spx, e1, e2, window=True):
+    """The error that an uneven pulse train makes in polar format, dB, and what is uneven: (dB, share of the pulse slots
+    found empty beyond those _places fills), or None for a train even enough not to matter. The azimuth stage reads the
+    pulses between their places as samples of an evenly timed sequence (_geometry's table of places against tangents);
+    a rate that changes smoothly costs nothing, a step or a jitter that the table does not hold is read wrongly, the
+    more so the further a scatterer lies from the center.
+
+    The estimate is the stage itself, along azimuth at the center frequency: scatterers at four places of the picture,
+    the response read from the raster against the sum over the pulses, near each and at places spread over the picture."""
+    u = ant / np.linalg.norm(ant, axis=1)[:, None]
+    t = (u @ e1) / -(u @ e2)
+    P = len(t)
+    if P < 16:
+        return None
+    if t[-1] < t[0]:
+        t = -t
+    d = np.diff(t)
+    place = _places(t)
+    step = d / np.diff(place)
+    k = np.arange(P - 1)
+    r = step / np.median(np.stack([step[np.clip(k + o, 0, P - 2)] for o in (-4, -3, -2, 2, 3, 4)]), axis=0)
+    kr, half = 4 * math.pi * (fmin + (K // 2) * df) / C, 0.5 * nx * spx
+    Pp = int(place[-1]) + 1
+    dts = (t[-1] - t[0]) / (Pp - 1)
+    lost = float(np.sum(np.maximum(np.rint(r) - 1, 0)))
+    if lost <= P / 20 and kr * half * dts * float(np.sqrt(np.mean(np.minimum(np.abs(r - 1), 1.0) ** 2))) < 0.02:
+        return None                                 # under a fiftieth of a radian at the picture's edge
+    w = (_taylor(P) if window else np.ones(P)) + 0j
+    dtp = np.gradient(t, place.astype(np.float64))
+    # the raster and the gate, as _geometry sets them: the gate widens with the spread of the pulses' spacing
+    guard, reach = max(8 * spx, 0.03 * half), half * float(1 + np.abs(dtp / dts - 1).max()) + 2 * spx
+    tr = np.linspace(t[0], t[-1], int((t[-1] - t[0]) * kr * (half + reach + guard) / (2 * math.pi)) + 2)
+    p = 2 * (np.interp(tr, t, place.astype(np.float64)) + TAPS)                 # on half pulses
+    lo = np.floor(p).astype(np.int64) - TAPS // 2 + 1
+    x = p[:, None] - (lo[:, None] + np.arange(TAPS))
+    kern = np.sinc(x) * np.i0(8.0 * np.sqrt(np.clip(1 - (2 * x / TAPS) ** 2, 0, None))) / np.i0(8.0)
+    N = _fft_size(Pp + 2 * TAPS)
+    far = np.abs(np.fft.fftfreq(N)) * 2 * math.pi / (kr * dts)                  # each bin's place in the picture, m
+    gate = 0.5 + 0.5 * np.cos(np.pi * np.clip((far - reach) / guard, 0, 1))
+    err = tot = 0.0
+    spread = np.linspace(-0.997, 0.991, 48) * half
+    for x0 in (-0.85, -0.45, 0.3, 0.7):
+        s = w * np.exp(-1j * kr * x0 * half * t)
+        row = np.zeros(N, np.complex128)
+        row[place + TAPS] = s * (dts / dtp)
+        z = np.fft.fft(row) * gate
+        z = 2 * np.fft.ifft(np.concatenate([z[:(N + 1) // 2], np.zeros(N), z[(N + 1) // 2:]]))
+        q = np.einsum('ij,ij->i', kern, z[(lo[:, None] + np.arange(TAPS)) % (2 * N)])
+        for at, weight in ((x0 * half + spx * np.arange(-20, 21), 1.0), (spread, nx / 48.0)):
+            ex = np.array([np.sum(s * np.exp(1j * kr * v * t)) for v in at])
+            got = np.array([np.sum(q * np.exp(1j * kr * v * tr)) for v in at]) * ((tr[1] - tr[0]) / dts)
+            err += weight * float(np.sum(np.abs(got - ex) ** 2))
+            tot += weight * float(np.sum(np.abs(ex) ** 2))
+    return 10 * math.log10(max(err / tot, 1e-12)), lost / (P + lost)
+
+
+def _uneven(ant, fmin, df, K, nx, spx, e1, e2, window=True):
+    """A sentence on the pulse train where its unevenness makes polar format's error larger than the documented one, or
+    None: pulse slots that _places leaves out (more than a twentieth empty), or an error of _train_error above TRAIN_DB."""
+    found = _train_error(ant, fmin, df, K, nx, spx, e1, e2, window)
+    if found is None or (found[0] <= TRAIN_DB and found[1] <= 0.05):
+        return None
+    err, lost = found
+    what = (f'{100 * lost:.0f}% of the pulse slots are empty' if lost > 0.05 else 'the pulses are not evenly spaced')
+    return (f'polar format: {what}, and it takes the pulses as an evenly timed train: scatterers smear along azimuth, an error of '
+            f"about {err:.0f} dB where an even train's is {TRAIN_DB:.0f} dB or less")
+
+
 def _geometry(ant, fmin, df, K, nx, ny, spx, spy, e1, e2, correct, ov=OVERSAMPLE, window=True, warn=False,
               support='union', fft=None, raster=None, read=None, poly=3, edge=0):
     """The float64 setup of the quick look's polar format for a cut history: the raster, the two gates, the
@@ -2964,6 +3035,10 @@ def quicklook(cphd, output=None, *, size=2048, resolution=None, correct=True, re
         algorithm, corrected, shift = 'pfa', bool(correct), tuple(float(v) for v in info['shift_px'])
         notes.append(f'polar format: its displacement of scatterers, up to {shift[0]:.1f} by {shift[1]:.1f} pixels '
                      '(azimuth by range) over the picture, ' + ('removed' if corrected else 'left in (correct=False)'))
+        rough = _uneven(ant[:Pl], f0, df, Kl, nx, spx, e1, e2, window)
+        if rough:
+            _warnings.warn(f"{rough}. form_cphd(cphd, mode='spotlight') forms the collection without polar format")
+            notes.append(rough)
         defocus = _corner_error(ant[:Pl], f0, df, Kl, nx, ny, spx, spy, e1, e2, window)
         if defocus[1] > -30.0:
             notes.append(f"polar format's planar wavefronts leave up to {defocus[0]:.2f} rad of phase over the aperture "
