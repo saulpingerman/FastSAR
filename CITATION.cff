@@ -19,8 +19,8 @@ keywords:
   - GPU
   - TPU
 preferred-citation:
-  type: unpublished
-  title: "FastSAR: High-Throughput, High-Fidelity Open-Source SAR Image Formation on CPUs, GPUs and TPUs"
+  type: article
+  title: "FastSAR: Open-Source SAR Image Formation on CPUs, GPUs, and TPUs, and a Matched Comparison of Algorithms, Precisions, and Processors"
   authors:
     - family-names: Singerman
       given-names: Paul
@@ -28,5 +28,8 @@ preferred-citation:
     - family-names: Braun
       given-names: Tom
       affiliation: Penn State University
+  journal: "arXiv preprint arXiv:2610.33932"
+  doi: 10.48550/arXiv.2610.33932
+  url: https://arxiv.org/abs/2610.33932
   year: 2026
   notes: "Paper and measurement records: https://github.com/saulpingerman/sar-accel-study"
