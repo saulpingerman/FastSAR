@@ -540,7 +540,7 @@ on all three GPUs and the three Umbra scenes. Two changes made the
 difference: the CUDA kernel's thread blocks take their tiles along the grid axis closer to constant range, so that
 the blocks resident together read the same range bins from the L2 cache instead of the image's whole range window,
 and the image comes back through pinned memory (0.25 s or more for the 860 MB image through pageable memory).
-Records: the bucket prefix `v17` of sar-accel-study (`cloud/r050/queue_gpu_v050.sh`).
+Records: `results/release_0_5_0` of sar-accel-study (made by `cloud/r050/queue_gpu_v050.sh`).
 
 The cubic error is the reference's own: against a float64 backprojection oversampled 64 times, the reference is
 -67.3 to -68.8 dB on the lock, port and ship regions and the cubic image -77.5 to -81.7 dB (the float32 factorized
