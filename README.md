@@ -11,6 +11,18 @@ ScanSAR scenes burst by burst by exact backprojection, and provides autofocus, t
 focusing, radiometric calibration, products of several collections of one scene, interferometry, geolocation,
 map GeoTIFFs and SICD and SIDD output.
 
+> **Coming from 0.5.0 or earlier?** 1.0.0 fixes three errors that gave wrong numbers in silence. Results you already have:
+>
+> - Displacements computed with `stack.interferogram`'s `displacement_per_radian` (0.3.0 to 0.5.0) have the wrong sign:
+>   multiply them by -1. The phase, the coherence and the height were right.
+> - Pixels of `form_image(algorithm='pfa')` were on a scale of their own, 84,000 to 905,000 times too small on real
+>   spotlights. One gain corrects an image or a threshold; it changes with the grid. `quicklook`, `form_cphd`,
+>   `process_cphd` and their products were right.
+> - SICDs and SIDDs made from NISAR, PALSAR or ERS raw data lack a readable start time, and misplace points off the image
+>   plane where they hold less than about two seconds of pulses: write them again.
+>
+> [Migrating](https://github.com/saulpingerman/FastSAR/blob/main/docs/migrating.md#from-05-to-10) lists what else changes.
+
 ![FastSAR image of the Panama Canal's Pacific entrance from an Umbra spotlight collection](https://raw.githubusercontent.com/saulpingerman/FastSAR/main/docs/images/hero_panama.jpg)
 
 *Panama Canal, Pacific entrance (Umbra open data, 2023-07-18): 12,207 by 8,808 pixels in 2.9 s on an Nvidia L4

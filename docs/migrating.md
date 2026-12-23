@@ -3,7 +3,7 @@
 ## From 0.5 to 1.0
 
 1.0.0 removes every call that 0.5.0 deprecated. Code that runs under 0.5 without a `fastsar.FastSARDeprecationWarning`
-runs on 1.0, except for quality areas of older Capella files, which 1.0 refuses (below). To find what still needs a
+runs on 1.0, except where 1.0 refuses what 0.5 did wrongly in silence (the errors below). To find what still needs a
 change, run the code once under 0.5 with the warning turned into an error:
 
 ```bash
@@ -35,7 +35,18 @@ Behavior that changes without a change of call (the
   corrects the wavefront curvature.
 - `stack.interferogram`'s `displacement_per_radian` is negative: the phase times it is motion toward the radar.
   Displacements computed with it since 0.3.0 have the wrong sign: multiply them by -1.
-- `meta['start']` of the raw readers is ISO 8601 UTC, as `read_cphd`'s, no longer `'<day> + <s> s'` or `'GPS <s> s'`.
+- SICDs and SIDDs of NISAR, PALSAR and ERS raw data state their start, and the SICD's times count from it. Those that 0.5
+  and earlier wrote misplace points off the image plane where they hold less than about two seconds of pulses: write them
+  again. `meta['start']` of the raw readers is ISO 8601 UTC, as `read_cphd`'s, no longer `'<day> + <s> s'` or
+  `'GPS <s> s'`.
+- One `ImageFormer` (`cpu`) or `ExactFormer` (`cuda`) shared by threads gave wrong images; calls of one former now take
+  turns. Form images made that way again.
+- `io.read_collection` raises a `TypeError` for a keyword that no reader takes, where 0.5 dropped it: a misspelled option
+  now shows. One that only another format's reader takes is still dropped with a note.
+- The focusers of `stripmap` and `burst`, and `patches.echoes_to_fx`, `form_stripmap` and `backproject`, raise a
+  `TypeError` for real-valued echoes, as `form_image` does.
+- New `FastSARWarning`s: `rwin=` given with `compressed=True`, polar format on an uneven pulse train, and a `form_image`
+  grid deeper than the range the samples resolve, c / (2 df). Where warnings are turned into errors these calls now stop.
 - `io.read_nisar` places each pulse's reference point at the beam's center (`doppler='auto'`); `doppler=None` keeps
   0.5's zero Doppler.
 - The raw readers' troposphere delay is taken at each pixel by `backproject(troposphere=meta['troposphere'])`,
