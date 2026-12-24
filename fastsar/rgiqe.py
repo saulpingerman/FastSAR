@@ -1180,6 +1180,11 @@ def _measure_noise(r, ch, pv, fsel, K, history=None):
                                 lambda: _mean_power(r, ch, int(K), first, first + span, history))[1]
         scss = float(np.mean(got))
     Ku, k0 = int(K), 0
+    if history is None and {'SC0', 'FX1', 'FX2'} <= set(names):    # the samples that hold the band, as the reader takes them
+        from .io import _band_part
+        part = _band_part(r, ch, int(K))
+        if part is not None:
+            k0, Ku = part['samples'][0], part['samples'][1] - part['samples'][0]
     tau = np.fft.fftfreq(Ku, scss)
     t1, t2 = float(np.mean(_pvp(pv, 'TOA1')[rows])), float(np.mean(_pvp(pv, 'TOA2')[rows]))
     (t1, t2), _ = _held_window(t1, t2, float(tau.min()), float(tau.max()))     # as the samples hold it

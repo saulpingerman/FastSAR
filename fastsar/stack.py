@@ -257,6 +257,11 @@ def geometry(source, channel=0):
         f0, fs = io.band_over_samples(f0, fs, np.asarray(vb['FX1'], np.float64), np.asarray(vb['FX2'], np.float64), K,
                                       getattr(coll_, 'CollectorName', None),
                                       lambda: io._mean_power(r, channel, K, 0, len(tx)))[:2]
+        part = io._band_part(r, channel, K)                      # the samples the reader takes, on the grid it takes
+        if part is not None:
+            f0 = io.band_on_grid(f0, fs, np.asarray(vb['FX1'], np.float64), np.asarray(vb['FX2'], np.float64), K,
+                                 part['power'])[0]
+            f0, K = f0 + part['samples'][0] * fs, part['samples'][1] - part['samples'][0]
     P = len(tx)
     coll = getattr(m, 'CollectionID', None) or getattr(m, 'CollectionInfo', None)
     start = io._opt(m, 'Global.Timeline.CollectionStart') or io._opt(m, 'Global.CollectStart')

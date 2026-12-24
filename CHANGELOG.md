@@ -165,6 +165,11 @@ unchanged.
 
 ### Fixed
 
+- `io.read_cphd` takes the samples that hold the band where a file states one (FX1 to FX2) narrower than its sample grid by 5% or
+  more and the power falls at both of its edges, with a note; `samples=(0, K)` reads them all. ICEYE's files are the ones known:
+  their bands fill 63% (dwell) or 90% (spot) of the samples, and the empty ones counted as band in the Taylor window (range sidelobes
+  of -18 dB for -35 dB), the apodization, the noise level, the band and the resolution a SICD states, and the calibration (a 0 dBsm
+  scatterer at -4.0 dBsm on an X38 dwell, now -0.06). `stack.geometry` and the quality model take the same samples.
 - On the GPU, a copy that runs on a stream of its own waits for the work already queued on the memory it writes, and no memory
   is given up while a copy still uses it. `ExactFormer` and polar format could return a wrong image, without an error, when
   another thread used the GPU at the same time (`ExactFormer` in a fifth of the images beside an `ImageFormer` in a second

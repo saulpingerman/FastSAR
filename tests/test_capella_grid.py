@@ -193,9 +193,16 @@ def test_quicklook_and_stack_of_the_older_writer(spot):
 
 
 def test_a_capella_grid_rightly_wider_than_its_band(spot):
-    """Zeros beside the band (the power falls where FX1 and FX2 lie): the grid as stated, and nothing said."""
+    """Zeros beside the band (the power falls where FX1 and FX2 lie): the grid as stated, and nothing said of it. The
+    samples that hold the band are read, the right file's; all of them where asked for."""
     d, m = quiet(io.read_cphd, spot['wide'], meta=True)
-    assert abs(d['fmin'] - spot['wide_fmin']) < 1e-3
+    a = quiet(io.read_cphd, spot['right'])
+    np.testing.assert_array_equal(d['S'], a['S'])
+    assert abs(d['fmin'] - a['fmin']) < 1e-3 and d['df'] == pytest.approx(a['df'], rel=1e-12)
+    assert not any('sample grid' in n for n in m['notes'])
+    K = m['samples'][1] + m['samples'][0]                               # the band lies in the middle
+    d, m = quiet(io.read_cphd, spot['wide'], meta=True, samples=(0, K))
+    assert abs(d['fmin'] - spot['wide_fmin']) < 1e-3 and d['S'].shape[1] == K > a['S'].shape[1]
     assert not any('sample grid' in n for n in m['notes'])
 
 

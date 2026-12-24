@@ -808,18 +808,7 @@ def band_over_samples(sc0, scss, fx1, fx2, K, collector=None, power=None):
               f'apart from {sc0[k] / 1e9:.5f} GHz) about a band {band[k] / 1e6:.1f} MHz wide (FX1 to FX2: '
               f'{fx1[k] / 1e9:.5f} to {fx2[k] / 1e9:.5f} GHz, at samples {lo[k]:.0f} and {hi[k]:.0f})')
     p = power() if callable(power) else power
-    steps = None
-    if p is not None and np.shape(p) == (K,):
-        # the change of power across each stated band edge: the mean over 3% of the samples just outside it against
-        # that just inside it, a half percent kept clear of the edge (a receiver's roll-off of a few dB over the
-        # grid is no edge; a band held as stated falls by tens of dB beside it)
-        p = np.asarray(p, np.float64)
-        g, w = max(2, int(0.005 * K)), max(8, int(0.03 * K))
-        a_, b_ = int(np.ceil(np.median(lo[wide]))), int(np.floor(np.median(hi[wide])))
-        parts = [(p[max(0, a_ - w):max(0, a_ - g)], p[a_ + g:a_ + w]),
-                 (p[b_ + g + 1:b_ + w + 1], p[b_ - w + 1:b_ - g + 1])]
-        if all(o.size and i.size and i.mean() > 0 for o, i in parts):
-            steps = [10 * np.log10(max(o.mean(), 1e-30 * i.mean()) / i.mean()) for o, i in parts]
+    steps = _edge_steps(p, int(np.ceil(np.median(lo[wide]))), int(np.floor(np.median(hi[wide]))), K)
     if steps is not None and min(steps) < -3.0:
         return sc0, scss, None                  # an edge where the band ends: the samples hold the band as stated
     capella = str(collector or '').lower().startswith('capella')
@@ -840,6 +829,64 @@ def band_over_samples(sc0, scss, fx1, fx2, K, collector=None, power=None):
                                f'(FX2 - FX1) / (K - 1) = {new_scss[k] / 1e3:.3f} kHz); on the grid as stated the '
                                f'image would be compressed in range by {1 - band[k] / span[k]:.3f} about the scene '
                                'reference point, and blurred where that point moves in range')
+
+
+def _edge_steps(p, a, b, K):
+    """The change of the power p [K] across the edges a and b (samples) of a band, outward (dB, two numbers): the mean
+    over 3% of the samples just outside an edge against that just inside it, a half percent kept clear of the edge (a
+    receiver's roll-off of a few dB over the grid is no edge; a band held as stated falls by tens of dB beside it).
+    None where p is None or there are no samples to compare."""
+    if p is None or np.shape(p) != (K,):
+        return None
+    p = np.asarray(p, np.float64)
+    g, w = max(2, int(0.005 * K)), max(8, int(0.03 * K))
+    parts = [(p[max(0, a - w):max(0, a - g)], p[a + g:a + w]), (p[b + g + 1:b + w + 1], p[b - w + 1:b - g + 1])]
+    if not all(o.size and i.size and i.mean() > 0 for o, i in parts):
+        return None
+    return [10 * np.log10(max(o.mean(), 1e-30 * i.mean()) / i.mean()) for o, i in parts]
+
+
+def _band_part(r, channel, K):
+    """The samples that hold the band, of a frequency-domain CPHD 1.x channel whose file states a band (FX1 to FX2)
+    narrower than its sample grid by 5% or more and whose samples fall by 3 dB or more across both of its edges:
+    dict(samples=(first, last + 1), share (of the K samples), power [1, K] (the mean amplitude of a few pulses' rows,
+    band_on_grid's S)), or None for any other channel: the whole grid is the band. r: the open file. ICEYE's dwell files fill 63% of
+    their samples; Umbra's grids, up to 2% wider than their bands, are taken whole. Every pulse's own band is
+    inside the samples given, which come from the whole channel, so that any part of its pulses gives the same."""
+    m = r.cphd_meta
+    if str(getattr(r, 'cphd_version', '') or '').startswith('0.3') or str(getattr(m.Global, 'DomainType', 'FX')) == 'TOA':
+        return None
+    P, names = int(m.Data.Channels[channel].NumVectors), ('SC0', 'SCSS', 'FX1', 'FX2')
+    step = max(1, P // 512)
+    if hasattr(r, 'read_pvp_rows'):
+        vb = r.read_pvp_rows(channel, 0, P, step)
+        v = [np.array(vb[n], np.float64) if n in vb.dtype.names else None for n in names]
+    else:
+        v = [r.read_pvp_variable(n, channel) for n in names]
+        v = [None if a is None else np.array(a, np.float64)[::step] for a in v]
+    if any(a is None for a in v) or K < 64:
+        return None
+    ok = np.isfinite(v).all(0) & (v[1] > 0) & (v[3] > v[2])
+    if not ok.any():
+        return None
+    sc0, scss, fx1, fx2 = (a[ok] for a in v)
+    if np.median((fx2 - fx1) / (scss * K)) > 0.95:
+        return None
+    p = _mean_power(r, channel, K, 0, P)
+    if p is None:
+        return None
+    if band_over_samples(sc0, scss, fx1, fx2, K, getattr(getattr(m, 'CollectionID', None), 'CollectorName', None), p)[2]:
+        return None                                          # the samples hold the band over all of them
+    amp = np.sqrt(p)[None]
+    sc0 = band_on_grid(sc0, scss, fx1, fx2, K, amp)[0]
+    a, b = float(np.max((fx1 - sc0) / scss)), float(np.min((fx2 - sc0) / scss))
+    a, b = int(np.ceil(a - 1e-6)), int(np.floor(b + 1e-6))
+    if a < 0 or b > K - 1 or b - a < 16:
+        return None
+    steps = _edge_steps(p, a, b, K)
+    if steps is None or max(steps) > -3.0:
+        return None
+    return dict(samples=(a, b + 1), share=(b + 1 - a) / K, power=amp)
 
 
 def _mean_power(r, channel, K, first, last, S=None, n=16):
@@ -1010,7 +1057,10 @@ def read_cphd(cphd, sicd=None, *, channel=0, meta=False, regrid_tol=1e-3, drop_f
     set declares its frequencies to be offsets from a reference frequency it does not contain, and is refused
     unless ref_freq gives that reference in Hz; ref_freq=0.0 asserts that the file's frequencies are absolute
     despite the flag.
-    pulses, samples: (first, last + 1) of the channel's vectors, and of the samples of each, to read (default all).
+    pulses, samples: (first, last + 1) of the channel's vectors, and of the samples of each, to read (default all;
+    of a file whose stated band FX1 .. FX2 is narrower than its sample grid by 5% or more, the samples that hold the
+    band, with a note: ICEYE's dwell files fill 63% of theirs, and the empty ones would count in the window, the
+    resolution and the calibration. samples=(0, K) reads them all).
     Only those per-vector parameters and those samples are read from the file, so a part of a large collection costs
     the reading of that part. The result is the collection those pulses and samples make: fmin is the frequency of
     the first sample kept, the local frame and the reference range are those of the pulses read (their mid-aperture
@@ -1180,6 +1230,10 @@ def _read_cphd(cphd, sicd, channel, meta, regrid_tol, drop_flagged, troposphere,
             r.signal_map(channel)                   # (raises: a compressed signal block)
         tg = _toa_grid(r, channel, int(K))
         K = tg['K']
+    # a file whose band is a part of its samples (ICEYE's): those that hold it, unless the caller says which
+    part = _band_part(r, channel, int(K)) if samples is None and tg is None and not v03 else None
+    if part is not None:
+        samples = part['samples']
     # a selection: the vectors pa .. pb - 1 of the file's and of each the samples k0 .. k1 - 1; the samples read are
     # ka .. kb - 1, which hold them (set below, once the frequency grids are known)
     sel = pulses is not None or samples is not None
@@ -1440,7 +1494,7 @@ def _read_cphd(cphd, sicd, channel, meta, regrid_tol, drop_flagged, troposphere,
                 _warnings.warn(onote, _warnings.DataWarning)
                 notes.append(onote)
             sc0, gnote = band_on_grid(sc0, scss, np.asarray(fx1, np.float64)[lo:hi], np.asarray(fx2, np.float64)[lo:hi],
-                                      Kfile, S if whole else None)
+                                      Kfile, S if whole else None if part is None else part['power'])
             if gnote:
                 _warnings.warn(gnote, _warnings.DataWarning)
                 notes.append(gnote)
@@ -1543,6 +1597,10 @@ def _read_cphd(cphd, sicd, channel, meta, regrid_tol, drop_flagged, troposphere,
         notes.append(f'{n - (hi - lo)} pulse slots of the train have no vector in the file (transmit-time steps of 2 '
                      f'or more pulse intervals, {int(np.count_nonzero(np.diff(sl) > 1))} of them): filled with empty '
                      f'pulses, so that the {n} pulses are evenly spaced in time as the formers take them')
+    if part is not None:
+        notes.append(f'the band the file states (FX1 to FX2) fills {100 * part["share"]:.0f}% of its {Kfile} samples: the '
+                     f'{k1 - k0} that hold it are read, and the others, which hold no echo, are left out '
+                     f'(samples=(0, {Kfile}) reads them all)')
     if not sel:
         return _assemble(S, tx, rcv, srp, f0, df, notes, sicd, meta, info)
     if signal_bytes is None:                    # read through the reader's own chips

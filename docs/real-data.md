@@ -379,7 +379,7 @@ ICEYE's SICD metadata `.xml` (`sicd='scene_SICD.xml'`). A 91,426-pulse dwell (28
 The X38 dwell of 2026-03-14 (Vandenberg, 1.2 GHz, 10.8 degrees of aperture) was compared with ICEYE's own SICD of
 the acquisition (22,640 by 71,790 pixels of 0.221 by 0.070 m on the ground plane, unweighted) on chips of the
 vendor's pixel grid: 25 chips of 512 by 1,024 pixels on a lattice over the 5 km scene, 25 more along a line in
-range, and two of 1,024 by 2,048 pixels around bright point-like returns. Three things set these files apart.
+range, and two of 1,024 by 2,048 pixels around bright point-like returns. Four things set these files apart.
 
 The sample grid. The file states an SC0 (9.41875 GHz) with which its band (FX1 to FX2, 9.2 to 10.4 GHz) does not
 lie on its samples: FX1 falls 4,451 samples before the first of 38,784, and the samples hold the 1.2 GHz in the
@@ -391,6 +391,16 @@ the phase itself, in proportion to the frequency, so the image was in focus at t
 lattice its coherence with the vendor's image was 0.006 (the median; 0.025 at most), and 22 of the 25 chips showed no
 correlation peak at all. With the grid in place every chip matches, and the two images keep one scale along the track to
 1 part in 100,000.
+
+The band. The samples outside FX1 to FX2 hold no echo: 63% of the X38 dwell's samples hold its band (and 99.99% of its
+power), 63% of an X47 dwell's, and 90% on three collections of X49, X50 and X56. `read_cphd` reads the samples of the
+band alone, with a note, where a file's band is narrower than its grid by 5% or more and the power falls at both of its
+edges; `samples=(0, K)` reads them all. Up to 0.5.0 all samples were taken for the band. On the X38 dwell the Taylor window
+then ran past the band (range sidelobes of -18 dB for -35 dB), the SICD stated the grid's 1.9 GHz, and a
+0 dBsm scatterer on the file's geometry came out of `process_cphd` at -4.0 dBsm (uniform) and -1.6 dBsm (Taylor); now -0.06 and
+-0.01 dBsm. With `PTRef` as the file states it, sigma zero over the central 1.4 km is 1.9 dB under that of ICEYE's SICD.
+That difference is not explained: ICEYE compensates its antenna pattern, which the file does not describe, and the SICD's own
+factors for RCS and beta zero are 3.6 dB apart from the relation its resolution cell gives.
 
 The troposphere. The file gives no delay (`TDTropoSRP` is zero) and ICEYE's image includes the correction:
 the modeled delay brings the image from 6.0 m of the vendor's in ground range to 0.3 m at the scene center. Since
