@@ -28,9 +28,9 @@ map GeoTIFFs and SICD and SIDD output.
 *Panama Canal, Pacific entrance (Umbra open data, 2023-07-18): 12,207 by 8,808 pixels in 2.9 s on an Nvidia L4
 (warm former, transfers included; float32, -59.9 dB against the float64 reference of
 [precision.md](https://github.com/saulpingerman/FastSAR/blob/main/docs/precision.md)), downsampled. A
-c4d-highmem-16 CPU instance (16 vCPUs, 8 cores) takes 10.9 s. The fastest open-source exact backprojection that forms this
+c4d-highmem-16 CPU instance (16 vCPUs, 8 cores) takes 11.1 s. The fastest open-source exact backprojection that forms this
 collection, the `sar_bp` example of NVIDIA's MatX, takes 12.5 s on the L4 as shipped and 11.6 s with float64 pixel
-coordinates, against 10.8 s for FastSAR's exact backprojection at the same accuracy; on the CPU, ISCE3 would take an
+coordinates, against 11.0 s for FastSAR's exact backprojection at the same accuracy; on the CPU, ISCE3 would take an
 estimated 4.8 h.*
 
 ![Cost per 1000 images against error for FastSAR and six open-source implementations](https://raw.githubusercontent.com/saulpingerman/FastSAR/main/docs/images/teaser.png)
@@ -47,7 +47,7 @@ by each image's coherence with the reference: regime 1 (no visible change) holds
 class, float16 or exact; regime 2 (coherence loss beside bright returns) adds single-pass bfloat16 on the TPUs and
 the polar format; regime 3 (striped coherence loss) has held no configuration since 0.3.1. The dashed and solid
 lines are the Pareto fronts of regimes 1 and 2, the dash-dot line that of exact backprojection alone (cubic, 8 times,
--67.4 dB), and faded points are off every front
+-67.4 dB), and faded points are off every front. Polar format in subimages, new in 1.0.0, is not drawn
 ([performance](https://github.com/saulpingerman/FastSAR/blob/main/docs/performance.md#time-and-cost-per-image)).*
 
 ## Install
