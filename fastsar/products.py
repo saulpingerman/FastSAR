@@ -402,18 +402,36 @@ def locate(out, lat, lon, height=0.0):
     return project(ecf_to_local(geodetic_to_ecf(lat, lon, h), out['meta']) - c, ant, **grid)
 
 
+_H_TOL = 2e-3            # m: a point is on the surface when its height is the surface's to this
+_RELIEF = 12e3            # m: how far above and below the image plane a surface function is searched
+
+
 def geolocate(out, i, j, height=None, iterations=10, tol=1e-4):
     """Latitude, longitude (degrees) and height above the WGS-84 ellipsoid (m) of pixels (i, j) (fractional, any
     shape) of a form_cphd image. height None: the pixel's own position on the image plane. A number, or a function
     dem(lat, lon) -> height (m) of arrays: the point on that surface which appears at the pixel, found on the circle
-    of the pixel's range and Doppler cone angle at the aperture center (the inverse of locate) by Newton iteration
-    on the circle's angle."""
+    of the pixel's range and Doppler cone angle at the aperture center (the inverse of locate).
+
+    The search starts at the image plane: `iterations` Newton steps of at most 100 m along the circle, which settle within
+    `tol` (m) on most scenes; points that need more are followed until they are on the surface to 2 mm, at any height
+    the circle reaches. Where a surface lays over itself several of its points appear at the pixel, and one is returned.
+    NaN where the function gives no height (off a DEM), and, with a FastSARWarning that counts them, where no point of
+    the surface appears at the pixel: a number that the circle does not reach, or a vertical step of the surface,
+    whose face the pixel shows and the function does not describe."""
+    llh, lost, why = _geolocate(out, i, j, height, iterations, tol)
+    if lost:
+        _warnings.warn(f'geolocate: {lost} of {np.size(llh[0])} points have no position on the surface given and are NaN: {why}')
+    return llh
+
+
+def _geolocate(out, i, j, height, iterations=10, tol=1e-4):
+    """geolocate's result, how many points no surface point was found for, and why (None)."""
     c, grid, ant = _plane(out)
     i, j = np.broadcast_arrays(np.asarray(i, np.float64), np.asarray(j, np.float64))
     p = (c + (i - grid['nx'] / 2.0)[..., None] * grid['spx'] * grid['e1']
          + (j - grid['ny'] / 2.0)[..., None] * grid['spy'] * grid['e2'])
     if height is None:
-        return _llh(p, out['meta'])
+        return _llh(p, out['meta']), 0, None
     a, v = _aperture(ant)
     a = a + c
     q = a + ((p - a) @ v)[..., None] * v                       # circle center on the track's line, radius rho
@@ -421,23 +439,115 @@ def geolocate(out, i, j, height=None, iterations=10, tol=1e-4):
     rho = np.linalg.norm(r, axis=-1, keepdims=True)
     u = r / rho
     w = np.cross(v, u)
-    x = lambda t: q + rho * (np.cos(t)[..., None] * u + np.sin(t)[..., None] * w)
 
-    def f(t):
-        la, lo, h = _llh(x(t), out['meta'])
-        return h - _height(height, la, lo), h
-    t, dt = np.zeros(i.shape), 1e-6
-    for _ in range(iterations):
-        (f0, h0), (f1, h1) = f(t), f(t + dt)
-        # where the terrain's slope along the circle cancels the circle's own climb (steep walls facing the radar,
-        # layover), Newton's derivative vanishes: step with the climb alone there, at most 100 m along the circle
-        d, g = (f1 - f0) / dt, (h1 - h0) / dt
-        d = np.where(np.isfinite(d) & (np.abs(d) > 0.1 * np.abs(g)), d, g)
-        step = np.clip(f0 / d, -100.0 / rho[..., 0], 100.0 / rho[..., 0])
-        t = t - step
-        if np.max(np.abs(step) * rho[..., 0]) < tol:
+    def circle(q, rho, u, w, height):
+        x = lambda t: q + rho * (np.cos(t)[..., None] * u + np.sin(t)[..., None] * w)
+
+        def f(t):
+            la, lo, h = _llh(x(t), out['meta'])
+            return h - _height(height, la, lo), h
+        return x, f
+
+    def newton(f, rho, t, steps):
+        dt = 1e-6
+        for _ in range(steps):
+            (f0, h0), (f1, h1) = f(t), f(t + dt)
+            # where the terrain's slope along the circle cancels the circle's own climb (steep walls facing the radar,
+            # layover), Newton's derivative vanishes: step with the climb alone there, at most 100 m along the circle
+            d, g = (f1 - f0) / dt, (h1 - h0) / dt
+            d = np.where(np.isfinite(d) & (np.abs(d) > 0.1 * np.abs(g)), d, g)
+            step = np.clip(f0 / d, -100.0 / rho[..., 0], 100.0 / rho[..., 0])
+            t = t - step
+            if np.max(np.abs(step) * rho[..., 0]) < tol:
+                break
+        return t
+    x, f = circle(q, rho, u, w, height)
+    t = newton(f, rho, np.zeros(i.shape), int(iterations))
+    off = ~(np.abs(f(t)[0]) <= _H_TOL)
+    if not off.any():
+        return _llh(x(t), out['meta']), 0, None
+    # the points not there yet, on their own
+    fixed = not callable(height)
+    hs = np.broadcast_to(np.asarray(height, np.float64), i.shape)[off] if fixed else height
+    _, fo = circle(q[off], rho[off], u[off], w[off], hs)
+    ro, up = rho[off][:, 0], np.array([0.0, 0.0, 1.0])
+    if fixed:
+        # the height along the circle climbs from its lowest point to its highest: one crossing on the pixel's side
+        top = np.arctan2(w[off] @ up, u[off] @ up)
+        lo, hi = (np.where(top >= 0, top - np.pi, top), np.where(top >= 0, top, top + np.pi))
+        s = _crossing(lambda s: fo(s)[0], lo, hi, np.zeros(lo.shape))
+        why = "the height given is beyond what the pixel's circle of range and Doppler reaches"
+        t = np.array(t)
+        t[off] = s
+    else:
+        s = newton(fo, rho[off], np.where(np.isfinite(t[off]), t[off], 0.0), 200)
+        on = np.abs(fo(s)[0]) <= _H_TOL
+        why = 'the surface has no point there, or a vertical step whose face the pixel shows'
+        t = np.array(t)
+        t[off] = np.where(on, s, np.nan)
+        if not on.all():
+            k = np.flatnonzero(~on)
+            _, fk = circle(q[off][k], rho[off][k], u[off][k], w[off][k], hs)
+            s[k], blank = _march(lambda s: fk(s), ro[k])
+            t[off] = s
+            lost = np.zeros(i.shape, bool)
+            lost[off] = ~np.isfinite(s)
+            unseen = np.zeros(len(s), bool)
+            unseen[k] = blank
+            return _llh(x(t), out['meta']), int(np.count_nonzero(lost[off] & ~unseen)), why
+    n = int(np.count_nonzero(~np.isfinite(t[off])))
+    return _llh(x(t), out['meta']), n, why
+
+
+def _crossing(f, lo, hi, t):
+    """The zero of f [n] between lo and hi, where it changes sign once: secant steps kept inside the bracket, halved where
+    they stall. NaN where f has one sign at both ends or its value at the end is not on the surface (a step)."""
+    flo, fhi = f(lo), f(hi)
+    none = ~(np.sign(flo) * np.sign(fhi) <= 0)
+    lo, hi, t = np.array(lo, np.float64), np.array(hi, np.float64), np.array(t, np.float64)
+    ft = f(t)
+    for k in range(200):
+        left = np.sign(ft) == np.sign(flo)
+        lo, flo, hi, fhi = np.where(left, t, lo), np.where(left, ft, flo), np.where(left, hi, t), np.where(left, fhi, ft)
+        with np.errstate(divide='ignore', invalid='ignore'):
+            s = lo - flo * (hi - lo) / (fhi - flo)
+        mid = 0.5 * (lo + hi)
+        s = np.where(np.isfinite(s) & (s > lo) & (s < hi) & (k % 3 != 2), s, mid)
+        done = (np.abs(ft) <= 1e-6) | (hi - lo <= 1e-15 * np.maximum(np.abs(mid), 1e-3)) | none
+        if done.all():
             break
-    return _llh(x(t), out['meta'])
+        t = np.where(done, t, s)
+        ft = np.where(done, ft, f(t))
+    return np.where(none | ~(np.abs(ft) <= _H_TOL), np.nan, t)
+
+
+def _march(f, rho):
+    """For circles whose Newton steps do not settle: outward from the image plane both ways, 2 m at first and 3% more at each
+    step, to the nearest place where the surface is crossed and met. f(t) -> (height above the surface, height) [n]; rho [n]
+    (m). -> (t [n], NaN where none; whether the function gave no height somewhere on the way: off a DEM [n])."""
+    n = len(rho)
+    out, seen = np.full(n, np.nan), np.zeros(n, bool)             # seen: a place without a height
+    f0, h0 = f(np.zeros(n))
+    seen |= ~np.isfinite(f0)
+    prev = {1: (np.zeros(n), f0), -1: (np.zeros(n), f0)}
+    alive = {1: np.ones(n, bool), -1: np.ones(n, bool)}
+    s, ds = 0.0, 2.0
+    while np.any(np.isnan(out) & (alive[1] | alive[-1])) and s < 20 * _RELIEF:
+        s, ds = s + ds, max(2.0, 0.03 * s)
+        for sg in (1, -1):
+            t1 = sg * s / rho
+            f1, h1 = f(t1)
+            seen |= ~np.isfinite(f1) & alive[sg]
+            tp, fp = prev[sg]
+            hit = np.isnan(out) & alive[sg] & (np.sign(fp) * np.sign(f1) <= 0)
+            if hit.any():
+                g = lambda q: np.where(hit, f(np.where(hit, q, 0.0))[0], 0.0)
+                a, b = np.where(hit, np.minimum(tp, t1), 0.0), np.where(hit, np.maximum(tp, t1), 0.0)
+                got = _crossing(g, a, b, 0.5 * (a + b))
+                out = np.where(hit & np.isfinite(got), got, out)
+            prev[sg] = (t1, f1)
+            alive[sg] &= np.abs(h1 - h0) < _RELIEF
+    return out, seen
 
 
 def _utm(lat, lon):
@@ -478,7 +588,10 @@ def geocode_image(out, data=None, *, spacing=None, crs=None, height=None, order=
     a, b = np.linspace(-0.5, nx - 0.5, 33), np.linspace(-0.5, ny - 0.5, 33)
     I = np.concatenate([a, np.full(33, nx - 0.5), a, np.full(33, -0.5)])
     J = np.concatenate([np.full(33, -0.5), b, np.full(33, ny - 0.5), b])
-    ll = [geolocate(out, I, J), geolocate(out, I, J, height=height)]
+    ll = [geolocate(out, I, J), _geolocate(out, I, J, height)[0]]
+    if callable(height):                                           # relief inside the image can reach past its edges' map
+        k = np.meshgrid(a, b, indexing='ij')
+        ll.append([v.ravel() for v in _geolocate(out, *k, height)[0]])
     xs, ys = (np.concatenate(v) for v in zip(*(fwd(g[1], g[0]) for g in ll)))
     ok = np.isfinite(xs) & np.isfinite(ys)                         # edge pixels off the DEM (NaN) do not set the extent
     xs, ys = xs[ok], ys[ok]

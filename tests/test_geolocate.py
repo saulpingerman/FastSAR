@@ -1,0 +1,195 @@
+"""products.geolocate and geocode_image far from the image plane, on an orbit's geometry (metadata alone, no image formed): any height the
+pixel's circle of range and Doppler reaches, sloping and steep surfaces, steps; against closed forms and against sarpy's projection of the SICD."""
+import warnings
+
+import numpy as np
+import pytest
+
+import fastsar
+from fastsar import io, products
+
+LAT, LON, H0 = 19.4, -155.3, 1100.0
+
+
+def scene(graze=50.0, squint=5.0, n=401, nx=800, ny=600, sp=5.0, r0=700e3, pulses=None):
+    """An image's dict as form_cphd returns it: a ground plane at H0, a track of 8 km with an orbit's curvature."""
+    o = io.geodetic_to_ecf(LAT, LON, H0)
+    la, lo = np.radians(LAT), np.radians(LON)
+    R = np.array([[-np.sin(lo), np.cos(lo), 0.0], [-np.sin(la) * np.cos(lo), -np.sin(la) * np.sin(lo), np.cos(la)],
+                  [np.cos(la) * np.cos(lo), np.cos(la) * np.sin(lo), np.sin(la)]])
+    g, q = np.radians(graze), np.radians(squint)
+    u = np.linspace(-4e3, 4e3, n)
+    a = np.array([-r0 * np.cos(g) * np.cos(q), -r0 * np.cos(g) * np.sin(q), r0 * np.sin(g)])
+    ant = a + np.stack([0.02 * u, u, -u ** 2 / (2 * 6.9e6)], 1)
+    e2 = -a * [1, 1, 0] / np.linalg.norm(a[:2])
+    e1 = np.cross(e2, [0.0, 0.0, 1.0])
+    t = np.linspace(0.0, 8e3 / 7.5e3, n)
+    meta = dict(tx=ant, rcv=ant, tx_time=t, R=R, origin=o, srp=o, polarization='VV', collector='T', core_name='T', mode='SPOTLIGHT',
+                start='2026-01-01T00:00:00.000000')
+    return dict(image=np.ones((nx, ny), np.complex64), origin=-nx / 2 * sp * e1 - ny / 2 * sp * e2, e1=e1, e2=e2, spx=sp, spy=sp, meta=meta,
+                band=(9.4e9, 9.9e9), bandwidth=(0.15, 0.15), window=None, mode='spotlight', plane='ground', pulses=pulses or (0, n),
+                graze=g, height=0.0)
+
+
+def lattice(out, k=7):
+    nx, ny = out['image'].shape
+    return np.meshgrid(np.linspace(0, nx - 1, k), np.linspace(0, ny - 1, k), indexing='ij')
+
+
+def on_circle(out, i, j, llh):
+    """How far points are from the range and the Doppler cone of their pixels (m), by the definition itself."""
+    m = out['meta']
+    k = len(m['tx']) // 2
+    a, v = m['tx'][k], m['tx'][k + 1] - m['tx'][k - 1]
+    v = v / np.linalg.norm(v)
+    p = out['origin'] + np.asarray(i)[..., None] * out['spx'] * out['e1'] + np.asarray(j)[..., None] * out['spy'] * out['e2']
+    x = io.ecf_to_local(io.geodetic_to_ecf(*llh), m)
+    return max(np.abs(np.linalg.norm(x - a, axis=-1) - np.linalg.norm(p - a, axis=-1)).max(), np.abs((x - p) @ v).max())
+
+
+@pytest.mark.parametrize('graze', [20.0, 50.0, 80.0])
+def test_any_height(graze):
+    """A constant height from 500 m under the plane to 5,000 m over it: the point has the height, its pixel's range and its
+    Doppler, all to a millimeter, without a warning. (Ten steps of 100 m ended up to kilometers short.)"""
+    out = scene(graze)
+    i, j = lattice(out)
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        for dh in (-1100.0, -500.0, 300.0, 1500.0, 5000.0):
+            g = products.geolocate(out, i, j, height=H0 + dh)
+            assert np.abs(g[2] - (H0 + dh)).max() < 2.1e-3, dh
+            assert on_circle(out, i, j, g) < 1e-3, dh
+            assert np.abs(products.locate(out, *g) - np.stack([i, j], -1)).max() < 1e-3
+
+
+def plane_dem(out, slope, off):
+    """A tilted plane as a height function in closed form, and the plane (point, normal) in the local frame."""
+    m = out['meta']
+    P, N = np.array([0.0, 0.0, off]), np.array([-slope[0], -slope[1], 1.0]) / np.sqrt(1 + slope[0] ** 2 + slope[1] ** 2)
+
+    def dem(lat, lon):
+        x0, x1 = (io.ecf_to_local(io.geodetic_to_ecf(lat, lon, np.full(np.shape(lat), h)), m) for h in (0.0, 1.0))
+        up = x1 - x0
+        return ((P - x0) @ N) / (up @ N)
+    return dem, P, N
+
+
+@pytest.mark.parametrize('slope, off', [((0.17, 0.0), 300.0), ((-0.5, 0.2), 900.0), ((0.3, 0.9), -700.0), ((-1.0, 0.0), 2500.0)])
+def test_a_sloping_surface_in_closed_form(slope, off):
+    """A tilted plane under the pixels' circles: the circle meets it where a cos t + b sin t = c, in closed form."""
+    out = scene(50.0)
+    i, j = lattice(out)
+    dem, P, N = plane_dem(out, slope, off)
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        g = products.geolocate(out, i, j, height=dem)
+    m = out['meta']
+    k = len(m['tx']) // 2
+    a, v = m['tx'][k], m['tx'][k + 1] - m['tx'][k - 1]
+    v = v / np.linalg.norm(v)
+    p = out['origin'] + i[..., None] * out['spx'] * out['e1'] + j[..., None] * out['spy'] * out['e2']
+    q = a + ((p - a) @ v)[..., None] * v
+    r = p - q
+    w = np.cross(v, r)
+    A, B, D = r @ N, w @ N, (P - q) @ N                       # |r| = |w| = the radius
+    t = np.arctan2(B, A)[..., None] + np.arccos(D / np.hypot(A, B))[..., None] * np.array([1.0, -1.0])
+    t = np.arctan2(np.sin(t), np.cos(t))
+    t = np.take_along_axis(t, np.abs(t).argmin(-1)[..., None], -1)[..., 0]                    # the crossing nearest the pixel
+    true = q + np.cos(t)[..., None] * r + np.sin(t)[..., None] * w
+    assert np.linalg.norm(io.ecf_to_local(io.geodetic_to_ecf(*g), m) - true, axis=-1).max() < 0.02
+
+
+def test_what_settled_before_is_the_same():
+    """Points within ten steps keep their values: the Newton steps come first, unchanged."""
+    out = scene(50.0)
+    i, j = lattice(out)
+    for h in (H0 + 40.0, lambda la, lo: H0 + 30.0 + 2e3 * (np.asarray(lo) - LON)):
+        a, b = products.geolocate(out, i, j, height=h), products.geolocate(out, i, j, height=h, iterations=60)
+        assert max(np.abs(np.asarray(u) - v).max() for u, v in zip(a, b)) < 1e-8
+
+
+def test_a_height_out_of_reach_is_nan_and_says_so():
+    out = scene(50.0)
+    i, j = lattice(out, 3)
+    with pytest.warns(fastsar.FastSARWarning, match='9 of 9 points have no position .*beyond what the pixel') as w:
+        g = products.geolocate(out, i, j, height=2e6)
+    assert len(w) == 1 and np.all(np.isnan(np.stack(g)))
+
+
+def test_steps_of_the_surface():
+    """A block with vertical walls (a building in a DEM of posts, unbounded slope): each pixel gets a point of the ground or
+    of the roof that is on the surface to 2 mm and on its circle, or NaN with a warning that counts them. (Ten steps
+    returned points up to the walls' height off.)"""
+    out = scene(35.0, nx=160, ny=160, sp=1.0)
+    i, j = lattice(out, 41)
+
+    def block(lat, lon):
+        x = io.ecf_to_local(io.geodetic_to_ecf(lat, lon, np.full(np.shape(lat), H0)), out['meta'])
+        return H0 + np.where((np.abs(x[..., 0]) < 20) & (np.abs(x[..., 1]) < 20), 20.0, 0.0)
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter('always')
+        g = products.geolocate(out, i, j, height=block)
+    ok = np.isfinite(g[0])
+    said = [str(v.message) for v in w if issubclass(v.category, fastsar.FastSARWarning)]
+    assert len(said) == (0 if ok.all() else 1) and (ok.all() or said[0].startswith(f'geolocate: {(~ok).sum()} of {ok.size} points'))
+    assert ok.mean() > 0.97
+    assert np.abs(g[2] - block(g[0], g[1]))[ok].max() < 2.1e-3
+    assert np.nanmax(np.abs(products.locate(out, *g) - np.stack([i, j], -1))) < 1e-3
+
+
+def test_off_the_dem_is_nan_without_a_warning():
+    out = scene(50.0)
+    i, j = lattice(out)
+    half = lambda la, lo: np.where(np.asarray(lo) < LON, H0 + 700.0, np.nan)
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        g = products.geolocate(out, i, j, height=half)
+    ok = np.isfinite(g[0])
+    assert 0.2 < ok.mean() < 0.8 and np.abs(g[2][ok] - H0 - 700.0).max() < 2.1e-3 and g[1][ok].max() < LON
+
+
+@pytest.mark.needs('rasterio')
+@pytest.mark.parametrize('surface', ['1000 m over the plane', 'slope', 'ridge'])
+def test_the_map_holds_the_image(surface):
+    """geocode_image's map reaches every ground point that the image shows, however far the surface lies from the plane and
+    where a ridge inside the image is displaced past its edges. (The map was cut to 68% of the image at 1,000 m.)"""
+    from rasterio.warp import transform
+    out = scene(35.0, nx=300, ny=300)
+    ridge = lambda la, lo: H0 + 900.0 * np.exp(-((np.asarray(lo) - LON) * 1.05e5 / 250.0) ** 2)
+    h = {'1000 m over the plane': H0 + 1000.0, 'slope': plane_dem(out, (0.17, 0.1), 400.0)[0], 'ridge': ridge}[surface]
+    i, j = lattice(out, 33)
+    la, lo, _ = products.geolocate(out, i, j, height=h)
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        m = products.geocode_image(out, height=h)
+    E, N = (np.array(v) for v in transform('EPSG:4326', m['crs'], lo.ravel().tolist(), la.ravel().tolist()))
+    T, (rows, cols) = m['transform'], m['data'].shape
+    c, r = (E - T.c) / T.a, (N - T.f) / T.e
+    assert min(c.min(), r.min()) > -1.0 and c.max() < cols + 1.0 and r.max() < rows + 1.0
+    assert np.isfinite(m['data']).mean() > 0.25
+
+
+@pytest.mark.needs('sarpy')
+def test_against_sarpy(tmp_path):
+    """sarpy's projection of the SICD, 500 m under the plane to 5,000 m over it, gives geolocate's points."""
+    from sarpy.io.complex.sicd_elements.SICD import SICDType
+    from sarpy.geometry import point_projection
+    out = scene(50.0)
+    sm = products.sicd_meta(out)[0]
+    s = SICDType.from_xml_string(sm.to_xml_bytes())
+    s.define_coa_projection(override=True)
+    nx, ny = out['image'].shape
+    i, j = lattice(out, 5)
+    rc = np.stack([j.ravel() - ny // 2 + s.ImageData.SCPPixel.Row, -(i.ravel() - nx // 2) + s.ImageData.SCPPixel.Col], -1)
+    for flip in (1, -1):                                                    # the SICD's columns run along +-e1
+        q = np.stack([rc[:, 0], flip * (i.ravel() - nx // 2) + s.ImageData.SCPPixel.Col], -1)
+        x = point_projection.image_to_ground_hae(q, s, hae0=H0)
+        g = io.geodetic_to_ecf(*(v.ravel() for v in products.geolocate(out, i, j, height=H0)))
+        if np.linalg.norm(x - g, axis=1).max() < 1.0:
+            break
+    else:
+        raise AssertionError('the pixels of the SICD were not matched')
+    for h in (H0 - 500.0, H0 + 1000.0, H0 + 5000.0):
+        x = point_projection.image_to_ground_hae(q, s, hae0=h, tolerance=1e-5, max_iterations=100)
+        g = io.geodetic_to_ecf(*(v.ravel() for v in products.geolocate(out, i, j, height=h)))
+        assert np.linalg.norm(x - g, axis=1).max() < 0.02, h
