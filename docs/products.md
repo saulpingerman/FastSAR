@@ -76,7 +76,14 @@ with sarpy and sarkit. ImageFormAlgo is OTHER, which sarpy's `is_valid` rejects;
 `tests/test_chain.py` the round trip keeps every pixel, and sarpy's projection of the peaks agrees with
 `geolocate` to better than a micrometer.
 
-`write_sicd(path, img, template)` keeps a vendor SICD's metadata, with ImageFormAlgo OTHER and Grid.Type PLANE. A
+`write_sicd(path, img, template)` writes an image formed on a vendor SICD's grid with what that SICD says of the
+collection and the grid, ImageFormAlgo OTHER and Grid.Type PLANE. What it says of the vendor's own pixels is left out:
+the `Radiometric` block (its factors do not hold for FastSAR's pixels; `radiometric=` takes a calibration of the image, or
+`'template'` to keep the block), the place of their spectrum (`DeltaKCOAPoly`), their weighting, valid area, processing
+steps and compensations. The impulse response widths and bands stay the template's, which hold for an image of the same
+pulses and band under the same weighting. An RGZERO template keeps its grid type, for an image backprojected onto
+`io.sicd_points`; an image formed on a polar-format template's points in that way, not on its plane, is up to 6 m from where
+PLANE puts its corners. A
 round trip of the Umbra Panama SICD keeps every pixel. As with `write_sicd(path, out)`, sarpy 2.1's `is_valid`
 rejects ImageFormAlgo OTHER. The projection matches the vendor's at the center and differs by up to about 6 m at
 the corners. There the vendor's polar-format image carries a distortion that its own projection model includes.

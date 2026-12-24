@@ -365,8 +365,10 @@ Warning classes ([versioning.md](versioning.md#warnings)); filter by class, sinc
   height. Tiles on one grid (adjacent Copernicus tiles) are joined into one raster, interpolated across their seams.
 - `project(points, ant, nx, ny, spx, spy, e1, e2)`, `sample(img, ij, order=1)`, `geocode(img, grid, ant, points,
   order=1)`: the same model on a `form_image` grid (`grid`: a dict of `nx, ny, spx, spy, e1, e2`).
-- `write_sicd(path, img, template=None, transpose=None)`: a SICD of a `form_cphd` output (`img` the product dict),
-  or of an image on a template SICD's grid. `sicd_meta(out)`: the metadata (`io.SICDMetadata`) and the
+- `write_sicd(path, img, template=None, transpose=None, *, radiometric=None)`: a SICD of a `form_cphd` output (`img`
+  the product dict), or of an image on a template SICD's grid, with what the template says of the collection and the grid
+  and not of its own pixels ([products.md](products.md#sicd-output)); `radiometric`: a calibration of the image
+  (`rgiqe.calibration`'s), or `'template'` for the template's block. `sicd_meta(out)`: the metadata (`io.SICDMetadata`) and the
   SICD-ordered array.
 - `write_geotiff(path, data, transform, crs='EPSG:4326', nodata=nan)`: [rows, cols] or [bands, rows, cols].
 

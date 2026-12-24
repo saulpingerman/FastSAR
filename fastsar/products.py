@@ -166,20 +166,33 @@ def write_geotiff(path, data, transform, crs='EPSG:4326', nodata=np.nan):
         dst.write(data)
 
 
-def write_sicd(path, img, template=None, transpose=None):
+def write_sicd(path, img, template=None, transpose=None, *, radiometric=None):
     """Write a complex image as a SICD (a NITF 2.1 file with the image as 32-bit floating point I and Q).
 
     write_sicd(path, out): form_cphd's output, with metadata built from it (sicd_meta).
     write_sicd(path, img, template): img formed on the grid of the template SICD (path, .xml, or SICD metadata;
-    read_cphd(..., sicd=template)), with the template's metadata; transpose as meta['sicd_transpose'] (default:
-    when the template's rows run along range). ImageFormAlgo becomes OTHER and Grid.Type PLANE: the pixels are
-    backprojection's on the template's image plane, which carry each scatterer's phase.
+    read_cphd(..., sicd=template)) from the pulses and the band its image was formed from; transpose as
+    meta['sicd_transpose'] (default: when the template's rows run along range). The file takes from the template what
+    holds for any image of the collection on that grid, and not what describes the template's own pixels
+    (_for_our_pixels lists both): it carries no Radiometric block, whose factors belong to the template's pixels.
+    radiometric: a calibration of img, as fastsar.rgiqe.calibration gives it, written as that block; 'template': the
+    template's own block, for an image scaled to the template's pixels or a block set there by the caller.
+    ImageFormAlgo becomes OTHER and Grid.Type PLANE: the pixels are backprojection's on the template's image plane
+    (the grid read_cphd gives), which carry each scatterer's phase. A range and zero-Doppler template (RGZERO) is
+    no plane, and img lies on its pixels where it was backprojected onto io.sicd_points: its grid type and the RMA
+    block that places its pixels are kept. An image backprojected onto io.sicd_points of a polar-format template
+    (RGAZIM), whose pixels lie off the plane toward the corners (6 m on a 4 km spotlight), is not described by PLANE.
 
     -> the metadata written (io.SICDMetadata, see sicd_meta)."""
     from . import _nitf, _sicdxml
     if template is None:
+        if radiometric is not None:
+            raise ValueError("write_sicd: radiometric= goes with a template; a product's own calibration is out['radiometric']")
         sm, a = sicd_meta(img)
     else:
+        if not (radiometric is None or radiometric == 'template' or isinstance(radiometric, dict)):
+            raise ValueError("write_sicd: radiometric must be None, 'template' or a calibration (the dict of fastsar.rgiqe.calibration), "
+                             f'not {type(radiometric).__name__} {radiometric!r:.60}')
         sm = _sicdxml.require(_sicdxml.read(template, core=True), 'ImageFormation', 'ImageData/PixelType').copy()
         rows, cols = int(sm.ImageData.NumRows), int(sm.ImageData.NumCols)
         a = np.asarray(img)
@@ -198,16 +211,61 @@ def write_sicd(path, img, template=None, transpose=None):
         a = a.T if transpose else a
         if a.shape != (rows, cols):
             raise ValueError(f'image {a.shape} does not match the template grid {(rows, cols)}')
-        sm.ImageFormation.ImageFormAlgo = 'OTHER'
-        sm.PFA = None
-        sm.Grid.Type = 'PLANE'          # pixels on a plane, linear in its coordinates: the grid backprojection used
-        sm.ImageData.PixelType = 'RE32F_IM32F'
+        _for_our_pixels(sm, radiometric)
+        _valid_data(sm, None, a)
     corners = sm.GeoData.ImageCorners
     if corners is None:
         _sicdxml.derive_corners(sm)
         corners = sm.GeoData.ImageCorners
     _nitf.write_sicd(path, a, sm.to_xml_bytes(), corners=corners.get_array(), spec=_sicdxml.specification(sm))
     return sm
+
+
+def _for_our_pixels(sm, radiometric=None):
+    """A template SICD's metadata, in place, for an image FastSAR formed on its grid. Block by block:
+
+    - Kept, since they describe the collection and the grid: CollectionInfo, GeoData (without ValidData), Timeline,
+      Position, RadarCollection, SCPCOA, Antenna, ErrorStatistics and MatchInfo; ImageData's size and place in the
+      full image; Grid's plane, vectors, spacings, TimeCOAPoly, Sgn and KCtr; ImageFormation's channel, polarization,
+      times and frequencies. ImpRespBW and ImpRespWid, which a SICD must state, stay the template's: they hold for an
+      image of the same pulses and band with the same weighting.
+    - Dropped, since they describe the template's pixels: Radiometric (unless asked for: write_sicd's radiometric);
+      Grid's DeltaKCOAPoly (where its spectrum lies: backprojection's keeps the phase of each scatterer's range) and
+      its WgtType and WgtFunct; ImageData.AmpTable; ImageData.ValidData and GeoData.ValidData (set again where img has
+      pixels that are exactly 0); ImageCreation's Site and Profile; ImageFormation's Processing steps and
+      PolarizationCalibration; PFA and RgAzComp, and RMA but for an RGZERO grid, whose pixels it places.
+    - Set: PixelType, Grid.Type and ImageFormAlgo (write_sicd); ImageCreation's application and date; DeltaK1 and
+      DeltaK2, which a SICD must state, to the whole sampled band; the beam compensations and autofocus to NO."""
+    from datetime import datetime, timezone
+    from . import __version__, _sicdxml
+    if radiometric != 'template':
+        sm.Radiometric = None
+        if radiometric is not None:
+            _sicdxml.insert(sm.element, _sicdxml.radiometric(radiometric))
+    rgzero = str(sm.Grid.Type) == 'RGZERO' and sm.RMA is not None
+    sm.PFA = sm.RgAzComp = None
+    if not rgzero:
+        sm.RMA = None
+        sm.Grid.Type = 'PLANE'                       # pixels on a plane, linear in its coordinates
+    for d in (sm.Grid.Row, sm.Grid.Col):
+        d.DeltaKCOAPoly = d.WgtType = d.WgtFunct = None
+        half = 0.5 / float(d.SS)
+        d.DeltaK1, d.DeltaK2 = -half, half
+    f = sm.ImageFormation
+    f.ImageFormAlgo = 'RMA' if rgzero else 'OTHER'
+    f.Processing = f.PolarizationCalibration = None
+    for k in ('STBeamComp', 'ImageBeamComp', 'AzAutofocus', 'RgAutofocus'):
+        if getattr(f, k) is not None:
+            setattr(f, k, 'NO')
+    sm.ImageData.PixelType = 'RE32F_IM32F'
+    sm.ImageData.AmpTable = sm.ImageData.ValidData = sm.GeoData.ValidData = None
+    if sm.ImageCreation is not None:
+        c = sm.ImageCreation
+        c.Site = c.Profile = None
+        for k, v in (('Application', f'FastSAR {__version__}'),
+                     ('DateTime', datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ'))):
+            if getattr(c, k) is not None:
+                setattr(c, k, v)
 
 
 def sicd_meta(out):

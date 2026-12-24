@@ -410,7 +410,7 @@
   "fastsar.products.sicd_meta": "function(out)",
   "fastsar.products.to_db": "function(power, floor=1e-30)",
   "fastsar.products.write_geotiff": "function(path, data, transform, crs='EPSG:4326', nodata=nan)",
-  "fastsar.products.write_sicd": "function(path, img, template=None, transpose=None)",
+  "fastsar.products.write_sicd": "function(path, img, template=None, transpose=None, *, radiometric=None)",
   "fastsar.quality": "module",
   "fastsar.quality.point_target": "function(img, ij, d_az=1.0, d_rg=1.0, *, half=32, up=16)",
   "fastsar.quality.upsample": "function(patch, up=16)",
