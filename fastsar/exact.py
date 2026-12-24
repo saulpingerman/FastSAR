@@ -411,8 +411,8 @@ class ExactFormer:
     by 'auto').
 
     The tile size is chosen per former from the predicted error of the range expansion (module docstring) and kept
-    as former.tile (TX, TY), with the prediction as former.predicted_error_db. One former must not be called from
-    two threads at once (the cuda backend reuses its pinned upload buffers)."""
+    as former.tile (TX, TY), with the prediction as former.predicted_error_db. Calls of one former from several threads
+    take turns (the cuda backend reuses its page-locked upload buffers); for images at the same time, give each thread a former."""
 
     def __init__(self, ant, fmin, df, K, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), *, backend='auto',
                  window=True, interp='cubic', upsample=None, ref=None, center=None, chunk=1024, profiles='auto'):
