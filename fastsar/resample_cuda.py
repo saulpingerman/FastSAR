@@ -106,9 +106,12 @@ def host_empty(shape, dt):
 def upload(a):
     """A C-contiguous host array as a new device array, copied from where it is (cupy.asarray copies a large array
     into a page-locked block of its own size first) and before this returns (ndarray.set leaves a copy from
-    page-locked memory in flight, and the caller goes on to write the host block)."""
+    page-locked memory in flight, and the caller goes on to write the host block). The current stream is waited for
+    first: d may be a block of the pool that a queued kernel still uses, and a synchronous copy is in order with the
+    default stream's work only."""
     d = cp.empty(a.shape, a.dtype)
     if a.size:
+        cp.cuda.get_current_stream().synchronize()
         d.data.copy_from_host(a.ctypes.data, a.nbytes)
     return d
 

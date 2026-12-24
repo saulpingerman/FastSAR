@@ -277,14 +277,16 @@ def _to_device(a, block=64 << 20):
     st = cp.cuda.Stream(non_blocking=True)
     st.wait_event(cp.cuda.get_current_stream().record())         # d, allocated on the current stream
     done = [None, None]
-    for k, off in enumerate(range(0, a.nbytes, block)):
-        m, i = min(block, a.nbytes - off), k % 2
-        if done[i] is not None:
-            done[i].synchronize()               # its block's previous transfer is complete
-        host[i][:m] = src[off:off + m]
-        cp.cuda.runtime.memcpyAsync(d.data.ptr + off, host[i].ctypes.data, m, cp.cuda.runtime.memcpyHostToDevice, st.ptr)
-        done[i] = st.record()
-    st.synchronize()
+    try:
+        for k, off in enumerate(range(0, a.nbytes, block)):
+            m, i = min(block, a.nbytes - off), k % 2
+            if done[i] is not None:
+                done[i].synchronize()               # its block's previous transfer is complete
+            host[i][:m] = src[off:off + m]
+            cp.cuda.runtime.memcpyAsync(d.data.ptr + off, host[i].ctypes.data, m, cp.cuda.runtime.memcpyHostToDevice, st.ptr)
+            done[i] = st.record()
+    finally:
+        st.synchronize()
     return d
 
 
@@ -981,7 +983,15 @@ def form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
     nw = nw if len(order) > 1 else 0
     from concurrent.futures import ThreadPoolExecutor
     from collections import deque
-    ex = ThreadPoolExecutor(nw) if nw else None
+    # the workers' device work goes to the caller's stream: what they prepare is then in order with the formation
+    same = {}
+    if nw and backend == 'cuda':
+        import cupy as cp
+        def join(device=cp.cuda.Device(), stream=cp.cuda.get_current_stream()):
+            device.use()
+            stream.use()
+        same = dict(initializer=join)
+    ex = ThreadPoolExecutor(nw, **same) if nw else None
     pending, nxt = deque(), 0
     spans = {}
     plan_programs = backend in ('jax', 'tpu') and not exact and len(order) > 1

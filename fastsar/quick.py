@@ -1880,6 +1880,7 @@ def _cuda(npow=10, deg=3, ltaps=LANCZOS):
             _CUDA['kaiser'] = cp.asarray(pfa2.kernel_table(TAPS, KAISER))
             _CUDA['lanczos'] = cp.asarray(_polyphase('lanczos', LANCZOS, PHASES))
             _CUDA['rows'] = pfa2._resample_kernels(TAPS)[0]
+            cp.cuda.get_current_stream().synchronize()        # complete, whatever stream a later call runs on
         k.update(kaiser=_CUDA['kaiser'], lanczos=_CUDA['lanczos'], rows=_CUDA['rows'])
         _CUDA[key] = k
     return _CUDA[key]
@@ -1917,7 +1918,9 @@ def _cuda_read(g):
     key = ('read',) + tuple(g['read'])
     if key not in _CUDA:
         import cupy as cp
-        _CUDA[key] = cp.asarray(_read_table(g))
+        tab = cp.asarray(_read_table(g))
+        cp.cuda.get_current_stream().synchronize()
+        _CUDA[key] = tab
     return _CUDA[key]
 
 
@@ -2073,6 +2076,11 @@ class _Link:
             land(*pending)
         self.stats['down_bytes'] += n
 
+    def wait(self):
+        """Wait for every copy under way: before the staging buffers, or a device block a copy uses, are given up."""
+        self.up.synchronize()
+        self.down.synchronize()
+
     def report(self, history=None):
         """What crossed, for info['crossings']: for the history (the link's counts when its last block had gone up:
         `history`), for the blocks of the kept arrays that went up after it (to_device) and for those that came
@@ -2210,16 +2218,18 @@ def _pfa_cuda(S, g, window, correct, complex_image, timing, phase=None, info=Non
 
     def stage(n, work, feed=None, drain=None, names=('blocks to the device', 'blocks to the device')):
         """The n blocks of a stage. work(i) starts block i's kernels on the caller's stream. feed(i, after) brings
-        its input up, into the slot i % 2, once `after` (the kernels of block i - 2, which read that slot) is done,
-        and returns the copy's event; drain(i, after) takes its output down from the slot i % 2 once `after` (its
+        its input up, into the slot i % 2, once `after` (the kernels of block i - 2, which read that slot; for the
+        first two blocks all work queued so far, some of which may still use the memory the pool gave the slots) is
+        done, and returns the copy's event; drain(i, after) takes its output down from the slot i % 2 once `after` (its
         kernels) is done, and returns when the host has it. The feeds run on one thread and the drains on another,
         each a block or two ahead of or behind the kernels; a detailed call makes them one at a time and adds the
         host's and the link's seconds of a feed to detail under `names`."""
+        queued = main.record()
         if detail is not None or (feed is None and drain is None):
             for i in range(n):
                 if feed is not None:
                     h, w = link.stats['up_host'], link.stats['up_link']
-                    feed(i, None)
+                    feed(i, queued)
                     for name, v in zip(names, (link.stats['up_host'] - h, link.stats['up_link'] - w)):
                         detail[name] = detail.get(name, 0.0) + v
                 work(i)
@@ -2237,7 +2247,7 @@ def _pfa_cuda(S, g, window, correct, complex_image, timing, phase=None, info=Non
             try:
                 with device:
                     for i in range(n):
-                        fed[i].set_result(feed(i, worked[i - 2].result() if i >= 2 else None))
+                        fed[i].set_result(feed(i, worked[i - 2].result() if i >= 2 else queued))
             except BaseException as e:
                 for f in fed:
                     if not f.done():
@@ -2278,6 +2288,8 @@ def _pfa_cuda(S, g, window, correct, complex_image, timing, phase=None, info=Non
         finally:
             for t in threads:
                 t.join()
+            if not worked[-1].done() or worked[-1].exception() is not None:
+                link.wait()                           # the slots go back to the pool with nothing on its way to them
 
     def take(kept, cols, slots):
         """The feed of a stage that reads the kept array `kept`: cols[i] = (lo, hi), the columns block i reads

@@ -435,7 +435,9 @@ def _dev_taps(kern_h):
     if t is None or t[0] is not kern_h:
         if len(_TAPS) > 256:
             _TAPS.clear()
-        t = _TAPS[key] = (kern_h, cp.asarray(kern_h, cp.float32))
+        d = cp.asarray(kern_h, cp.float32)
+        cp.cuda.get_current_stream().synchronize()              # complete, whatever stream a later call runs on
+        t = _TAPS[key] = (kern_h, d)
     return t[1]
 
 
@@ -730,26 +732,28 @@ def _upload_planes(S, pre, pim, win, check, scaled, scale=None):
     given = scale is not None
     scale = scale if given else 1.0
     sums = []
-    with st:
-        for n, i in enumerate(range(0, P, nb)):
-            r, k = min(nb, P - i), n % 2
-            if done[k] is not None:
-                done[k].synchronize()                                             # the buffer's last transfer is complete
-            _copy_rows(stg[k][:r], S[i:i + r], nth)
-            b = cp.asarray(stg[k][:r])                                            # asynchronous from pinned memory
-            e = cp.cuda.Event()
-            e.record(st)
-            done[k] = e
-            if win is not None:
-                b = b * win[0][i:i + r] * win[1]
-            if check:
-                sums.append(b.sum())                                              # checked once at the end (no sync here)
-            if scaled and n == 0 and not given:
-                scale = float(cp.abs(b).max()) or _host_peak(S)
-            pre[i:i + r] = (b.real / scale).astype(pre.dtype) if scale != 1.0 else b.real.astype(pre.dtype)
-            pim[i:i + r] = (b.imag / scale).astype(pim.dtype) if scale != 1.0 else b.imag.astype(pim.dtype)
-            del b
-    st.synchronize()
+    try:
+        with st:
+            for n, i in enumerate(range(0, P, nb)):
+                r, k = min(nb, P - i), n % 2
+                if done[k] is not None:
+                    done[k].synchronize()                                             # the buffer's last transfer is complete
+                _copy_rows(stg[k][:r], S[i:i + r], nth)
+                b = cp.asarray(stg[k][:r])                                            # asynchronous from pinned memory
+                e = cp.cuda.Event()
+                e.record(st)
+                done[k] = e
+                if win is not None:
+                    b = b * win[0][i:i + r] * win[1]
+                if check:
+                    sums.append(b.sum())                                              # checked once at the end (no sync here)
+                if scaled and n == 0 and not given:
+                    scale = float(cp.abs(b).max()) or _host_peak(S)
+                pre[i:i + r] = (b.real / scale).astype(pre.dtype) if scale != 1.0 else b.real.astype(pre.dtype)
+                pim[i:i + r] = (b.imag / scale).astype(pim.dtype) if scale != 1.0 else b.imag.astype(pim.dtype)
+                del b
+    finally:                                                    # also where a block did not fit: the planes and buffers
+        st.synchronize()                                        # go back to their pools with nothing under way
     cp.get_default_memory_pool().free_all_blocks(stream=st)     # the stream's cached blocks, for the null stream's sizing
     if scaled and not given and not (bool(cp.isfinite(pre).all()) and bool(cp.isfinite(pim).all())) and \
             (not check or np.isfinite(complex(cp.stack(sums).sum()))):
@@ -936,6 +940,7 @@ def make_ffbp_cuda(plan, coll, final_mode='fp32', store='fp32', wf=None):
     dlx64, dly64 = cp.asarray(dlx_h), cp.asarray(dly_h)        # uploaded once: a host copy per call waits for the GPU
     dummy_w = cp.zeros(1, cp.float32)
     e1d, e2d, end = cp.asarray(e1), cp.asarray(e2), cp.asarray(en)
+    cp.cuda.get_current_stream().synchronize()                 # complete, whatever stream a call runs on
     sx0, sy0 = levels[0]['sx'], levels[0]['sy']
     G = sx0 * sy0
     wthr = None

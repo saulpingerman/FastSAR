@@ -558,11 +558,19 @@ class ExactFormer:
         self._stream = cp.cuda.Stream(non_blocking=True)
         # the first guess of the tile order: the grid axis closer to constant range, the one less aligned with the line
         # of sight at mid-aperture; _form_cuda then times both orders (PROBE)
+        cp.cuda.get_current_stream().synchronize()     # the tables are complete, whatever stream a call runs on
         los = self.ant[self.P // 2] - self.center
         self._along1 = int(abs(los @ self.e1) <= abs(los @ self.e2))
         self.probe_ms = []                   # (chunk, ms in order 0, ms in order 1) of each probe, for diagnostics
 
     def _form_cuda(self, S, check=False):
+        try:
+            return self._run_cuda(S, check)
+        finally:
+            self._stream.synchronize()       # a call that raised may have left a copy under way, from buffers the next
+            # call fills into blocks already back in the pool
+
+    def _run_cuda(self, S, check):
         import cupy as cp
         cp.get_default_memory_pool().free_all_blocks()      # blocks cached by earlier calls or other formers
         P, K, nfft, W, d = self.P, self.K, self.nfft, self.W, self._d
@@ -579,6 +587,8 @@ class ExactFormer:
         chunks = [(p0, min(P, p0 + ch)) for p0 in range(0, P, ch)]
         used = [None, None]
         bad = cp.zeros((), cp.bool_)            # a non-finite sample seen (read once, at the end)
+        # dev may be blocks of the pool that work already queued (another thread's, or the caller's own) still uses
+        self._stream.wait_event(cp.cuda.get_current_stream().record())
 
         def stage(i):        # host copy into a pinned buffer, then an asynchronous upload on the copy stream
             if on_device:

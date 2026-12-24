@@ -552,6 +552,8 @@ class _GridRows:
         self.wait = 0.0
         if device:
             import cupy as cp
+            # the caller's: the workers' kernels are in order with its own
+            self.gpu, self.stream = cp.cuda.Device(), cp.cuda.get_current_stream()
             self.off = cp.empty((rows, cols, 3), cp.float32)
             self.lat_d, self.lon_d = cp.asarray(self.lat_c), cp.asarray(self.lon_c)
             self.cc_d = cp.asarray(self.cc)
@@ -575,6 +577,9 @@ class _GridRows:
             return None
 
     def _work(self):
+        if self.device:
+            self.gpu.use()
+            self.stream.use()
         while True:
             b = self._next()
             if b is None:

@@ -165,6 +165,13 @@ unchanged.
 
 ### Fixed
 
+- On the GPU, a copy that runs on a stream of its own waits for the work already queued on the memory it writes, and no memory
+  is given up while a copy still uses it. `ExactFormer` and polar format could return a wrong image, without an error, when
+  another thread used the GPU at the same time (`ExactFormer` in a fifth of the images beside an `ImageFormer` in a second
+  thread), and polar format in subimages also in one thread, with CuPy work of the caller still queued. Calls made inside a CuPy
+  stream of the caller's (`with cupy.cuda.Stream():`) had the same fault in the steps that bring a host image up in blocks,
+  in the mosaics and in the Sentinel-1 multilook grid. Calls one after another on the default stream were right, and no
+  image changes.
 - `products.geolocate(height=)` stopped after ten steps of at most 100 m and returned the point it had reached without a word: 398 m
   off at `height=0.0` on an Umbra scene 248 m above the ellipsoid, 443 and 800 m on two Capella scenes above 1,100 m, and up to
   320 m off a sloping surface. It now follows every point until it is on the surface to 2 mm, at any height the pixel's
