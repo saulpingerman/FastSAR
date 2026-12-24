@@ -359,7 +359,7 @@ Warning classes ([versioning.md](versioning.md#warnings)); filter by class, sinc
 - `geolocate(out, i, j, height=None, iterations=10, tol=1e-4)`: latitude, longitude, ellipsoid height of pixels of
   a `form_cphd` output, on the image plane or on a surface (number or `dem(lat, lon)`).
 - `locate(out, lat, lon, height=0.0)`: fractional pixel coordinates [..., 2] of ground points.
-- `geocode_image(out, data=None, *, spacing=None, crs=None, height=None, order=1)`: data on a north-up map grid
+- `geocode_image(out, data=None, *, spacing=None, crs=None, height=None, order=1, looks=None)`: data on a north-up map grid
   (default the scene's UTM zone) as `dict(data, transform, crs)`, the arguments of `write_geotiff`.
 - `read_dem(path, offset=0.0)`: a DEM GeoTIFF, or a list of tiles, as `dem(lat, lon)`; `offset` adds the geoid
   height. Tiles on one grid (adjacent Copernicus tiles) are joined into one raster, interpolated across their seams.

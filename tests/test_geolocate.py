@@ -193,3 +193,42 @@ def test_against_sarpy(tmp_path):
         x = point_projection.image_to_ground_hae(q, s, hae0=h, tolerance=1e-5, max_iterations=100)
         g = io.geodetic_to_ecf(*(v.ravel() for v in products.geolocate(out, i, j, height=h)))
         assert np.linalg.norm(x - g, axis=1).max() < 0.02, h
+
+
+def test_the_aperture_formed_is_the_one_used():
+    """An image formed from a part of the pulses (form_cphd(aperture=)): geolocate and locate take that part's center, as the
+    SICD written from the same product does."""
+    out = scene(pulses=(0, 60))
+    i, j = lattice(out)
+    sm, _ = products.sicd_meta(out)
+    for dh in (0.0, 200.0, -300.0):
+        llh = products.geolocate(out, i, j, height=H0 + dh)
+        e = io.geodetic_to_ecf(*llh)
+        g = io.local_to_ecf(out['origin'] + (i * out['spx'])[..., None] * out['e1'] + (j * out['spy'])[..., None] * out['e2'], out['meta'])
+        d = g - sm.GeoData.SCP.ECF.get_array()
+        rc = np.stack([d @ u.UVectECF.get_array() / u.SS + float(p) for u, p in
+                       ((sm.Grid.Row, sm.ImageData.SCPPixel.Row), (sm.Grid.Col, sm.ImageData.SCPPixel.Col))], -1)
+        s = sm.project_image_to_ground(rc.reshape(-1, 2), projection_type='HAE', hae0=H0 + dh).reshape(e.shape)
+        assert np.linalg.norm(e - s, axis=-1).max() < 0.01, dh
+        np.testing.assert_allclose(products.locate(out, *llh), np.stack([i, j], -1), atol=1e-4)
+
+
+def test_look_factors():
+    """Data multilooked by many looks: the factors given are used; without them, a warning where the shapes leave them open."""
+    out = scene(nx=1037, ny=1037, n=101)
+    idx = np.broadcast_to(np.arange(1037.0)[:, None], (1037, 1037))
+    at = products.geocode_image(out, idx, spacing=40.0)['data']                       # the pixel's own index on the map
+    d = products.multilook(np.sqrt(idx), 40, 40)
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        got = products.geocode_image(out, d, spacing=40.0, looks=(40, 40))['data']
+        few = products.geocode_image(out, products.multilook(np.sqrt(idx), 10, 10), spacing=40.0)['data']
+    for g in (got, few):
+        ok = np.isfinite(g) & np.isfinite(at)
+        assert ok.mean() > 0.5 and np.abs(g - at)[ok].max() < 0.01
+    with pytest.warns(fastsar.FastSARWarning, match='looks='):
+        off = products.geocode_image(out, d, spacing=40.0)['data']
+    assert np.nanmax(np.abs(off - at)) > 10
+    for bad in ((41, 40.5), (0, 40), 40, (39, 40), 'ab'):
+        with pytest.raises(ValueError, match='looks'):
+            products.geocode_image(out, d, spacing=40.0, looks=bad)

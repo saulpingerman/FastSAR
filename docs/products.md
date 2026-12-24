@@ -23,8 +23,12 @@ double-bounce, volume and surface powers. Test results (`tests/test_insar.py`, X
 A point off the image plane appears where the plane has its range and Doppler cone angle at the aperture center.
 `project` solves the two conditions in closed form; under this model the terrain correction has no approximation error.
 It also holds for moving-beam mosaics on a straight track, and on an orbit while the track over the image is close to a
-line. `geolocate` inverts it by Newton iteration. `geocode_image` projects every map pixel center into the image and
-samples there, NaN outside. DEM heights are often above the geoid (Copernicus DEM: EGM2008); `read_dem`'s `offset`
+line. The aperture is that of the pulses formed (`form_cphd(aperture=)`), as in the SICD written from the same product.
+There is one center of aperture for the whole image. Over a strip or a sliding spotlight each ground point has its own, so points
+off the image plane near the ends of a collection of 16 to 19 s are placed 0.5 to 0.9 m off along the track per 100 m of height.
+`geolocate` inverts the model by Newton iteration, and follows points that need more steps until they are on the surface.
+`geocode_image` projects every map pixel center into the image and
+samples there, NaN outside; give it `looks=(la, lr)` for data of many looks, whose shape does not tell them. DEM heights are often above the geoid (Copernicus DEM: EGM2008); `read_dem`'s `offset`
 converts them to ellipsoid heights.
 
 Test results:

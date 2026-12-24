@@ -432,12 +432,14 @@ def _valid_data(sm, out, a):
 
 
 def _plane(out):
-    """Grid center c (local), the grid dict project takes (centered on c) and the antenna phase centers relative to c,
-    of a form_cphd output."""
+    """Grid center c (local), the grid dict project takes (centered on c) and the antenna phase centers of the pulses
+    formed relative to c, of a form_cphd output."""
     nx, ny = np.shape(out['image'])
     e1, e2 = np.asarray(out['e1'], np.float64), np.asarray(out['e2'], np.float64)
     c = np.asarray(out['origin'], np.float64) + nx / 2.0 * out['spx'] * e1 + ny / 2.0 * out['spy'] * e2
     ant = 0.5 * (np.asarray(out['meta']['tx'], np.float64) + np.asarray(out['meta']['rcv'], np.float64)) - c
+    if out.get('pulses') is not None:                   # the aperture formed (form_cphd's aperture=), as sicd_meta takes it
+        ant = ant[int(out['pulses'][0]):int(out['pulses'][1])]
     return c, dict(nx=nx, ny=ny, spx=out['spx'], spy=out['spy'], e1=e1, e2=e2), ant
 
 
@@ -612,12 +614,37 @@ def _utm(lat, lon):
     return f'EPSG:{(32600 if lat >= 0 else 32700) + int((lon + 180) // 6) % 60 + 1}'
 
 
-def geocode_image(out, data=None, *, spacing=None, crs=None, height=None, order=1):
+def _looks(shape, got, looks):
+    """The integer look factors (la, lr) between an image of `shape` and data of shape `got` multilooked from it."""
+    if len(got) != 2 or not all(0 < m <= n for n, m in zip(shape, got)):
+        raise ValueError(f'geocode_image: data of shape {tuple(got)} is not on the image grid {tuple(shape)} nor multilooked from it')
+    if looks is not None:
+        try:
+            la, lr = (int(v) for v in looks)
+            fits = (la, lr) == tuple(looks) and la > 0 and lr > 0 and (shape[0] // la, shape[1] // lr) == tuple(got)
+        except (TypeError, ValueError):
+            fits = False
+        if not fits:
+            raise ValueError(f'geocode_image: looks={looks!r} does not take an image of {tuple(shape)} pixels to data of shape {tuple(got)} '
+                             '(looks: the whole factors (la, lr) given to multilook)')
+        return la, lr
+    big = tuple(n // m for n, m in zip(shape, got))
+    small = tuple(n // (m + 1) + 1 for n, m in zip(shape, got))
+    if small != big:
+        _warnings.warn(f'geocode_image: data of shape {tuple(got)} from an image of {tuple(shape)} pixels fits {small[0]} to {big[0]} by '
+                       f'{small[1]} to {big[1]} looks; {big[0]} by {big[1]} are taken, and with other factors the map is stretched by up to '
+                       f'{100 * max(b / s - 1 for b, s in zip(big, small)):.0f}%. Give looks=(la, lr)')
+    return big
+
+
+def geocode_image(out, data=None, *, spacing=None, crs=None, height=None, order=1, looks=None):
     """Resample a form_cphd image, or data derived from it, onto a north-up map grid with terrain correction.
 
     data: an array on the image grid [nx, ny] (default |image|), or multilooked from it by integer factors
     (multilook(img, la, lr): its pixel (k, l) is the mean over pixels k la .. k la + la - 1 and l lr ...); real or
-    complex. crs: the map's coordinate reference system, default the UTM zone of the scene center; 'EPSG:4326' for
+    complex. looks: those factors (la, lr); without them they are taken from the shapes, which leave them open beyond
+    about the square root of the image's pixels on an axis (an axis of 1,000 pixels in 26 fits 38 and 37 looks): the
+    largest that fit are then taken, with a FastSARWarning. crs: the map's coordinate reference system, default the UTM zone of the scene center; 'EPSG:4326' for
     longitude and latitude. spacing: the map's pixel size in crs units, one number or (x, y); default the data's
     coarser pixel spacing (for EPSG:4326 converted to degrees of longitude and latitude at the scene). height:
     the surface (m above the WGS-84 ellipsoid) the map lies on: a number, a function dem(lat, lon) -> height
@@ -629,7 +656,7 @@ def geocode_image(out, data=None, *, spacing=None, crs=None, height=None, order=
     pixel corners), crs), the arguments of write_geotiff."""
     img = np.abs(out['image']) if data is None else np.asarray(data)
     nx, ny = np.shape(out['image'])
-    l1, l2 = nx // img.shape[0], ny // img.shape[1]
+    l1, l2 = _looks((nx, ny), img.shape, looks)
     if height is None:
         height = float(geolocate(out, nx / 2.0, ny / 2.0)[2])
     lat0, lon0, _ = (float(v) for v in geolocate(out, nx / 2.0, ny / 2.0))

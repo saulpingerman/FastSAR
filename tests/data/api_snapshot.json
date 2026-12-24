@@ -398,7 +398,7 @@
   "fastsar.products": "module",
   "fastsar.products.coherence": "function(a, b, w1=5, w2=5)",
   "fastsar.products.geocode": "function(img, grid, ant, points, order=1)",
-  "fastsar.products.geocode_image": "function(out, data=None, *, spacing=None, crs=None, height=None, order=1)",
+  "fastsar.products.geocode_image": "function(out, data=None, *, spacing=None, crs=None, height=None, order=1, looks=None)",
   "fastsar.products.geolocate": "function(out, i, j, height=None, iterations=10, tol=0.0001)",
   "fastsar.products.interferogram": "function(a, b, la=1, lr=1)",
   "fastsar.products.locate": "function(out, lat, lon, height=0.0)",

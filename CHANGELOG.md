@@ -165,6 +165,11 @@ unchanged.
 
 ### Fixed
 
+- `products.geolocate`, `locate` and `geocode_image` take the center of the aperture formed: after `form_cphd(aperture=)` they took
+  that of all the pulses read, 0.6 to 1.1 m off along the track at 200 m of height off the image plane.
+- `products.geocode_image(looks=)`: the look factors of multilooked data. Taken from the shapes, as before, they can be wrong beyond
+  about the square root of the image's pixels (40 looks of 1,037 pixels were read as 41, 24 pixels off at the image's edge);
+  a `FastSARWarning` now says when the shapes leave them open.
 - `products.write_sicd(path, img, template)` no longer writes what the template says of its own pixels over the image's: its
   `Radiometric` block (sigma zero came out 104 dB too high on an Umbra spotlight), the place of its spectrum, its weighting, valid
   area, processing steps and compensations. `radiometric=` takes a calibration of the image, or `'template'` to keep the
