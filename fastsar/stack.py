@@ -1614,8 +1614,11 @@ def _height(out, dem, step=4, iterations=3):
     """The height (m) above a product's grid plane of the surface dem(lat, lon) -> height (m above the WGS-84
     ellipsoid; arrays of degrees) where each pixel shows it, at every step-th pixel [ni, nj] (the lattice reaches
     past the last pixel). A point h above the plane appears displaced toward the radar by h tan(graze) of ground
-    range, so the pixel's height is the surface's that far behind it, found by repeated substitution (a surface
-    steep enough to lay over itself has several such points; one is returned)."""
+    range, so the pixel's height is the surface's that far behind it, found by repeated substitution, and where that has not
+    settled to 2 mm by geolocate's search (a surface steep enough to lay over itself has several such points; one is
+    returned). NaN where the surface has no height, and, with a FastSARWarning that counts them, where the pixel shows the
+    face of a vertical step."""
+    from .products import _settle, _H_TOL
     g = _grid_of(out)
     nx, ny = g['shape']
     n = np.cross(g['e1'], g['e2'])
@@ -1631,7 +1634,27 @@ def _height(out, dem, step=4, iterations=3):
         lat, lon, _h = io.ecf_to_geodetic((P + h[..., None] * back).reshape(-1, 3))
         H = np.asarray(dem(np.asarray(lat), np.asarray(lon)), np.float64)
         h = ((io.geodetic_to_ecf(lat, lon, H) - g['origin']) @ n).reshape(P.shape[:2])
+    q, start = P.reshape(-1, 3), h.ravel()
+
+    def above(k, s):                                              # s: the height in units of a circle's radius
+        z = s * _R_UNIT
+        lat, lon, _h = io.ecf_to_geodetic(q[k] + z[:, None] * back)
+        return z - (io.geodetic_to_ecf(lat, lon, np.asarray(dem(np.asarray(lat), np.asarray(lon)), np.float64)) - g['origin']) @ n, z
+    v = above(np.arange(len(q)), start / _R_UNIT)[0]
+    k = np.flatnonzero(~(np.abs(v) <= _H_TOL))
+    if len(k):
+        s, blank = _settle(lambda m, s: above(k[m], s), np.full(len(k), _R_UNIT), start[k] / _R_UNIT)
+        h = start.copy()
+        h[k] = s * _R_UNIT
+        h = h.reshape(P.shape[:2])
+        lost = int(np.count_nonzero(~np.isfinite(s) & ~blank))
+        if lost:
+            _warnings.warn(f'{lost} of {len(q)} points of the grid show no point of the surface given (a vertical step): no '
+                           'topographic phase there, and the interferogram is 0')
     return h
+
+
+_R_UNIT = 7e5             # m: _height's heights as angles on a circle of this radius, for products._settle
 
 
 def interferogram(a, b, window=7, *, fringe=True, dem=None, dem_step=4, floor=True):
@@ -1680,6 +1703,15 @@ def interferogram(a, b, window=7, *, fringe=True, dem=None, dem_step=4, floor=Tr
     if dem is not None:
         step = int(max(1, dem_step))
         h = _height(a, dem, step)
+        none = ~np.isfinite(h)
+        if none.any():                                # pixels whose height is not known hold no phase
+            if none.all():
+                raise ValueError('interferogram: the surface given has no height in the scene')
+            out_ = _upsample(none, x.shape, step, xp) > 0
+            valid = valid & ~out_
+            za, zb = xp.where(out_, 0, za), xp.where(out_, 0, zb)
+            x = xp.where(out_, 0, x)
+            h = np.where(none, 0.0, h)
         kc = _plane_fit(a, b)
         ii, jj = np.arange(h.shape[0]) * step, np.arange(h.shape[1]) * step
         cyc = _upsample(h * (kc[0] + kc[1] * ii[:, None] + kc[2] * jj[None, :]), x.shape, step, xp)

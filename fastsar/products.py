@@ -515,21 +515,8 @@ def _geolocate(out, i, j, height, iterations=10, tol=1e-4):
             return h - _height(height, la, lo), h
         return x, f
 
-    def newton(f, rho, t, steps):
-        dt = 1e-6
-        for _ in range(steps):
-            (f0, h0), (f1, h1) = f(t), f(t + dt)
-            # where the terrain's slope along the circle cancels the circle's own climb (steep walls facing the radar,
-            # layover), Newton's derivative vanishes: step with the climb alone there, at most 100 m along the circle
-            d, g = (f1 - f0) / dt, (h1 - h0) / dt
-            d = np.where(np.isfinite(d) & (np.abs(d) > 0.1 * np.abs(g)), d, g)
-            step = np.clip(f0 / d, -100.0 / rho[..., 0], 100.0 / rho[..., 0])
-            t = t - step
-            if np.max(np.abs(step) * rho[..., 0]) < tol:
-                break
-        return t
     x, f = circle(q, rho, u, w, height)
-    t = newton(f, rho, np.zeros(i.shape), int(iterations))
+    t = _newton(f, rho[..., 0], np.zeros(i.shape), int(iterations), tol)
     off = ~(np.abs(f(t)[0]) <= _H_TOL)
     if not off.any():
         return _llh(x(t), out['meta']), 0, None
@@ -547,23 +534,52 @@ def _geolocate(out, i, j, height, iterations=10, tol=1e-4):
         t = np.array(t)
         t[off] = s
     else:
-        s = newton(fo, rho[off], np.where(np.isfinite(t[off]), t[off], 0.0), 200)
-        on = np.abs(fo(s)[0]) <= _H_TOL
+        qo, rh, uo, wo = q[off], rho[off], u[off], w[off]
+        s, blank = _settle(lambda k, s: circle(qo[k], rh[k], uo[k], wo[k], hs)[1](s), ro, t[off])
         why = 'the surface has no point there, or a vertical step whose face the pixel shows'
         t = np.array(t)
-        t[off] = np.where(on, s, np.nan)
-        if not on.all():
-            k = np.flatnonzero(~on)
-            _, fk = circle(q[off][k], rho[off][k], u[off][k], w[off][k], hs)
-            s[k], blank = _march(lambda s: fk(s), ro[k])
-            t[off] = s
-            lost = np.zeros(i.shape, bool)
-            lost[off] = ~np.isfinite(s)
-            unseen = np.zeros(len(s), bool)
-            unseen[k] = blank
-            return _llh(x(t), out['meta']), int(np.count_nonzero(lost[off] & ~unseen)), why
+        t[off] = s
+        return _llh(x(t), out['meta']), int(np.count_nonzero(~np.isfinite(s) & ~blank)), why
     n = int(np.count_nonzero(~np.isfinite(t[off])))
     return _llh(x(t), out['meta']), n, why
+
+
+def _newton(f, rho, t, steps, tol):
+    """At most `steps` Newton steps from the angles t on circles of radius rho (m) toward the zero of f(t)[0], the height above
+    a surface; f(t)[1] is the height itself. Ends where every step is under tol (m)."""
+    dt = 1e-6
+    for _ in range(steps):
+        (f0, h0), (f1, h1) = f(t), f(t + dt)
+        # where the terrain's slope along the circle cancels the circle's own climb (steep walls facing the radar,
+        # layover), Newton's derivative vanishes: step with the climb alone there, at most 100 m along the circle
+        d, g = (f1 - f0) / dt, (h1 - h0) / dt
+        d = np.where(np.isfinite(d) & (np.abs(d) > 0.1 * np.abs(g)), d, g)
+        step = np.clip(f0 / d, -100.0 / rho, 100.0 / rho)
+        t = t - step
+        if np.max(np.abs(step) * rho) < tol:
+            break
+    return t
+
+
+def _settle(f, rho, t):
+    """The surface points on circles [n] that a first search has not reached: Newton steps from t, the points that are on the
+    surface to _H_TOL left out of the later ones, then _march from t = 0. f(k, t): (height above the surface, height) of the
+    points k at their angles t. -> (t [n], NaN where the surface has no point; whether the search met a place without a
+    height [n], for those that _march took)."""
+    n = len(rho)
+    t, blank = np.where(np.isfinite(t), t, 0.0), np.zeros(n, bool)
+    left, march = np.arange(n), []
+    for _ in range(6):
+        t[left] = _newton(lambda s: f(left, s), rho[left], t[left], 10, 1e-4)
+        v = f(left, t[left])[0]
+        march.append(left[~np.isfinite(v)])
+        left = left[np.isfinite(v) & ~(np.abs(v) <= _H_TOL)]
+        if not len(left):
+            break
+    k = np.sort(np.concatenate(march + [left]))
+    if len(k):
+        t[k], blank[k] = _march(lambda m, s: f(k[m], s), rho[k])
+    return t, blank
 
 
 def _crossing(f, lo, hi, t):
@@ -589,31 +605,33 @@ def _crossing(f, lo, hi, t):
 
 
 def _march(f, rho):
-    """For circles whose Newton steps do not settle: outward from the image plane both ways, 2 m at first and 3% more at each
-    step, to the nearest place where the surface is crossed and met. f(t) -> (height above the surface, height) [n]; rho [n]
-    (m). -> (t [n], NaN where none; whether the function gave no height somewhere on the way: off a DEM [n])."""
+    """For circles whose Newton steps do not settle: outward from t = 0 both ways, 2 m at first and 3% more at each step, to
+    the nearest place where the surface is crossed and met. f(k, t) -> (height above the surface, height) of the circles k;
+    rho [n] (m). -> (t [n], NaN where none; whether the function gave no height somewhere on the way: off a DEM [n])."""
     n = len(rho)
-    out, seen = np.full(n, np.nan), np.zeros(n, bool)             # seen: a place without a height
-    f0, h0 = f(np.zeros(n))
-    seen |= ~np.isfinite(f0)
-    prev = {1: (np.zeros(n), f0), -1: (np.zeros(n), f0)}
-    alive = {1: np.ones(n, bool), -1: np.ones(n, bool)}
+    f0, h0 = f(np.arange(n), np.zeros(n))
+    out, seen = np.full(n, np.nan), ~np.isfinite(f0)              # seen: a place without a height
+    prev = {sg: (np.zeros(n), f0.copy()) for sg in (1, -1)}
+    alive = {sg: np.ones(n, bool) for sg in (1, -1)}
     s, ds = 0.0, 2.0
-    while np.any(np.isnan(out) & (alive[1] | alive[-1])) and s < 20 * _RELIEF:
+    while s < 20 * _RELIEF:
         s, ds = s + ds, max(2.0, 0.03 * s)
         for sg in (1, -1):
-            t1 = sg * s / rho
-            f1, h1 = f(t1)
-            seen |= ~np.isfinite(f1) & alive[sg]
-            tp, fp = prev[sg]
-            hit = np.isnan(out) & alive[sg] & (np.sign(fp) * np.sign(f1) <= 0)
+            k = np.flatnonzero(np.isnan(out) & alive[sg])
+            if not len(k):
+                continue
+            t1 = sg * s / rho[k]
+            f1, h1 = f(k, t1)
+            seen[k] |= ~np.isfinite(f1)
+            tp, fp = prev[sg][0][k], prev[sg][1][k]
+            hit = np.sign(fp) * np.sign(f1) <= 0
             if hit.any():
-                g = lambda q: np.where(hit, f(np.where(hit, q, 0.0))[0], 0.0)
-                a, b = np.where(hit, np.minimum(tp, t1), 0.0), np.where(hit, np.maximum(tp, t1), 0.0)
-                got = _crossing(g, a, b, 0.5 * (a + b))
-                out = np.where(hit & np.isfinite(got), got, out)
-            prev[sg] = (t1, f1)
-            alive[sg] &= np.abs(h1 - h0) < _RELIEF
+                m, a, b = k[hit], np.minimum(tp, t1)[hit], np.maximum(tp, t1)[hit]
+                out[m] = _crossing(lambda q: f(m, q)[0], a, b, 0.5 * (a + b))
+            prev[sg][0][k], prev[sg][1][k] = t1, f1
+            alive[sg][k] = np.abs(h1 - h0[k]) < _RELIEF
+        if not np.any(np.isnan(out) & (alive[1] | alive[-1])):
+            break
     return out, seen
 
 

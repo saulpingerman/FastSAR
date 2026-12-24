@@ -570,6 +570,50 @@ def test_the_signs_of_motion_and_height(tmp_path, what, amount):
     assert abs(back + got if what == 'toward' else back - got) < 0.1 * abs(amount)
 
 
+@pytest.mark.parametrize('slope', [0.6, -0.3])
+def test_topographic_phase_of_a_slope(tmp_path, slope):
+    """Ground that falls (or climbs) away from the radar, between two grazing angles: the interferogram's phase has the sign and
+    the size of the height each pixel shows, 2 pi h / (height of ambiguity), and a surface given leaves none of it. The
+    three substitutions of 0.5.0 left a quarter of the height on the steeper one."""
+    rng, n = np.random.default_rng(2), 6000
+    cols = [sim.make_collect(res=0.8, scene=80.0, r0=8e3, graze_deg=g) for g in (50.0, 50.08)]
+    away = -cols[0].ant[cols[0].Np // 2] * [1, 1, 0]
+    away = away / np.linalg.norm(away)
+    pos = np.c_[rng.uniform(-60, 60, (n, 2)), np.zeros(n)]
+    pos[:, 2] = -slope * (pos @ away)
+    amp = rng.standard_normal(n) + 1j * rng.standard_normal(n)
+    files = []
+    for k, c in enumerate(cols):
+        files.append(str(tmp_path / f'{k}.cphd'))
+        sim.write_cphd(files[-1], c, sim.simulate_brute(c, pos, amp).astype(np.complex64), LAT, LON, H0)
+    E, N, U = sim.enu_axes(LAT, LON)
+    c0, ax = io.geodetic_to_ecf(LAT, LON, H0), away[0] * E + away[1] * N
+
+    def dem(lat, lon):
+        d = (io.geodetic_to_ecf(lat, lon, np.full(np.shape(lat), H0)) - c0) @ ax
+        return H0 - slope * d
+    a = fastsar.form_cphd(files[0], backend='cpu', aperture='full')
+    b = fastsar.form_cphd(files[1], backend='cpu', aperture='full', grid=stack.as_grid(a))
+    raw = stack.interferogram(a, b, window=3, fringe=False)
+    flat = stack.interferogram(a, b, window=3, fringe=False, dem=dem)
+    nx, ny = a['image'].shape
+    core = (slice(nx // 4, -(nx // 4)), slice(ny // 4, -(ny // 4)))
+    i, j = np.meshgrid(np.arange(nx), np.arange(ny), indexing='ij')
+    p = a['origin'] + (i * a['spx'])[..., None] * a['e1'] + (j * a['spy'])[..., None] * a['e2']
+    y = (io.local_to_ecf(p, a['meta']) - c0) @ ax                         # m away from the radar, on the plane
+    h = -slope * y / (1 + slope * np.tan(a['graze']))                       # z = -slope (y + z tan(graze))
+    want = np.exp(2j * np.pi * h / raw['height_of_ambiguity'])
+    w = raw['coherence'][core]
+    fit = lambda ph, model: np.angle((w * np.exp(1j * ph[core]) * np.conj(model[core]))[w > 0.6])
+    turn = lambda d: np.angle(np.exp(1j * d) * np.exp(-1j * np.angle(np.exp(1j * d).mean())))
+    print(f'slope {slope}: height {np.ptp(h[core]):.1f} m, height of ambiguity {raw["height_of_ambiguity"]:.2f} m; phase against '
+          f'the model {turn(fit(raw["image"], want)).std():.3f} rad, with the surface removed {turn(fit(flat["image"], np.ones_like(want))).std():.3f}')
+    assert np.ptp(h[core]) > 1.5 * abs(raw['height_of_ambiguity'])
+    assert turn(fit(raw['image'], want)).std() < 0.5                       # (the slope's fringes run through the 3 x 3 window)
+    assert turn(fit(flat['image'], np.ones_like(want))).std() < 0.3
+    assert turn(fit(raw['image'], np.conj(want))).std() > 1.0              # the other sign does not fit
+
+
 def test_interferogram_of_a_height_step(pairs, tmp_path, need):
     """The phase of ground that stands higher, against the height of ambiguity; a surface given removes it."""
     (a, b), cs = on_support(pairs.gr, pairs.grid)

@@ -2,6 +2,7 @@
 reader's burst path on a look-alike with a steered beam (sim.write_sentinel1_tops), and the per-pixel azimuth window
 of exact backprojection (bp.backproject's beam) on every backend."""
 import os
+import warnings
 
 import numpy as np
 import pytest
@@ -619,6 +620,60 @@ def test_slc_heights(tops):
     Y = local_to_ecf(ftops.zero_doppler_grid(meta, t, r, height=dem), meta)
     lat, lon, h = ecf_to_geodetic(Y.reshape(-1, 3))
     assert np.abs(h - dem(lat, lon)).max() < 1e-2 and np.abs(np.linalg.norm(Y - a[:, None, :], axis=-1) - r[None, :]).max() < 1e-6
+
+
+def test_slc_heights_on_steep_ground(tops):
+    """The same where the ground is steep: slopes across the track up to 0.6, where four steps left points up to hundreds of
+    meters off the surface; pixels off the surface function keep the start's height, a step's face is NaN and counted."""
+    from fastsar.io import local_to_ecf, ecf_to_geodetic, geodetic_to_ecf
+    from fastsar.raw import hermite_orbit
+    _, meta = io.read_sentinel1(tops['path'], swath='IW2', burst=0, meta=True, height=h0)
+    g = ftops.native_grid(meta, height=h0)
+    t, r = g['times'][::20], g['ranges'][::7]
+    a, v = hermite_orbit(*meta['orbit'])(t)
+    m = ecf_to_geodetic(local_to_ecf(ftops.zero_doppler_grid(meta, t, r, height=h0), meta).reshape(-1, 3))
+    lat0, lon0 = np.mean(m[0]), np.mean(m[1])
+    c, s = geodetic_to_ecf(lat0, lon0, 0.0), None
+    left = np.cross(a[0] - c, v[0])
+    left /= np.linalg.norm(left)
+    x = lambda la, lo: (geodetic_to_ecf(la, lo, np.zeros(np.shape(la))) - c) @ left                 # m across the track
+    for slope in (0.1, 0.3, 0.6):
+        dem = lambda la, lo: h0 + 300.0 + slope * 200.0 * np.sin(x(la, lo) / 200.0)
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            Y = local_to_ecf(ftops.zero_doppler_grid(meta, t, r, height=dem), meta)
+        la, lo, h = ecf_to_geodetic(Y.reshape(-1, 3))
+        w = Y - a[:, None, :]
+        assert np.abs(h - dem(la, lo)).max() < 3e-3, slope
+        assert np.abs(np.linalg.norm(w, axis=-1) - r[None, :]).max() < 1e-6
+        assert np.abs(np.einsum('lnk,lk->ln', w, v)).max() / np.linalg.norm(v[0]) < 1e-4
+    # half the scene without a height; and a step of 200 m, whose face some pixels show
+    hole = lambda la, lo: np.where(x(la, lo) > 0, np.nan, h0 + 50.0)
+    h = ecf_to_geodetic(local_to_ecf(ftops.zero_doppler_grid(meta, t, r, height=hole), meta).reshape(-1, 3))[2]
+    assert np.isfinite(h).all()
+    seen = []
+    for sg in (1, -1):
+        step = lambda la, lo: h0 + np.where(sg * x(la, lo) > 0, 200.0, 0.0)
+        with warnings.catch_warnings(record=True) as got:
+            warnings.simplefilter('always')
+            Y = ftops.zero_doppler_grid(meta, t, r, height=step)
+        none = ~np.isfinite(Y).all(-1)
+        assert any('zero_doppler_grid' in str(q.message) and str(int(none.sum())) in str(q.message) for q in got) == bool(none.any())
+        la, lo, h = ecf_to_geodetic(local_to_ecf(Y[~none], meta))
+        assert np.abs(h - step(la, lo)).max() < 3e-3
+        seen.append(int(none.sum()))
+    assert min(seen) == 0 < max(seen)                                  # the face turned to the radar lays over; the other shows
+
+
+def test_slc_burst_leaves_points_without_a_position_empty(tops):
+    col, meta = io.read_sentinel1(tops['path'], swath='IW2', burst=0, meta=True, height=h0)
+    g = ftops.native_grid(meta, height=h0)
+    pts = ftops.zero_doppler_grid(meta, g['times'][::60], g['ranges'][:40], height=h0)
+    ref = ftops.slc_burst(col, meta, pts, ranges=g['ranges'][:40], backend='cpu')
+    pts[1, 3:9] = np.nan
+    img = ftops.slc_burst(col, meta, pts, ranges=g['ranges'][:40], backend='cpu')
+    keep = np.isfinite(pts).all(-1)
+    assert not img[~keep].any() and np.abs(img - ref)[keep].max() < 1e-4 * np.abs(ref).max() and np.isfinite(img).all()
 
 
 def test_aux_range_gain(tmp_path):

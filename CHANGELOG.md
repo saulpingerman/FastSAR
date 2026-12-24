@@ -165,6 +165,12 @@ unchanged.
 
 ### Fixed
 
+- Terrain in the Sentinel-1 SLC grids (`tops.zero_doppler_grid` and `form_sentinel1(grid='slc')` with a DEM as `height`) and in
+  `stack.interferogram(dem=)`: the search for the ground at each pixel stopped after four and three steps, settled or not. On
+  simulated slopes of 0.3 the points were up to 32 m off the surface (0.5: 422 m), and the topographic phase was that
+  of heights up to 1.9 m off (0.5: 18 m). Points that had not settled to 2 mm are now followed until they are on the surface; the
+  others keep their values. A point that shows no point of the surface (the face of a vertical step) is NaN, with a warning that
+  counts them, and its pixel is 0.
 - The filter taps and the quick look's tables that `cuda` keeps between calls are kept per device: on a second GPU of the process they
   were the first one's arrays (found by reading; not run on two GPUs).
 - `ImageFormer` on `cuda` where the GPU holds the history but no block of the upload beside it (2.5 to 2.9 GB free for a history of

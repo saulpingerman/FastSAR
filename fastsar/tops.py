@@ -302,6 +302,11 @@ def slc_burst(col, meta, points, *, ranges=None, backend='auto', bandwidth=None,
                         moving_receiver=moving_receiver, doppler_shift=doppler_shift)
     S = _range_hamming(col['S'], range_hamming)
     pts = np.asarray(points, np.float64)
+    none = ~np.isfinite(pts).all(-1)
+    if none.any():                                       # pixels without a point (zero_doppler_grid): left 0
+        if none.all():
+            raise ValueError('slc_burst: no point of the grid has a position')
+        pts = np.where(none[..., None], pts[~none][len(pts[~none]) // 2], pts)
     img = backproject(S, meta['tx'], col['fmin'], col['df'], pts, rcv=meta['rcv'], ref=meta['ref'], backend=backend,
                       window=False, beam=beam, troposphere=meta.get('troposphere'))
     lam = C / s1.F_CARRIER if wavelength is None else float(wavelength)
@@ -310,6 +315,8 @@ def slc_burst(col, meta, points, *, ranges=None, backend='auto', bandwidth=None,
     img = img * ((s1.DN_SCALE[meta['burst']['name'][:2]] if aux_cal is not None else 1.0) *
                  _radiometry_map(meta, pts, aux_cal, aux_ins, bandwidth=bandwidth, window=window, range_hamming=range_hamming,
                                  aux_pp1=aux_pp1, nadir=nadir))
+    if none.any():
+        img[none] = 0
     return img.astype(np.complex64)
 
 
@@ -361,7 +368,11 @@ def zero_doppler_grid(meta, times, ranges, height=0.0, step=32):
     [L, N] (m, a height for every pixel), or a function dem(lat, lon) -> height (degrees; products.read_dem's).
     For one height: exact every step-th range and at the last, cubic splines between (the zero-Doppler circle is
     smooth: under a micrometre over 32 samples). For heights per pixel: those points at the heights' median, each
-    then moved along its zero-Doppler circle to its own height by Newton's iteration on the look angle."""
+    then moved along its zero-Doppler circle to its own height: four steps on the look angle, which settle gentle ground
+    (a surface function's slope is not in them), and from there, for the points not yet on the surface to 2 mm,
+    geolocate's search. Where a surface lays over itself one of its points is returned. A pixel without a height (NaN:
+    off a DEM) keeps the height of the start; a point that no height reaches, or that shows the face of a vertical step, is NaN,
+    with a FastSARWarning that counts them."""
     from scipy.interpolate import CubicSpline
     from .raw import hermite_orbit, zero_doppler_points
     from .io import ecf_to_local, ecf_to_geodetic
@@ -395,11 +406,14 @@ def zero_doppler_grid(meta, times, ranges, height=0.0, step=32):
     if per_pixel:
         # p = a + r (cos q down + sin q right) on each line's zero-Doppler circle: q moved until the point's height
         # is the pixel's (dh / dq = up . dp / dq; the start is within the relief of the heights' median)
+        from .products import _settle, _H_TOL
+        lost = 0
         for i0 in range(0, L, 64):
             sl = slice(i0, min(L, i0 + 64))
             a = pos[sl][:, None, :]
-            w = out[sl] - a
+            w = w0 = out[sl] - a
             r = np.linalg.norm(w, axis=-1)
+            q = np.zeros(r.shape)                                # the angle from the start
             for _ in range(4):
                 lat, lon, h = ecf_to_geodetic((a + w).reshape(-1, 3))
                 want = (np.asarray(height(lat, lon), np.float64) if callable(height) else height[sl].ravel())
@@ -411,7 +425,29 @@ def zero_doppler_grid(meta, times, ranges, height=0.0, step=32):
                 dh = np.einsum('lnk,lnk->ln', up, t)
                 dq = (want.reshape(r.shape) - h.reshape(r.shape)) / np.where(np.abs(dh) > 1e-3, dh, 1e-3)
                 w = np.cos(dq)[..., None] * w + np.sin(dq)[..., None] * t
+                q += dq
             out[sl] = a + w
+            lat, lon, h = ecf_to_geodetic(out[sl].reshape(-1, 3))
+            want = (np.asarray(height(lat, lon), np.float64) if callable(height) else height[sl].ravel())
+            k = np.flatnonzero(~(np.abs(h - np.where(np.isfinite(want), want, h0)) <= _H_TOL))
+            if len(k):
+                ak = np.broadcast_to(a, w.shape).reshape(-1, 3)[k]
+                wk = w0.reshape(-1, 3)[k]
+                tk = np.cross(np.broadcast_to(v, w.shape).reshape(-1, 3)[k], wk)
+                at = lambda m, s: ak[m] + np.cos(s)[:, None] * wk[m] + np.sin(s)[:, None] * tk[m]
+
+                def above(m, s):
+                    la, lo, hm = ecf_to_geodetic(at(m, s))
+                    return hm - (np.asarray(height(la, lo), np.float64) if callable(height) else want[k[m]]), hm
+                s, blank = _settle(above, r.ravel()[k], q.ravel()[k])
+                lost += int(np.count_nonzero(~np.isfinite(s) & ~blank))
+                p = at(np.arange(len(k)), np.where(blank & ~np.isfinite(s), 0.0, s))
+                o = out[sl].reshape(-1, 3)
+                o[k] = p
+                out[sl] = o.reshape(w.shape)
+        if lost:
+            _warnings.warn(f'zero_doppler_grid: {lost} of {L * N} points have no position at the height given and are NaN: the '
+                           'height is out of reach at their range, or the surface has a vertical step there')
     return ecf_to_local(out, meta)
 
 
@@ -1339,7 +1375,7 @@ def write_slc(path, result, *, formats=('sicd',), meta=None, height=0.0):
         lat, lon, h = ecf_to_geodetic(local_to_ecf(pl, meta).reshape(-1, 3))
         I, J = np.meshgrid(li, si, indexing='ij')
         gcps = [GroundControlPoint(row=float(i) + 0.5, col=float(j) + 0.5, x=float(x), y=float(y), z=float(z))
-                for i, j, x, y, z in zip(I.ravel(), J.ravel(), np.ravel(lon), np.ravel(lat), np.ravel(h))]
+                for i, j, x, y, z in zip(I.ravel(), J.ravel(), np.ravel(lon), np.ravel(lat), np.ravel(h)) if np.isfinite(z)]
         with warnings.catch_warnings():
             warnings.simplefilter('ignore', rasterio.errors.NotGeoreferencedWarning)     # located by its control points
             with rasterio.open(path + '.tif', 'w', driver='GTiff', height=img.shape[0], width=img.shape[1], count=1,
