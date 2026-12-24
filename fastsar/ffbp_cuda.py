@@ -1138,11 +1138,20 @@ def make_ffbp_cuda(plan, coll, final_mode='fp32', store='fp32', wf=None):
         scaled = kern['dtype'] != cp.float32          # float16 storage: divided by the first block's peak (_upload_planes)
         if not stream:
             # uploaded in row blocks straight into the planes (no full complex copy on the device)
-            pre = cp.empty((1,) + S.shape, kern['dtype'])
-            pim = cp.empty((1,) + S.shape, kern['dtype'])
+            pre = pim = None
             if isinstance(S, np.ndarray):
-                scale = _upload_planes(S, pre[0], pim[0], None if window is None else (wpd, wkd), check, scaled, _scale)
+                try:
+                    pre, pim = cp.empty((1,) + S.shape, kern['dtype']), cp.empty((1,) + S.shape, kern['dtype'])
+                    scale = _upload_planes(S, pre[0], pim[0], None if window is None else (wpd, wkd), check, scaled, _scale)
+                except cp.cuda.memory.OutOfMemoryError:     # no room for a block of the upload beside the planes
+                    stream = True
+                if stream:                                  # streamed instead (here, not in the handler, whose traceback
+                    pre = pim = None                        # holds the planes)
+                    memory.cuda_release()
+                    if check:
+                        _finite(S, np)
             else:                                    # a device history: blocks in place
+                pre, pim = cp.empty((1,) + S.shape, kern['dtype']), cp.empty((1,) + S.shape, kern['dtype'])
                 if scaled:                           # the first block's peak, or the whole history's if it is zero
                     scale = _scale or float(cp.abs(block(0)).max()) or float(cp.abs(S).max()) or 1.0
                 for i in range(0, S.shape[0], br):
@@ -1150,9 +1159,9 @@ def make_ffbp_cuda(plan, coll, final_mode='fp32', store='fp32', wf=None):
                     pre[0, i:i + br] = (b.real / scale).astype(kern['dtype'])
                     pim[0, i:i + br] = (b.imag / scale).astype(kern['dtype'])
                     del b
-        elif scaled and _scale:
+        if stream and scaled and _scale:
             scale = _scale
-        elif scaled:                                 # streamed: the first block's peak, on the device
+        elif stream and scaled:                      # streamed: the first block's peak, on the device
             b0 = cp.asarray(S[:br])                  # (only a host history streams)
             scale = float(cp.abs(b0).max()) or _host_peak(S)
             del b0

@@ -440,3 +440,26 @@ def test_tensor_core_final(scene, weighted, monkeypatch):
     if e2 > e1 + 1.0 or e2 > -63:                       # measured -68.8 to -69.1 dB; the 0.1.2 kernel -56.3 weighted
         bad.append(f'float16 new kernel {e2:.1f} dB against {e1:.1f} dB')
     assert not bad, 'FAILED: ' + '; '.join(bad)
+
+
+def test_streams_where_the_upload_does_not_fit(scene, monkeypatch):
+    """A device that holds the planes of the history but no block of the upload beside them: the history is streamed, with the
+    warning that says so, where the call ended with CuPy's OutOfMemoryError."""
+    import cupy as cp
+    from fastsar import ffbp_cuda
+    col, S = scene
+    plan, coll = _plan(col, 2, T=16)
+    ref = cp.asnumpy(ffbp_cuda.make_ffbp_cuda(plan, coll)(S))
+    calls = []
+
+    def full(*a, **k):
+        calls.append(1)
+        raise cp.cuda.memory.OutOfMemoryError(1, 2, 3)
+    monkeypatch.setattr(ffbp_cuda, '_upload_planes', full)
+    with pytest.warns(fastsar.FastSARWarning, match='streams the'):
+        img = cp.asnumpy(ffbp_cuda.make_ffbp_cuda(plan, coll)(S))
+    assert calls and np.abs(img - ref).max() < 1e-4 * np.abs(ref).max()
+    bad = np.array(S)
+    bad[5, 7] = np.nan
+    with pytest.raises(ValueError, match='non-finite'):
+        ffbp_cuda.make_ffbp_cuda(plan, coll)(bad, check=True)

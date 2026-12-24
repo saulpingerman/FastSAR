@@ -165,6 +165,8 @@ unchanged.
 
 ### Fixed
 
+- `ImageFormer` on `cuda` where the GPU holds the history but no block of the upload beside it (2.5 to 2.9 GB free for a history of
+  1 GB): the history is streamed, with the usual warning, where the call ended with CuPy's `OutOfMemoryError`.
 - The `cuda` warning that `nvcc` was not found is a `FastSARWarning`, as versioning.md promises of every warning; it was a plain
   `RuntimeWarning`.
 - `process_cphd` and `process_stack` on `jax` in a process with `jax_enable_x64` on: a `TypeError` from the resampling.
