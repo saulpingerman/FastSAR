@@ -183,8 +183,11 @@ unchanged.
   a `FastSARWarning` now says when the shapes leave them open.
 - `products.write_sicd(path, img, template)` no longer writes what the template says of its own pixels over the image's: its
   `Radiometric` block (sigma zero came out 104 dB too high on an Umbra spotlight), the place of its spectrum, its weighting, valid
-  area, processing steps and compensations. `radiometric=` takes a calibration of the image, or `'template'` to keep the
-  block. An RGZERO template keeps its grid type, which PLANE put 1.7 m off at the corners of a 5 km stripmap.
+  area, processing steps and compensations. A `FastSARWarning` says when a `Radiometric` block is left out; `radiometric=` takes a
+  calibration of the image, `'template'` keeps the template's block (one of your own put there, say), and `None` leaves it out
+  in silence. `DeltaK1` and `DeltaK2` are the whole sampled band, the beam compensation and autofocus flags `NO`, and
+  `ImageCreation` names FastSAR. An RGZERO template keeps its grid type, which PLANE put 1.7 m off at the corners of a 5 km
+  stripmap.
 - `io.read_cphd` takes the samples that hold the band where a file states one (FX1 to FX2) narrower than its sample grid by 5% or
   more and the power falls at both of its edges, with a note; `samples=(0, K)` reads them all. ICEYE's files are the ones known:
   their bands fill 63% (dwell) or 90% (spot) of the samples, and the empty ones counted as band in the Taylor window (range sidelobes

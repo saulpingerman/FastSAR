@@ -1,5 +1,7 @@
 """products.write_sicd with a template: the file says of the pixels what holds for the image given, and not what the template
 says of its own (a vendor's calibration, spectrum, weighting, valid area, processing)."""
+import warnings
+
 import numpy as np
 import pytest
 
@@ -40,7 +42,12 @@ def _text(sm, path):
 
 def test_what_the_template_says_of_its_pixels_is_left_out(vendor):
     p = str(vendor['dir'] / 'o.nitf')
-    products.write_sicd(p, 7.0 * vendor['a'], vendor['sm'], transpose=False)
+    with pytest.warns(fastsar.FastSARWarning, match="radiometric='template'") as got:
+        products.write_sicd(p, 7.0 * vendor['a'], vendor['sm'], transpose=False)
+    assert len(got) == 1
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        products.write_sicd(p, 7.0 * vendor['a'], vendor['sm'], transpose=False, radiometric=None)          # said, so silent
     px, w = io.read_sicd(p)
     np.testing.assert_array_equal(px, (7.0 * vendor['a']).astype(np.complex64))
     for gone in ('Radiometric', 'Grid/Row/DeltaKCOAPoly', 'Grid/Col/DeltaKCOAPoly', 'Grid/Row/WgtType', 'Grid/Col/WgtType',
@@ -74,6 +81,6 @@ def test_the_valid_area_is_the_images_own(vendor):
     a = vendor['a'].copy()
     a[:20] = 0
     p = str(vendor['dir'] / 'z.nitf')
-    products.write_sicd(p, a, vendor['sm'], transpose=False)
+    products.write_sicd(p, a, vendor['sm'], transpose=False, radiometric=None)
     v = io.read_sicd(p)[1].element.find('ImageData/ValidData')
     assert min(int(r.text) for r in v.iter('Row')) == 20

@@ -166,7 +166,7 @@ def write_geotiff(path, data, transform, crs='EPSG:4326', nodata=np.nan):
         dst.write(data)
 
 
-def write_sicd(path, img, template=None, transpose=None, *, radiometric=None):
+def write_sicd(path, img, template=None, transpose=None, *, radiometric='auto'):
     """Write a complex image as a SICD (a NITF 2.1 file with the image as 32-bit floating point I and Q).
 
     write_sicd(path, out): form_cphd's output, with metadata built from it (sicd_meta).
@@ -174,9 +174,10 @@ def write_sicd(path, img, template=None, transpose=None, *, radiometric=None):
     read_cphd(..., sicd=template)) from the pulses and the band its image was formed from; transpose as
     meta['sicd_transpose'] (default: when the template's rows run along range). The file takes from the template what
     holds for any image of the collection on that grid, and not what describes the template's own pixels
-    (_for_our_pixels lists both): it carries no Radiometric block, whose factors belong to the template's pixels.
-    radiometric: a calibration of img, as fastsar.rgiqe.calibration gives it, written as that block; 'template': the
-    template's own block, for an image scaled to the template's pixels or a block set there by the caller.
+    (_for_our_pixels lists both): it carries no Radiometric block, whose factors belong to the template's pixels, and a
+    FastSARWarning says so where the template has one. radiometric: a calibration of img, as fastsar.rgiqe.calibration
+    gives it, written as that block; 'template': the template's own block, for an image scaled to the template's pixels
+    or a block set there by the caller; None: no block, and no warning.
     ImageFormAlgo becomes OTHER and Grid.Type PLANE: the pixels are backprojection's on the template's image plane
     (the grid read_cphd gives), which carry each scatterer's phase. A range and zero-Doppler template (RGZERO) is
     no plane, and img lies on its pixels where it was backprojected onto io.sicd_points: its grid type and the RMA
@@ -186,12 +187,12 @@ def write_sicd(path, img, template=None, transpose=None, *, radiometric=None):
     -> the metadata written (io.SICDMetadata, see sicd_meta)."""
     from . import _nitf, _sicdxml
     if template is None:
-        if radiometric is not None:
+        if radiometric != 'auto':
             raise ValueError("write_sicd: radiometric= goes with a template; a product's own calibration is out['radiometric']")
         sm, a = sicd_meta(img)
     else:
-        if not (radiometric is None or radiometric == 'template' or isinstance(radiometric, dict)):
-            raise ValueError("write_sicd: radiometric must be None, 'template' or a calibration (the dict of fastsar.rgiqe.calibration), "
+        if not (radiometric is None or isinstance(radiometric, dict) or radiometric in ('auto', 'template')):
+            raise ValueError("write_sicd: radiometric must be 'auto', None, 'template' or a calibration (the dict of fastsar.rgiqe.calibration), "
                              f'not {type(radiometric).__name__} {radiometric!r:.60}')
         sm = _sicdxml.require(_sicdxml.read(template, core=True), 'ImageFormation', 'ImageData/PixelType').copy()
         rows, cols = int(sm.ImageData.NumRows), int(sm.ImageData.NumCols)
@@ -211,6 +212,12 @@ def write_sicd(path, img, template=None, transpose=None, *, radiometric=None):
         a = a.T if transpose else a
         if a.shape != (rows, cols):
             raise ValueError(f'image {a.shape} does not match the template grid {(rows, cols)}')
+        if radiometric == 'auto':
+            radiometric = None
+            if sm.Radiometric is not None:
+                _warnings.warn("write_sicd: the template's Radiometric block belongs to its own pixels and is left out. If it holds "
+                               "for this image, or is a calibration of your own, pass radiometric='template'; radiometric= also "
+                               'takes a calibration (fastsar.rgiqe.calibration), and None leaves the block out without this warning')
         _for_our_pixels(sm, radiometric)
         _valid_data(sm, None, a)
     corners = sm.GeoData.ImageCorners
