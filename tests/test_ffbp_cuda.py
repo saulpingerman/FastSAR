@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+import fastsar
 from fastsar import sim, ffbp2, memory
 
 pytestmark = [pytest.mark.cuda, pytest.mark.usefixtures('jax_cpu')]
@@ -391,7 +392,7 @@ def test_no_nvcc(scene, monkeypatch):
     ref = cp.asnumpy(ffbp_cuda.make_ffbp_cuda(plan, coll)(S))
     monkeypatch.delenv('FASTSAR_FINAL')
     monkeypatch.setattr(ffbp_cuda, '_NVCC', {'path': None})
-    with pytest.warns(RuntimeWarning, match='nvcc not found'):
+    with pytest.warns(fastsar.FastSARWarning, match='nvcc not found'):
         img = cp.asnumpy(ffbp_cuda.make_ffbp_cuda(plan, coll)(S))
     assert np.array_equal(img, ref)
     with pytest.raises(RuntimeError, match='nvcc'):

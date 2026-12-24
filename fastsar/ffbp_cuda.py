@@ -19,7 +19,7 @@ import warnings
 import numpy as np
 import cupy as cp
 
-from . import memory
+from . import _warnings, memory
 from .ffbp import C, _positions
 from .ffbp2 import HOST_LEVELS, make_plan, collection_arrays  # noqa: F401  (re-exported for callers)
 
@@ -975,8 +975,8 @@ def make_ffbp_cuda(plan, coll, final_mode='fp32', store='fp32', wf=None):
         use_tc3 = False                                         # the CUDA-core kernel needs only NVRTC
         if not _NVCC.get('warned'):
             _NVCC['warned'] = True
-            warnings.warn('cuda: nvcc not found (install the CUDA toolkit or set CUDA_PATH); the float32 final stage '
-                          'runs on the CUDA cores instead of the tensor cores, which is slower', RuntimeWarning, stacklevel=2)
+            _warnings.warn('cuda: nvcc not found (install the CUDA toolkit or set CUDA_PATH); the float32 final stage '
+                           'runs on the CUDA cores instead of the tensor cores, which is slower')
     if final_mode == 'f16tc' and not _have_nvcc():
         raise RuntimeError("cuda: precision='float16' needs the CUDA compiler nvcc for its tensor-core kernel: install "
                            "the CUDA toolkit or set CUDA_PATH, or use precision='float32'")

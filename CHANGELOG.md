@@ -165,6 +165,8 @@ unchanged.
 
 ### Fixed
 
+- The `cuda` warning that `nvcc` was not found is a `FastSARWarning`, as versioning.md promises of every warning; it was a plain
+  `RuntimeWarning`.
 - `process_cphd` and `process_stack` on `jax` in a process with `jax_enable_x64` on: a `TypeError` from the resampling.
 - `backproject` on scattered points on `cuda` and `jax`: points that shared a block of 256 however far apart got phase errors from
   float32 offsets (8 degrees over 20 km at X band; 149 degrees over 80 km at L band with `troposphere=`). A block now reaches
