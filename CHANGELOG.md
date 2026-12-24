@@ -165,6 +165,10 @@ unchanged.
 
 ### Fixed
 
+- `backproject` on scattered points on `cuda` and `jax`: points that shared a block of 256 however far apart got phase errors from
+  float32 offsets (8 degrees over 20 km at X band; 149 degrees over 80 km at L band with `troposphere=`). A block now reaches
+  390 m from its center at X band (in proportion to the wavelength; 300 m with a troposphere), so the phase is within about a
+  degree of the `cpu` backend's. Grids of pixels a few meters apart have the blocks they had.
 - `products.geolocate`, `locate` and `geocode_image` take the center of the aperture formed: after `form_cphd(aperture=)` they took
   that of all the pulses read, 0.6 to 1.1 m off along the track at 200 m of height off the image plane.
 - `products.geocode_image(looks=)`: the look factors of multilooked data. Taken from the shapes, as before, they can be wrong beyond
