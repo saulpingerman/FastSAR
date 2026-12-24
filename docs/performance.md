@@ -94,9 +94,10 @@ on the L4, A100, H100, c4d-highmem-16 and v6e on the Capella collections. Two ch
 0.4.1. Polar format is slower, for the reason given above: by 8 to 14% on the L4, 4 to 9% on the A100, 2 to 6% on the
 H100, up to 6% on the CPU, and 5 to 6% on Iowa on the host's cores of the two TPU VMs; of these only the L4's were
 measured on a second instance. Two Capella records of unchanged code are more than 5% slower too: the L4's 2021
-stripmap (9.84 against 9.31 s, +5.6%) and the A100's 2025 stripmap (139.3 against 131.8 s, +5.7%). The L4 record is the
-first of two fresh instances, which agree within 2.1% on every configuration but the single call of the Panama polar
-format (0.83 against 0.79 s; its loop within 0.2%).
+stripmap (9.84 against 9.31 s, +5.6%) and the A100's 2025 stripmap (139.3 against 131.8 s, +5.7%). On a second fresh
+instance each they took 9.57 s (+2.8% against the 0.5.0 record) and 131.5 s (-0.3%), with the same region errors; the
+records stay as measured. The L4 record is the first of two fresh instances, which agree within 2.1% on every
+configuration but the single call of the Panama polar format (0.83 against 0.79 s; its loop within 0.2%).
 
 The 0.5.0 records against 0.4.1: 0.5.0 re-recorded the three Umbra collections and the five Capella collections on the
 six devices at its tag. Every Umbra image is bitwise that of the 0.4.1 records (87 images, every error unchanged), and
