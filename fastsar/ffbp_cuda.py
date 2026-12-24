@@ -430,7 +430,7 @@ _TAPS = {}
 
 def _dev_taps(kern_h):
     """A filter's taps on the device, uploaded once (a copy from the host makes the host wait for the GPU)."""
-    key = (id(kern_h), len(kern_h))
+    key = (id(kern_h), len(kern_h), cp.cuda.Device().id)
     t = _TAPS.get(key)
     if t is None or t[0] is not kern_h:
         if len(_TAPS) > 256:

@@ -1868,20 +1868,21 @@ def _cuda(npow=10, deg=3, ltaps=LANCZOS):
     distortion polynomial of another length or degree than the usual, or a final read of another tap count):
     dict of the kernels by name and the tables 'kaiser' and 'lanczos' (the 6-tap read's; _cuda_read gives
     another read's)."""
-    key = ('module', npow, deg, ltaps)
+    import cupy as cp
+    dev = cp.cuda.Device().id
+    key = ('module', npow, deg, ltaps, dev)
     if key not in _CUDA:
-        import cupy as cp
         from . import pfa2
         mod = cp.RawModule(code=_CUDA_SRC, options=(f'-DTAPS={TAPS}', f'-DTABN={pfa2.TABN}', f'-DLTAPS={ltaps}',
                                                     f'-DNPOW={npow}', f'-DDEG={deg}', f'-DQTAB={PHASES}'))
         k = {n: mod.get_function('ql_' + n) for n in ('weight', 'rgate', 'pulses', 'agate', 'resample_az', 'place',
                                                        'aplace', 'cut', 'gather', 'turn', 'sgate', 'sramp')}
-        if 'kaiser' not in _CUDA:
-            _CUDA['kaiser'] = cp.asarray(pfa2.kernel_table(TAPS, KAISER))
-            _CUDA['lanczos'] = cp.asarray(_polyphase('lanczos', LANCZOS, PHASES))
-            _CUDA['rows'] = pfa2._resample_kernels(TAPS)[0]
+        if ('tables', dev) not in _CUDA:                      # one set a device
+            tabs = dict(kaiser=cp.asarray(pfa2.kernel_table(TAPS, KAISER)),
+                        lanczos=cp.asarray(_polyphase('lanczos', LANCZOS, PHASES)), rows=pfa2._resample_kernels(TAPS)[0])
             cp.cuda.get_current_stream().synchronize()        # complete, whatever stream a later call runs on
-        k.update(kaiser=_CUDA['kaiser'], lanczos=_CUDA['lanczos'], rows=_CUDA['rows'])
+            _CUDA[('tables', dev)] = tabs
+        k.update(_CUDA[('tables', dev)])
         _CUDA[key] = k
     return _CUDA[key]
 
@@ -1913,11 +1914,12 @@ def _cuda_shared_profiles(S, g, window):
 
 def _cuda_read(g):
     """The weight table of a geometry's final read on the device (kept per read; after _cuda has run)."""
+    import cupy as cp
+    dev = cp.cuda.Device().id
     if g['read'] == ('lanczos', LANCZOS, None):
-        return _CUDA['lanczos']
-    key = ('read',) + tuple(g['read'])
+        return _CUDA[('tables', dev)]['lanczos']
+    key = ('read', dev) + tuple(g['read'])
     if key not in _CUDA:
-        import cupy as cp
         tab = cp.asarray(_read_table(g))
         cp.cuda.get_current_stream().synchronize()
         _CUDA[key] = tab

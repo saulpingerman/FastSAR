@@ -463,3 +463,20 @@ def test_streams_where_the_upload_does_not_fit(scene, monkeypatch):
     bad[5, 7] = np.nan
     with pytest.raises(ValueError, match='non-finite'):
         ffbp_cuda.make_ffbp_cuda(plan, coll)(bad, check=True)
+
+
+def test_cached_tables_are_the_devices_own(scene, monkeypatch):
+    """The filter taps and the quick look's tables kept between calls are kept per device."""
+    import types
+    import cupy as cp
+    from fastsar import ffbp_cuda, quick
+    taps = np.hanning(9)
+    a = ffbp_cuda._dev_taps(taps)
+    assert ffbp_cuda._dev_taps(taps) is a
+    k = quick._cuda()
+    here = cp.cuda.Device
+    with monkeypatch.context() as m:
+        m.setattr(cp.cuda, 'Device', lambda *x: types.SimpleNamespace(id=7) if not x else here(*x))
+        assert ffbp_cuda._dev_taps(taps) is not a
+        assert quick._cuda()['kaiser'] is not k['kaiser']
+    assert quick._cuda()['kaiser'] is k['kaiser']

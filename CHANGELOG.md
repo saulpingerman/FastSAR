@@ -165,6 +165,8 @@ unchanged.
 
 ### Fixed
 
+- The filter taps and the quick look's tables that `cuda` keeps between calls are kept per device: on a second GPU of the process they
+  were the first one's arrays (found by reading; not run on two GPUs).
 - `ImageFormer` on `cuda` where the GPU holds the history but no block of the upload beside it (2.5 to 2.9 GB free for a history of
   1 GB): the history is streamed, with the usual warning, where the call ended with CuPy's `OutOfMemoryError`.
 - The `cuda` warning that `nvcc` was not found is a `FastSARWarning`, as versioning.md promises of every warning; it was a plain
