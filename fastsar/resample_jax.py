@@ -387,8 +387,8 @@ def _cut(planes, a, *, nb, axis):
     complex64."""
     def cut(p):
         if axis == 1:
-            return lax.dynamic_slice(p, (a, 0), (nb, p.shape[1]))
-        return lax.dynamic_slice(p, (0, a), (p.shape[0], nb)).T
+            return lax.dynamic_slice_in_dim(p, a, nb, 0)
+        return lax.dynamic_slice_in_dim(p, a, nb, 1).T
     z = [cut(p).astype(jnp.float32) for p in planes]
     return z[0] if len(z) == 1 else lax.complex(z[0], z[1])
 
