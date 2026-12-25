@@ -121,3 +121,47 @@ def test_the_noise_and_the_band_without_a_history(band):
     assert q[0].noise_per_sample == pytest.approx(q[1].noise_per_sample, rel=1e-3)
     g = [stack.geometry(band[n])['band'] for n in ('alone', 'off')]
     np.testing.assert_allclose(g[0], g[1], atol=2.0)
+
+
+def _odd(band, path, change):
+    """part.cphd with its per-vector parameters v and samples s changed."""
+    r = _cphdxml.open_cphd(band['part'])
+    m = r.signal_map(0)
+    v, s = r.read_pvp_array(0).copy(), m[..., 0].astype(np.float32) + 1j * m[..., 1]
+    change(v, s)
+    _cphdxml.write_cphd(path, r.cphd_details.get_cphd_bytes(), [v], [s])
+    return path
+
+
+def test_a_few_odd_pulses_do_not_hide_the_band(band, tmp_path):
+    """Three pulses that state another band, and a pulse of wide-band interference 10 dB over the echo: the band's samples."""
+    want = _read(band['part'])[1]['samples']
+    step = band['K'] * band['col'].df * 0.1
+
+    def shifted(v, s):
+        v['FX1'][[0, 100, 350]] += step
+        v['FX2'][[0, 100, 350]] += step
+
+    def noise(v, s):
+        P = len(s)
+        k = np.unique(np.linspace(0, P - 1, 16).astype(int))[3]
+        s[k] = 6.3 * np.exp(2j * np.pi * np.random.default_rng(1).random(s.shape[1]))
+    for name, f in (('shifted', shifted), ('noise', noise)):
+        assert _read(_odd(band, str(tmp_path / f'{name}.cphd'), f))[1]['samples'] == want, name
+
+
+def test_the_whole_grid_is_not_taken_in_silence(band, tmp_path):
+    """A stated band that the samples do not bear out: all samples, with a DataWarning that says why."""
+    step = band['K'] * band['col'].df * 0.05
+
+    def high(v, s):
+        v['FX1'] += step
+        v['FX2'] += step
+    p = _odd(band, str(tmp_path / 'high.cphd'), high)
+    with pytest.warns(fastsar.DataWarning, match='all of them are taken for the band'):
+        c, m = io.read_cphd(p, meta=True)
+    assert c['S'].shape[1] > band['K'] and any('taken for the band' in n for n in m['notes'])
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', fastsar.DataWarning)
+        for good in ('alone', 'part', 'umbra'):
+            io.read_cphd(band[good])

@@ -846,13 +846,16 @@ def _edge_steps(p, a, b, K):
     return [10 * np.log10(max(o.mean(), 1e-30 * i.mean()) / i.mean()) for o, i in parts]
 
 
-def _band_part(r, channel, K):
+def _band_part(r, channel, K, whole=None):
     """The samples that hold the band, of a frequency-domain CPHD 1.x channel whose file states a band (FX1 to FX2)
-    narrower than its sample grid by 5% or more and whose samples fall by 3 dB or more across both of its edges:
-    dict(samples=(first, last + 1), share (of the K samples), power [1, K] (the mean amplitude of a few pulses' rows,
-    band_on_grid's S)), or None for any other channel: the whole grid is the band. r: the open file. ICEYE's dwell files fill 63% of
-    their samples; Umbra's grids, up to 2% wider than their bands, are taken whole. Every pulse's own band is
-    inside the samples given, which come from the whole channel, so that any part of its pulses gives the same."""
+    narrower than its sample grid by 5% or more and whose samples fall by 3 dB or more across its edges (an edge at
+    the end of the grid needs no fall): dict(samples=(first, last + 1), share (of the K samples), power [1, K] (the mean
+    amplitude of a few pulses' rows, band_on_grid's S)), or None for any other channel: the whole grid is the band. r: the
+    open file. whole: a list; where the file states such a band and the grid is taken whole all the same, the reason is
+    appended. ICEYE's files fill 63% or 90% of their samples; Umbra's grids, up to 2% wider than their bands, are taken whole.
+    The samples given are those that the bands of 99 pulses in 100 all hold (a band that moves from pulse to pulse loses its
+    ends), so a few pulses that state another band do not count; the power is the median over 48 pulses' rows, so interference in some of them
+    does not either. They come from the whole channel, so that any part of its pulses gives the same."""
     m = r.cphd_meta
     if str(getattr(r, 'cphd_version', '') or '').startswith('0.3') or str(getattr(m.Global, 'DomainType', 'FX')) == 'TOA':
         return None
@@ -870,21 +873,37 @@ def _band_part(r, channel, K):
     if not ok.any():
         return None
     sc0, scss, fx1, fx2 = (a[ok] for a in v)
-    if np.median((fx2 - fx1) / (scss * K)) > 0.95:
+    share = float(np.median((fx2 - fx1) / (scss * K)))
+    if share > 0.95:
         return None
+    say = (lambda why: whole.append(f'the file states a band (FX1 to FX2) that fills {100 * share:.0f}% of its {K} samples, and all of '
+                                    f'them are taken for the band: {why}. If only a part of them holds echoes, the resolution, the '
+                                    'weighting and the calibration are off; samples=(first, last + 1) reads a part')) \
+        if whole is not None else (lambda why: None)
     p = _mean_power(r, channel, K, 0, P)
-    if p is None:
+    if p is None or not p.max() > 0:
+        say('its samples could not be measured')
         return None
     if band_over_samples(sc0, scss, fx1, fx2, K, getattr(getattr(m, 'CollectionID', None), 'CollectorName', None), p)[2]:
-        return None                                          # the samples hold the band over all of them
+        return None                                          # the samples hold the band over all of them (its note says so)
     amp = np.sqrt(p)[None]
     sc0 = band_on_grid(sc0, scss, fx1, fx2, K, amp)[0]
-    a, b = float(np.max((fx1 - sc0) / scss)), float(np.min((fx2 - sc0) / scss))
-    a, b = int(np.ceil(a - 1e-6)), int(np.floor(b + 1e-6))
-    if a < 0 or b > K - 1 or b - a < 16:
+    a, b = (fx1 - sc0) / scss, (fx2 - sc0) / scss
+    a, b = int(np.ceil(np.percentile(a, 99) - 1e-6)), int(np.floor(np.percentile(b, 1) + 1e-6))
+    if a < -1 or b > K or b - a < 16:
+        say(f'the band does not lie on the samples (FX1 at sample {a}, FX2 at sample {b})')
         return None
-    steps = _edge_steps(p, a, b, K)
-    if steps is None or max(steps) > -3.0:
+    a, b = max(a, 0), min(b, K - 1)
+    rows = np.unique(np.linspace(0, P - 1, min(P, 48)).astype(np.int64))
+    q = np.median([np.abs(np.asarray(r.read_chip((int(i), int(i) + 1), (0, int(K)), index=channel))[0]).astype(np.float64) ** 2
+                   for i in rows], axis=0)
+    g, w = max(2, int(0.005 * K)), max(8, int(0.03 * K))
+    inside = (q[a + g:a + w].mean(), q[b - w + 1:b - g + 1].mean())
+    outside = (q[max(0, a - w):max(0, a - g)], q[b + g + 1:b + w + 1])
+    fall = [None if not o.size else 10 * np.log10(max(o.mean(), 1e-30) / max(i, 1e-30)) for i, o in zip(inside, outside)]
+    if fall == [None, None] or any(f is not None and f > -3.0 for f in fall):
+        say('the power of the samples does not fall at both edges of the band as stated (it changes by '
+            + ' and '.join('no measure' if f is None else f'{f:+.1f} dB' for f in fall) + ' there)')
         return None
     return dict(samples=(a, b + 1), share=(b + 1 - a) / K, power=amp)
 
@@ -1231,7 +1250,8 @@ def _read_cphd(cphd, sicd, channel, meta, regrid_tol, drop_flagged, troposphere,
         tg = _toa_grid(r, channel, int(K))
         K = tg['K']
     # a file whose band is a part of its samples (ICEYE's): those that hold it, unless the caller says which
-    part = _band_part(r, channel, int(K)) if samples is None and tg is None and not v03 else None
+    taken = []                                   # why such a file's grid is taken whole
+    part = _band_part(r, channel, int(K), taken) if samples is None and tg is None and not v03 else None
     if part is not None:
         samples = part['samples']
     # a selection: the vectors pa .. pb - 1 of the file's and of each the samples k0 .. k1 - 1; the samples read are
@@ -1498,6 +1518,9 @@ def _read_cphd(cphd, sicd, channel, meta, regrid_tol, drop_flagged, troposphere,
             if gnote:
                 _warnings.warn(gnote, _warnings.DataWarning)
                 notes.append(gnote)
+            if taken and not onote:
+                _warnings.warn(taken[0], _warnings.DataWarning)
+                notes.append(taken[0])
     td = pv('TDTropoSRP') if troposphere is not False and not v03 else None
     td = None if td is None else np.asarray(td, np.float64)[lo:hi]
     if v03 and troposphere is not False:
