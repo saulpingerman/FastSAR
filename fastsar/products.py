@@ -623,7 +623,8 @@ def _settle(f, rho, t, v, h, before=None, where=None):
     last step but one, if it has them; where: (place(k, t) -> latitude, longitude and height, dem(lat, lon)), or None where the
     surface is one height a point. For those that stand over the surface secant steps, one evaluation each, in which a place
     without a height counts as as high as the surface where the point last met it; then, for every point left and each on its
-    own, _scan over the heights the surface has, unless there is no height on its way (_heights_under). -> (t [n], NaN where
+    own, _scan over the heights the surface has, between the heights that its own way over the ground has
+    under it (_ground). -> (t [n], NaN where
     the surface has no point; whether the point has no height at its place on the image plane [n])."""
     n = len(rho)
     t, bare = np.where(np.isfinite(t), t, 0.0), ~np.isfinite(v)
@@ -657,69 +658,112 @@ def _settle(f, rho, t, v, h, before=None, where=None):
     full = (lo - 5000.0 if lo < -500.0 else -500.0, hi + 5000.0 if hi > 9000.0 else 9000.0)
     hgt = (lambda k, s: f(k, s)[1]) if where is None else (lambda k, s: where[0](k, s)[2])
     way = _way(hgt, left, rho[left])
-    span = full
+    a, b = way(full[0]), way(full[1])
     if where is not None:
-        has, got = _heights_under(where, left, way(full[0]), way(full[1]))
-        left, way = left[has], _way(hgt, left[has], rho[left[has]])
-        if not len(left):
-            return t, bare
-        if got is not None:                         # (every height that any of them can meet lies in it)
-            span = (max(full[0], got[0] - 100.0), min(full[1], got[1] + 100.0))
-    t[left] = _scan(f, left, rho[left], way(span[0]), way(span[1]))
+        under = _ground(where, left, a, b)
+        for _ in range(3):                          # then between the heights that its own way has under it, and once more
+            lo, hi = under(a, b)
+            m = np.isfinite(lo)
+            left, lo, hi = left[m], np.maximum(lo[m] - 30.0, full[0]), np.minimum(hi[m] + 30.0, full[1])
+            if not len(left):
+                return t, bare
+            under, way = under.of(m), way.of(m)
+            a, b = way(lo), way(hi)
+    t[left] = _scan(f, left, rho[left], a, b)
     return t, bare
 
 
-def _way(h, k, rho):
+class _way:
     """The heights along the circles k, h(k, t) = c + A cos t + B sin t to some metres (the ellipsoid's curve aside), as a function
-    of a height -> the angle at which each circle passes it on the pixel's side of its lowest and highest points, or the
-    angle of that point where the circle does not reach it."""
-    e = np.full(len(k), 1e-3)
-    h0, h1, h2 = h(k, 0.0 * e), h(k, e), h(k, -e)
-    B, A = (h1 - h2) / (2 * np.sin(e)), (h1 + h2 - 2 * h0) / (2 * (np.cos(e) - 1))
-    top, size = np.arctan2(B, A), np.maximum(np.hypot(A, B), 1e-9)
-    side = np.where(top >= 0, -1.0, 1.0)
+    of a height (one, or one a circle) -> the angle at which each circle passes it on the pixel's side of its lowest and
+    highest points, or the angle of that point where the circle does not reach it. of(m): the same for the circles m alone."""
 
-    def angle(want):
-        t = np.zeros(len(k))
-        miss = np.full(len(k), want) - h0
+    def __init__(self, h, k, rho):
+        e = np.full(len(k), 1e-3)
+        h0, h1, h2 = h(k, 0.0 * e), h(k, e), h(k, -e)
+        B, A = (h1 - h2) / (2 * np.sin(e)), (h1 + h2 - 2 * h0) / (2 * (np.cos(e) - 1))
+        top = np.arctan2(B, A)
+        self.h, self.v = h, (k, h0, A, B, top, np.maximum(np.hypot(A, B), 1e-9), np.where(top >= 0, -1.0, 1.0))
+
+    def of(self, m):
+        w = object.__new__(_way)
+        w.h, w.v = self.h, tuple(v[m] for v in self.v)
+        return w
+
+    def __call__(self, want):
+        k, h0, A, B, top, size, side = self.v
+        t, miss = np.zeros(len(k)), want - h0
         for _ in range(3):                                      # (the curve of the ellipsoid put right)
             t = top + side * np.arccos(np.clip((A * np.cos(t) + B * np.sin(t) + miss) / size, -1.0, 1.0))
             t = np.clip(t, -0.7, 0.7)
-            miss = want - h(k, t)
+            miss = want - self.h(k, t)
         return t
-    return angle
 
 
-def _heights_under(where, k, a, b, step=8.0):
-    """Whether the ground under each circle k between its angles a and b has a height anywhere, and the least and greatest height
-    under them all (None: none): the surface is looked up once on a lattice of `step` metres that lies along the circles' ways
-    over the ground, and each way takes the lattice's points beside it. Where the lattice would be larger than the points' own
-    samples it is made coarser, tells the heights alone, and all points are kept."""
-    place, dem = where
-    at = [place(k, a + (b - a) * u)[:2] for u in (0.0, 0.25, 0.5, 0.75, 1.0)]     # (near the horizontal a way turns back on itself)
-    m = 6371e3 * np.pi / 180.0
-    lat, lon = float(np.mean(at[0][0])), float(at[0][1][0])
-    mx = m * max(np.cos(np.radians(lat)), 1e-3)
-    x = np.stack([((lo - lon + 180.0) % 360.0 - 180.0) * mx for _, lo in at])
-    y = np.stack([(la - lat) * m for la, _ in at])
-    d = np.array([np.median(x[4] - x[0]), np.median(y[4] - y[0])])
-    d = d / np.linalg.norm(d) if np.linalg.norm(d) > 0 else np.array([1.0, 0.0])
-    p, q, coarse = (x * d[0] + y * d[1]) / step, (y * d[0] - x * d[1]) / step, False
-    while (np.ptp(p) + 4) * (np.ptp(q) + 4) > 64 * len(k) + 1000000:
-        p, q, step, coarse = p / 2, q / 2, 2 * step, True
-    p0, q0 = np.floor(p.min()) - 1, np.floor(q.min()) - 1
-    n0, n1 = int(np.ceil(p.max()) + 2 - p0), int(np.ceil(q.max()) + 2 - q0)
-    i, j = (np.arange(n0) + p0)[:, None] * step, (np.arange(n1) + q0) * step
-    h = _height(dem, np.clip(lat + (i * d[1] + j * d[0]) / m, -90.0, 90.0).ravel(), ((lon + (i * d[0] - j * d[1]) / mx + 180.0) % 360.0 - 180.0).ravel())
-    ok = np.isfinite(h)
-    got = (float(h[ok].min()), float(h[ok].max())) if ok.any() else None
-    if coarse:
-        return np.ones(len(k), bool), got
-    c = np.zeros((n0 + 1, n1 + 1), np.int64)
-    c[1:, 1:] = ok.reshape(n0, n1).cumsum(0).cumsum(1)
-    i0, i1 = (np.floor(p.min(0) - p0) - 1).astype(np.int64).clip(0), (np.ceil(p.max(0) - p0) + 2).astype(np.int64).clip(None, n0)
-    j0, j1 = (np.floor(q.min(0) - q0) - 1).astype(np.int64).clip(0), (np.ceil(q.max(0) - q0) + 2).astype(np.int64).clip(None, n1)
-    return c[i1, j1] - c[i0, j1] - c[i1, j0] + c[i0, j0] > 0, got
+class _ground:
+    """The heights of a surface under the ways of the circles k over the ground between their angles a and b: looked up once, on a
+    lattice of 8 m that lies along the ways. (a, b) -> the least and the greatest height beside the way of each circle between
+    these angles, NaN where there is none; of(m): the same for the circles m alone. Where the lattice would be larger than the
+    points' own samples it is made coarser, and gives the heights of the whole lattice to all."""
+
+    def __init__(self, where, k, a, b, step=8.0):
+        self.place, dem = where
+        self.k = k
+        at = self._at(a, b)
+        m = 6371e3 * np.pi / 180.0
+        lat, lon = float(np.mean(at[0][0])), float(at[0][1][0])
+        mx = m * max(np.cos(np.radians(lat)), 1e-3)
+        x, y = (np.stack(v) for v in zip(*((((lo - lon + 180.0) % 360.0 - 180.0) * mx, (la - lat) * m) for la, lo in at)))
+        d = np.array([np.median(x[-1] - x[0]), np.median(y[-1] - y[0])])
+        d = d / np.linalg.norm(d) if np.linalg.norm(d) > 0 else np.array([1.0, 0.0])
+        self.frame = lat, lon, m, mx, d
+        p, q, self.coarse = x * d[0] + y * d[1], y * d[0] - x * d[1], False
+        while (np.ptp(p) / step + 4) * (np.ptp(q) / step + 4) > 64 * len(k) + 1000000:
+            step, self.coarse = 2 * step, True
+        p0, q0 = np.floor(p.min() / step) - 1, np.floor(q.min() / step) - 1
+        n0, n1 = int(np.ceil(p.max() / step) + 2 - p0), int(np.ceil(q.max() / step) + 2 - q0)
+        i, j = (np.arange(n0) + p0)[:, None] * step, (np.arange(n1) + q0) * step
+        h = _height(dem, np.clip(lat + (i * d[1] + j * d[0]) / m, -90.0, 90.0).ravel(), ((lon + (i * d[0] - j * d[1]) / mx + 180.0) % 360.0 - 180.0).ravel())
+        self.step, self.origin, self.shape = step, (p0, q0), (n0, n1)
+        ok = np.isfinite(h)
+        self.whole = (float(h[ok].min()), float(h[ok].max())) if ok.any() else (np.nan, np.nan)
+        # the greatest height, and the greatest of the heights' negatives, over 1, 2, 4, ... of the lattice's lines along the ways
+        self.levels = [np.where(ok, np.stack([h, -h]), -np.inf).reshape(2, n0, n1).astype(np.float32)]
+
+    def _at(self, a, b):
+        """Latitude and longitude at points of the ways: the ends, and three between (near the horizontal a way turns back)."""
+        return [self.place(self.k, a + (b - a) * u)[:2] for u in (0.0, 0.25, 0.5, 0.75, 1.0)]
+
+    def of(self, m):
+        g = object.__new__(_ground)
+        g.__dict__.update(self.__dict__, k=self.k[m])
+        return g
+
+    def __call__(self, a, b):
+        if self.coarse or not np.isfinite(self.whole[0]):
+            return tuple(np.full(len(self.k), v) for v in self.whole)
+        lat, lon, m, mx, d = self.frame
+        x, y = (np.stack(v) for v in zip(*((((lo - lon + 180.0) % 360.0 - 180.0) * mx, (la - lat) * m) for la, lo in self._at(a, b))))
+        p, q = (x * d[0] + y * d[1]) / self.step - self.origin[0], (y * d[0] - x * d[1]) / self.step - self.origin[1]
+        n0, n1 = self.shape
+        cut = lambda v, n: np.clip(v, 0, n - 1).astype(np.int64)
+        i0, i1, j0, j1 = cut(np.floor(p.min(0)) - 1, n0), cut(np.ceil(p.max(0)) + 1, n0), cut(np.floor(q.min(0)) - 1, n1), cut(np.ceil(q.max(0)) + 1, n1)
+        level = np.floor(np.log2(i1 - i0 + 1)).astype(np.int64)
+        while len(self.levels) <= int(level.max()):
+            v, w = self.levels[-1], 1 << (len(self.levels) - 1)
+            u = v.copy()
+            np.maximum(v[:, :-w], v[:, w:], out=u[:, :-w])
+            self.levels.append(u)
+        best = np.full((2, len(self.k)), -np.inf, np.float32)
+        for l in np.unique(level):
+            g = np.flatnonzero(level == l)
+            for r in range(int((j1[g] - j0[g]).max()) + 1):     # line by line across the way, few
+                j = np.minimum(j0[g] + r, j1[g])
+                for i in (i0[g], i1[g] + 1 - (1 << int(l))):
+                    best[:, g] = np.maximum(best[:, g], self.levels[l][:, i, j])
+        hi, lo = best[0].astype(np.float64), -best[1].astype(np.float64)
+        none = ~np.isfinite(hi)
+        return np.where(none, np.nan, lo), np.where(none, np.nan, hi)
 
 
 def _look(f, k, rho, a, b, step):
