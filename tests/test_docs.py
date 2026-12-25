@@ -72,7 +72,8 @@ STANDINS = {
         "o = np.zeros((1, 3))\n"
         "sim.write_palsar('fbd', sim.make_collect(res=0.5, scene=60.0, r0=20e3), o, np.ones(1), 35.0, -118.0, 700.0)\n"
         "sim.write_palsar_scansar('wb1', o, np.ones(1), 35.0, -118.0, 700.0, cycles=2)"),
-               [("'ALPSRP241880680-L1.0'", "'fbd'"), ("'ALPSRS210882900-L1.0'", "'wb1'")]),
+               # (on the CPU: the FBD look-alike is a short cut of a wide band, which the cuda kernel's tables do not hold)
+               [("'ALPSRP241880680-L1.0'", "'fbd', backend='cpu'"), ("'ALPSRS210882900-L1.0'", "'wb1', backend='cpu'")]),
     'uneven-orbit': ('range-compressed echoes, antenna positions and measured pulse times of a collection whose pulse '
                      'interval changes partway', "from docs_data import uneven_orbit\n"
                      "echoes, p, ant, meta, _ = uneven_orbit()", []),
