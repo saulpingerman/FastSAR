@@ -35,6 +35,13 @@ def _load(cp, ms=10):
 _BUSY = []
 
 
+@pytest.fixture(scope='module', autouse=True)
+def _nothing_kept():
+    """The device memory of _load goes with this module: a later one may count what is in use."""
+    yield
+    _BUSY.clear()
+
+
 @pytest.fixture(scope='module')
 def scene():
     rng = np.random.default_rng(4)
@@ -274,7 +281,7 @@ def test_uploads_are_whole_on_a_stream_of_the_callers(scene):
     import cupy as cp
     from fastsar import ffbp_cuda, resample_cuda
     turn = cp.ElementwiseKernel('raw T x, int64 n', 'T y', 'y = x[n - 1 - i];', 'fastsar_test_turn')     # the last bytes first
-    n = 1 << 18
+    n = 15 << 10                                       # (60 KB: every second copy was short)
     a, bad = np.empty(n, np.float32), 0
 
     def into(a):
