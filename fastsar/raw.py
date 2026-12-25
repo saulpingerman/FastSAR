@@ -315,6 +315,25 @@ def palsar_image_header(data):
     return out
 
 
+PALSAR_NOTCH = 0.15e6              # Hz to either side of the carrier that io.read_palsar(carrier_notch=True) sets to zero
+PALSAR_HUMP = 1.5                  # dB, palsar_hump's threshold: beams with interference stood at 2.0 dB or more, scenes without at 0.1 or less
+
+
+def palsar_hump(power, f, bandwidth):
+    """Whether interference stands at the carrier: power [K] over frequency of range-compressed lines at the offsets f
+    (Hz) from the carrier -> (height, stands). height: the mean within 50 kHz of the carrier, less the 10 kHz about it,
+    where a constant offset of the samples stands, in dB over the median of windows as wide over the inner 80% of the
+    band. stands: the same mean is more than PALSAR_HUMP dB over nine of ten of those windows (where a few bright points
+    make the spectrum uneven, the windows are as uneven)."""
+    c = np.arange(0.5e6, 0.4 * bandwidth, 0.1e6)
+    at = lambda x: power[np.abs(f - x) < 0.05e6]
+    w = np.array([at(x).mean() for x in np.r_[-c[::-1], c] if len(at(x))])
+    if len(w) < 10 or np.count_nonzero((np.abs(f) < 0.05e6) & (np.abs(f) > 0.01e6)) < 3 or not np.median(w) > 0:
+        return 0.0, False
+    p = power[(np.abs(f) < 0.05e6) & (np.abs(f) > 0.01e6)].mean()
+    return float(10 * np.log10(max(p, 1e-300) / np.median(w))), bool(p > 10 ** (PALSAR_HUMP / 10) * np.percentile(w, 90))
+
+
 def palsar_lines(mm, header, lo, hi, samples=True):
     """Signal data records lo to hi of an ALOS PALSAR level 1.0 image file (a memory map or bytes): the per-line
     fields (line number, pixels of the line, year, day of year, milliseconds of day, PRF in Hz, the ScanSAR scan
