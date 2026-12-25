@@ -1221,8 +1221,13 @@ def _cphd_channel(r, m, v03, channel):
     else:
         arrays = list(m.Data.Channels)
         ids = [c.Identifier for c in arrays]
-        pols = [f'{p.Polarization.TxPol}{p.Polarization.RcvPol}' if getattr(p, 'Polarization', None) is not None else None
-                for p in m.Channel.Parameters]
+        # the parameters of a channel are those of its identifier: the standard gives them no order. A file whose identifiers
+        # do not match is read by position
+        prm = list(m.Channel.Parameters)
+        names = [getattr(p, 'Identifier', None) for p in prm]
+        at = [names.index(i) if i in names else k if k < len(prm) and names[k] not in ids else None for k, i in enumerate(ids)]
+        pols = [None if k is None or getattr(prm[k], 'Polarization', None) is None else
+                f'{prm[k].Polarization.TxPol}{prm[k].Polarization.RcvPol}' for k in at]
     if isinstance(channel, str):
         if channel in ids:
             channel = ids.index(channel)

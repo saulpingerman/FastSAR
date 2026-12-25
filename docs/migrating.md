@@ -38,6 +38,7 @@ Behavior that changes without a change of call (the
 - `meta['start']` of the raw readers is ISO 8601 UTC, as `read_cphd`'s, no longer `'<day> + <s> s'` or `'GPS <s> s'`.
 - `io.read_nisar` places each pulse's reference point at the beam's center (`doppler='auto'`); `doppler=None` keeps
   0.5's zero Doppler.
+- A CPHD whose `Channel/Parameters` blocks are in another order than its channels gives each channel its own polarization.
 - The raw readers' troposphere delay is taken at each pixel by `backproject(troposphere=meta['troposphere'])`,
   `form_cphd` and `form_sentinel1`.
 - `stack.geometry` and `stack.common_support` number the pulses of a file that leaves vectors out of its pulse train as `read_cphd`

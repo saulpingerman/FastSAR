@@ -197,6 +197,9 @@ unchanged.
 - `io.gps_seconds` added 18 leap seconds whatever the date: 1 s too many from July 2015 to 2016 and 2 s before. Sentinel-1 bursts of
   those years had the wrong burst ID (`meta['burst']['burst_id']`: 37% and 76% of them in a simulation), and `form_sentinel1(annotation=)` found
   no burst in ESA's SLC. It takes the leap seconds of the date, and refuses one before 2012-07-01.
+- The polarization of a CPHD channel is that of the `Channel/Parameters` block with its identifier. It was taken by the block's position, so that
+  a file with its blocks in another order than its channels gave the wrong polarization in `meta` and in the SICD, and
+  `channel='VV'` read the other channel. No such file is known.
 - The filter taps and the quick look's tables that `cuda` keeps between calls are kept per device: on a second GPU of the process they
   were the first one's arrays.
 - `ImageFormer` on `cuda` where the GPU holds the history but no block of the upload beside it (2.5 to 2.9 GB free for a history of
