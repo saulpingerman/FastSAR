@@ -165,6 +165,9 @@ unchanged.
 
 ### Fixed
 
+- Documentation: getting-started.md and `examples/form_umbra.py` form an Umbra image with `troposphere=False`, which puts it on the
+  pixels of Umbra's SICD as they say. They took the default, which removes the troposphere's delay that Umbra's images keep, 10 to
+  12 pixels nearer the radar on three 2023 collections.
 - `products.locate(out, lat, lon)` without a height takes the image plane's point at that latitude and longitude and undoes
   `geolocate`; it took a height of 0 m above the ellipsoid, 279 m off on an Umbra scene at 265 m. A center without a height in
   `stack.ground_grid` still lies at 0 m, and a `FastSARWarning` now says so.

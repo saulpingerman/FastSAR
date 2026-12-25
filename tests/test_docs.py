@@ -148,6 +148,32 @@ def test_page(page, files, tmp_path, monkeypatch, jax_cpu):
         print(f'\n  {where}' + (f' [{name}]' if name else '') + f': {time.perf_counter() - t:.1f} s', end='')
 
 
+def test_umbra_image_lands_on_the_vendors_pixels(tmp_path, monkeypatch):
+    """getting-started.md's call and examples/form_umbra.py on a file that states a troposphere delay which its vendor's image keeps, as
+    Umbra's do: the image lies on the vendor's pixels. (Both removed the delay: 3.6 m of slant range here, an image that matches nowhere.)"""
+    import subprocess
+    from fastsar import sim
+    pytest.importorskip('finufft')
+    rng, tropo = np.random.default_rng(3), 24e-9
+    enu, amp = docs_data._targets(rng)
+    col = sim.make_collect(res=docs_data.RES, scene=docs_data.SCENE, r0=6e3, graze_deg=35.0)
+    S = sim.simulate(col, enu, amp) * np.exp(-2j * np.pi * tropo * (col.fmin + col.df * np.arange(col.K)))
+    monkeypatch.chdir(tmp_path)
+    sim.write_cphd('umbra_CPHD.cphd', col, S.astype(np.complex64), docs_data.LAT, docs_data.LON, height=docs_data.H0, scene=90.0, tropo=tropo)
+    fastsar.process_cphd('umbra_CPHD.cphd', 'umbra_SICD.nitf', plane='slant', autofocus=False, troposphere=False, backend='cpu')
+    vendor = np.abs(fastsar.io.read_sicd('umbra_SICD.nitf')[0]).astype(np.float64)
+    code, = [c for _, name, c in ALL[os.path.join('docs', 'getting-started.md')] if name == 'umbra']
+    ns = dict(fastsar=fastsar)
+    exec(compile(code.splitlines()[-1], 'getting-started.md', 'exec'), ns)
+    page = float(np.corrcoef(np.abs(ns['img']).T.ravel(), vendor.ravel())[0, 1])
+    r = subprocess.run([sys.executable, os.path.join(ROOT, 'examples', 'form_umbra.py'), 'umbra_CPHD.cphd', 'umbra_SICD.nitf', 'out', '--backend', 'cpu'],
+                       env=dict(os.environ, PYTHONPATH=os.pathsep.join([ROOT, os.environ.get('PYTHONPATH', '')])), capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[-3000:]
+    script = float(re.search(r'correlation with the vendor image: (-?[\d.]+)', r.stdout).group(1))
+    print(f"\n  amplitude correlation with the vendor's image: the page's call {page:.3f}, the example {script:.3f}")
+    assert page > 0.8 and script > 0.8
+
+
 def test_uneven_pulses_example():
     """stripmap-burst.md's resampling example does what the page says: focus_orbit's image of its echoes and antenna
     positions is close to backprojection at the pulses' measured times, where the pulses as they are, and the example

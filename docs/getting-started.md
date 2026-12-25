@@ -67,13 +67,15 @@ curl -o umbra_CPHD.cphd "${base}_CPHD.cphd"
 curl -o umbra_SICD.nitf "${base}_SICD.nitf"
 ```
 
-The same calls then make the same products, and with the vendor's SICD the image lands on the vendor's pixels:
+The same calls then make the same products, and with the vendor's SICD the image lands on the vendor's pixels. Umbra's
+images keep the troposphere's delay, which FastSAR removes by default, so `troposphere=False` keeps it here too; without it
+the image lies nearer the radar, by 10 to 12 pixels on [three such collections](real-data.md#umbra-spotlight):
 
 <!-- snippet: umbra -->
 ```python
 fastsar.quicklook('umbra_CPHD.cphd', 'umbra_look.png')
 fastsar.process_cphd('umbra_CPHD.cphd', 'umbra_SIDD.nitf', product='sidd')
-img = fastsar.form_image(**fastsar.io.read_cphd('umbra_CPHD.cphd', sicd='umbra_SICD.nitf'))
+img = fastsar.form_image(**fastsar.io.read_cphd('umbra_CPHD.cphd', sicd='umbra_SICD.nitf', troposphere=False))
 ```
 
 [real-data.md](real-data.md) covers each data type (Capella, ICEYE, NISAR, Sentinel-1, ALOS PALSAR, ERS) and how
