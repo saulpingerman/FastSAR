@@ -17,9 +17,9 @@ spacing and the azimuth of e2; as_grid takes that dict, the same things under ot
 form_cphd or process_cphd (the same pixels as that product). form_cphd(grid=) and process_cphd(grid=) form a
 collection directly on the grid, in the collection's own local frame. The plane is flat: a distance d from the
 center it stands d^2 / (2 R) above the surface of the center's height (0.7 m at 3 km, 8 m at 10 km, 71 m at 30
-km), and ground at the center's height there appears displaced toward the radar by that height over the tangent
-of the grazing angle, differently for each look direction. Over tens of kilometers a stack is therefore better
-cut into grids of a few kilometers each.
+km), and ground at the center's height, below the plane there, appears displaced away from the radar by that height times
+the tangent of the grazing angle, at squint to the side as well, and so differently for each look direction. Over tens
+of kilometers a stack is therefore better cut into grids of a few kilometers each.
 
 Registration. Collections formed on one grid agree only as well as their orbits and timing are known, which for
 the small satellites measured is 9 to 22 m (docs/stack.md). register finds one translation per image

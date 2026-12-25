@@ -112,6 +112,8 @@ was published on PyPI.
   image lies within 0.2 m in slant range with the replica's internal-delay estimate (0.46 and 0.64 m with 0.3.1's),
   and the Sentinel-1 and NISAR timings, Umbra's registration on its own grid and the per-pulse frequency resampling
   on Panama are given as measured at 0.5.0.
+- Documentation: stack.md and `fastsar.stack` say where ground below a grid's plane appears: away from the radar by its depth times the
+  tangent of the grazing angle, and at squint to the side as well. They had said toward the radar, and divided by it.
 - `io.read_nisar`'s reference points, and so the swath footprint it gives (`image_area`), lie at the beam center
   instead of zero Doppler; `doppler=None` gives 0.5.0's. A dithered NISAR history resampled onto uniform pulses
   holds the band of one PRF about the beam's center, so a window of pulses about a target's zero Doppler, which the
