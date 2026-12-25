@@ -147,8 +147,8 @@ experimental warn on first use ([below](#experimental)). The calls of 0.4 that 0
   pfa_subimages=None, pfa_read=None)`: a
   spotlight image on a grid centered on the frame origin ([algorithms.md](algorithms.md)). `algorithm`: `'ffbp'`,
   `'pfa'` or `'bp'` (exact backprojection, `ExactFormer`). `window`, here and in the formers, `backproject`, `form_cphd` and
-  `form_scansar`: `True`, a Taylor window (nbar 4, 35 dB) along frequency and along the pulses, or `False`, none; a name is
-  refused with a `TypeError`. `ref` [P]: the one-way range each pulse's samples are
+  `form_scansar`: `True`, a Taylor window (nbar 4, 35 dB) along frequency and along the pulses (a Hann window
+  along a moving beam's track), or `False`, none; a name is refused with a `TypeError`. `ref` [P]: the one-way range each pulse's samples are
   referenced to when it is not `|ant|` (a bistatic half path, a vendor's reference point). `precision`, `T`,
   `levels`, `pmax` and `target_db` apply to `'ffbp'`, `pfa_support`, `pfa_subimages` and `pfa_read` to `'pfa'`
   (`pfa_guard` has no effect and is deprecated); every algorithm's image has backprojection's scale
@@ -387,7 +387,8 @@ Several collections of one scene ([stack.md](stack.md)). The functions work wher
 JAX) and return arrays of the same kind.
 
 - `ground_grid(center, extent, spacing, azimuth=0.0)`: an Earth-fixed ground grid, horizontal at `center`
-  (latitude, longitude, height; without the height 0 m, with a `FastSARWarning`): `dict(origin, e1, e2, spx, spy, shape, center, lat, lon, height, azimuth)`, ECEF.
+  (latitude, longitude, height; without the height 0 m, with a `FastSARWarning`): `dict(origin, e1, e2, spx, spy, shape,
+  center, lat, lon, height, azimuth)`, ECEF.
   `as_grid(grid)`: the same from a dict under other names or from a product.
 - `register(products, reference=0, *, apply='fourier', max_shift=64, tiles=4, box=5, highpass=32.0,
   coherent=False, form=None)`: one translation per image against the reference; each product gets `registration`

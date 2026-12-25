@@ -81,10 +81,10 @@ was published on PyPI.
 - `sentinel1.beam_gain` and `sentinel1.range_gain` name their argument `polarization`, as the rest of the API does; `polarisation=`
   raises a `TypeError`.
 - `process_cphd(autofocus='auto')` is the default and means what `None` meant, `'quadratic'`; `None` raises a `ValueError`, since in the
-  product `autofocus` `None` says that none was applied. `form_cphd(autofocus=)` takes `True` or `False` alone: `'none'` ran the
-  autofocus.
+  product `autofocus` `None` says that none was applied. `form_cphd(autofocus=)` takes `True` or `False` (or 1 and 0): `'none'`
+  ran the autofocus.
 - `window=` of `form_image`, `ImageFormer`, `ExactFormer`, `backproject`, `form_cphd` and `form_scansar` takes `True` or `False`
-  alone; anything else is a `TypeError`. A name counted as `True`, so that `window='uniform'` or `'none'` gave the Taylor window
+  (or 1 and 0); anything else is a `TypeError`. A name counted as `True`, so that `window='uniform'` or `'none'` gave the Taylor window
   in silence.
 - `form_image(algorithm='pfa')` returns pixels far larger than 0.5's: 84,000 to 905,000 times on three spaceborne
   spotlights, 276 to 1,341 times on small simulated scenes (the factor follows the collection, the grid's size and

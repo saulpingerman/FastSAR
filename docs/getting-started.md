@@ -54,8 +54,8 @@ fastsar.process_cphd('demo_CPHD.cphd', 'demo_SIDD.nitf', product='sidd')    # a 
 `form_cphd` returns a dict: the image, its grid (`origin`, `e1`, `e2`, `spx`, `spy`), the collection's geometry
 (`meta`, `graze`) and the `notes` ([api.md](api.md)). The first axis of the image, `e1`, is the direction of flight, and
 the second, `e2`, points to its left: away from a radar that looks left, toward one that looks right
-([processing-chain.md](processing-chain.md#2-form), which also crops at a latitude and longitude). `process_cphd` goes from the file to a SICD or a SIDD in one
-call, with autofocus, sidelobe weighting, the image plane and the processed area as options
+([processing-chain.md](processing-chain.md#2-form), which also crops at a latitude and longitude). `process_cphd` goes
+from the file to a SICD or a SIDD in one call, with autofocus, sidelobe weighting, the image plane and the processed area as options
 ([product-options.md](product-options.md)).
 
 ## 4. Real data

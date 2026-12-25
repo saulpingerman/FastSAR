@@ -390,9 +390,9 @@ def _check_positions(a, name='antenna positions', P=None):
 
 
 def _check_flag(name, v, on='a Taylor window, nbar 4, 35 dB', off='no window'):
-    """An option that is True or False (or NumPy's) and nothing else: a name such as 'uniform' or 'none' would count as
-    True. -> bool."""
-    if isinstance(v, (bool, np.bool_)):
+    """An option that is True or False (NumPy's, 1 and 0 too) and nothing else: a name such as 'uniform' or 'none' would
+    count as True. -> bool."""
+    if np.ndim(v) == 0 and v in (True, False):
         return bool(v)
     raise TypeError(f'{name} must be True ({on}) or False ({off}), got {v!r}')
 

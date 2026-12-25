@@ -25,8 +25,8 @@ python -W error::DeprecationWarning your_script.py
 
 Python 3.11 or later: 1.0.0 drops Python 3.10.
 
-Code that runs under 0.5 without that warning runs on 1.0, with these exceptions, which 0.5 took in silence and 1.0 refuses or
-reads otherwise. Each is described below:
+Code that runs under 0.5 without that warning runs on 1.0 but for the changes of behavior below. Among them are calls that 0.5
+took in silence and 1.0 refuses or reads otherwise:
 
 - `window=` that is neither `True` nor `False`, `form_cphd(autofocus=)` likewise, and `process_cphd(autofocus=None)`;
 - `products.locate` without a height;
@@ -45,11 +45,11 @@ Behavior that changes without a change of call (the
   corrects the wavefront curvature.
 - `stack.interferogram`'s `displacement_per_radian` is negative: the phase times it is motion toward the radar.
   Displacements computed with it since 0.3.0 have the wrong sign: multiply them by -1.
-- `window=` takes `True` (a Taylor window) or `False` (none) and raises a `TypeError` for anything else. `None`, 0 and an empty
-  string counted as `False`, and every name, `'uniform'` and `'none'` too, as `True`: images formed that way have the Taylor window.
+- `window=` takes `True` or 1 (a Taylor window) and `False` or 0 (none), and raises a `TypeError` for anything else. `None` counted
+  as `False`, and every name, `'uniform'` and `'none'` too, as `True`: images formed that way have the Taylor window.
 - `process_cphd(autofocus=None)` raises a `ValueError`: write `autofocus='auto'`, the default, for what `None` meant (`'quadratic'`),
   and `False` for none. `form_cphd(autofocus=)` takes `True` or `False` and raises a `TypeError` for a name: any name ran its
-  phase gradient autofocus, `'none'` too.
+  phase gradient autofocus, `'none'` too, and `None` did not.
 - `process_cphd` refuses an `output` that ends in `.tif`, `.tiff`, `.png`, `.jpg` or `.jpeg` with a `ValueError`: it writes a NITF
   file, and did so under those names.
 - `patches.form_mosaic` and `form_stripmap` take `backend='auto'` by default, as `form_image`, a GPU or a TPU where there is one;
@@ -60,8 +60,9 @@ Behavior that changes without a change of call (the
   these calls now stop.
 - `products.locate(out, lat, lon)` without a height takes the point of the image plane at that latitude and longitude, so that
   it undoes `geolocate(out, i, j)`. 0.5 took a point at 0 m on the ellipsoid, which appears about the scene's height times
-  the tangent of the grazing angle away (279 m on a squinted scene at 265 m); `height=0.0` still gives it. `stack.ground_grid((lat, lon), ...)` still
-  takes 0 m where the center has no height, now with a `FastSARWarning`: give `(lat, lon, height)`.
+  the tangent of the grazing angle away (279 m on a squinted scene at 265 m); `height=0.0` still gives it.
+  `stack.ground_grid((lat, lon), ...)` still takes 0 m where the center has no height, now with a `FastSARWarning`: give
+  `(lat, lon, height)`.
 - `meta['start']` of the raw readers is ISO 8601 UTC, as `read_cphd`'s, no longer `'<day> + <s> s'` or `'GPS <s> s'`.
 - `io.read_nisar` places each pulse's reference point at the beam's center (`doppler='auto'`); `doppler=None` keeps
   0.5's zero Doppler.

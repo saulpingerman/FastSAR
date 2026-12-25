@@ -109,7 +109,8 @@ def _cgroup_file_cache(stat):
 
 
 def _cgroup_available(limit=False):
-    """limit: the least limit itself (bytes). Else bytes this process may still use under its control group's memory limit (a container, a systemd scope, a
+    """The least memory limit of this process's control groups in bytes (limit=True), or None where there is none; else the
+    bytes this process may still use under its control group's memory limit (a container, a systemd scope, a
     batch job), or None where there is no limit: the least of limit minus usage over the group and its ancestors
     (cgroup v2, else v1). The usage is taken without the group's page cache: the kernel charges a group for the
     cache of the files it reads (a phase history just read counts twice, once in the process and once as cache)
