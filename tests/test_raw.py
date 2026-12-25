@@ -393,7 +393,7 @@ def test_palsar_interference_at_the_carrier(tmp_path):
 
 
 def test_palsar_notch_is_the_same_in_every_pulse(tmp_path):
-    """carrier_notch=True zeroes the same frequencies in every pulse and leaves the others as they are, whatever the block size."""
+    """carrier_notch=True zeroes the same frequencies in every pulse, whatever the block size, and leaves the others as they are."""
     d = _palsar_ground(str(tmp_path), (4.0, 20.0), P=300)
     a, meta = io.read_palsar(d, meta=True, carrier_notch=True)
     with pytest.warns(fastsar.DataWarning, match='at the carrier'):
@@ -401,7 +401,10 @@ def test_palsar_notch_is_the_same_in_every_pulse(tmp_path):
     f = a['fmin'] + a['df'] * np.arange(a['S'].shape[1])
     inside = np.abs(f - f.mean()) < raw.PALSAR_NOTCH
     assert 0.015 < inside.mean() < 0.03 and not a['S'][:, inside].any() and np.array_equal(a['S'][:, ~inside], b['S'][:, ~inside])
-    assert np.array_equal(io.read_palsar(d, carrier_notch=True, block=37)['S'], a['S'])
+    # The cut is the same in blocks of another size, exactly. The other samples are the same to float32 rounding only: SciPy's FFT
+    # takes lines in groups and those left over one by one, and on 64-bit ARM the two round differently (measured 2.0e-7 of the peak).
+    c = io.read_palsar(d, carrier_notch=True, block=37)['S']
+    assert np.array_equal(c == 0, a['S'] == 0) and np.abs(c - a['S']).max() < 1e-6 * np.abs(a['S']).max()
 
 
 def test_palsar_filling_is_no_echo(tmp_path, palsar):
