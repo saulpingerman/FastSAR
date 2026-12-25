@@ -78,6 +78,7 @@ azimuth (a spotlight) or lies along its track (a moving beam). The quality areas
 a dem are refused there, and the SICD carries no Radiometric block.
 """
 import contextlib
+import os
 import time
 
 import numpy as np
@@ -102,7 +103,8 @@ def process_cphd(cphd, output=None, *, product='sicd', area='tasked', plane=None
                  dem=None, geoid=None, grid=None, fill=False, pmax='auto'):
     """Form the image of a CPHD collection and write it as a SICD or a SIDD (see the module docstring).
 
-    cphd: path. output: the file to write (NITF), or None to return the product without writing it.
+    cphd: path. output: the file to write, a NITF (a name that ends as a GeoTIFF or a picture is refused), or None to
+    return the product without writing it.
     product: 'sicd' or 'sidd'. area: 'tasked', 'tasked_quality', an RNIIRS (number) or 'black'.
     plane: 'ground' or 'slant'; None: 'ground' (but 'slant' for a spotlight SICD with weighting='sva', which runs on
         the slant plane; a note says so). The default SICD is therefore a ground-plane
@@ -173,6 +175,10 @@ def process_cphd(cphd, output=None, *, product='sicd', area='tasked', plane=None
     troposphere = _troposphere_arg(troposphere, 'process_cphd')
     backend = _backend(backend)
     _choice('product', product, ('sicd', 'sidd'))
+    if output is not None and os.path.splitext(os.fspath(output))[1].lower() in ('.tif', '.tiff', '.png', '.jpg', '.jpeg'):
+        raise ValueError(f'output {os.fspath(output)!r}: process_cphd writes a SICD or a SIDD, a NITF file (.nitf or .ntf); a '
+                         'GeoTIFF is products.write_geotiff(path, **products.geocode_image(out)), a picture quicklook(cphd, '
+                         "'look.png')")
     _choice('plane', plane, (None, 'slant', 'ground'))
     _choice('weighting', weighting, (None, 'taylor', 'uniform', 'sva'))
     if autofocus is None:

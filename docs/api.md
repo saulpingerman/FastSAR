@@ -16,7 +16,8 @@ experimental warn on first use ([below](#experimental)). The calls of 0.4 that 0
   precision='float32', shadows_down=True, nesz_db=None, scene_sigma0_db=-10.0, black_sigma0_db=-10.0,
   height=None, channel=0, troposphere='auto', reader_options=None, target_db=-40.0, dem=None, geoid=None,
   grid=None, fill=False, pmax='auto')`: from a CPHD
-  file to a SICD or SIDD ([product-options.md](product-options.md)). `plane=None` is `'ground'` for every product:
+  file to a SICD or SIDD ([product-options.md](product-options.md)), a NITF file: an `output` that ends in `.tif`, `.tiff`,
+  `.png`, `.jpg` or `.jpeg` raises a `ValueError`. `plane=None` is `'ground'` for every product:
   the default SICD
   is a ground-plane SICD (`Grid.Type` PLANE, `Grid.ImagePlane` GROUND, rows along ground range away from the
   radar, columns so that the array is the view from above), the image as FastSAR forms it. Most producers deliver
@@ -595,9 +596,9 @@ this release), and `'auto'` takes the GPU where CuPy has one and otherwise the C
   `sentinel1.replica_delay(pulses, combo, nominal, fs, up=8)`: the internal delay of a reconstructed replica.
   `sentinel1.echo_delay_correction(mission)`: the delay `io.read_sentinel1` adds to the echoes in every mode (stripmap
   since 1.0).
-- Radiometry: `sentinel1.beta_constant(mission, mode)`, `beam_gain(aux_pp1, swath, polarisation)`,
+- Radiometry: `sentinel1.beta_constant(mission, mode)`, `beam_gain(aux_pp1, swath, polarization)`,
   `elevation_nadir(mission, aux_pp1=None, mode='IW')`, `element_gain(psi, pattern=None)`, `range_gain(meta, points,
-  aux_cal, aux_ins, polarisation, *, reference_range=800000.0, spreading=True, height=None, nadir=None)` and
+  aux_cal, aux_ins, polarization, *, reference_range=800000.0, spreading=True, height=None, nadir=None)` and
   `receiver_gain(coefficients, swst, pulse_length, n, fs)`: ESA's calibration constants and gains.
   `sentinel1.BETA_CALIBRATION` (the beta nought constants per mission and mode), `sentinel1.ESA_PROCESSING` (ESA's
   processed band and windows per subswath) and `sentinel1.DN_SCALE` (the scale of ESA's digital numbers per mode).
@@ -605,7 +606,7 @@ this release), and `'auto'` takes the GPU where CuPy has one and otherwise the C
 ## `fastsar.patches`
 
 - `form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), *, patch=(128, 128),
-  crop=0, beam=None, umax=1.0, awin=None, ..., backend='cpu', ..., exact=False, ..., amask=False, receive=None,
+  crop=0, beam=None, umax=1.0, awin=None, ..., backend='auto', ..., exact=False, ..., amask=False, receive=None,
   troposphere=None, pmax='auto')`: image on the
   grid `origin + i spx e1 + j spy e2`. `fx`:
   `dict(S, fmin, df, ref, band)`. `beam(idx, points) -> u`: normalized azimuth coordinate; pulses with |u| <=
@@ -805,7 +806,7 @@ release ([versioning.md](versioning.md#experimental-features)):
   `patches.backproject`, `form_stripmap` and `form_mosaic` (after `e2`); of `quality.point_target` after `d_rg`;
   of `products.geocode_image` after `data`; of `sim.make_collect` and of the `sim` writers after `heading`; of
   `remap.amplitude_to_density`; of `rgiqe.area_bounds` after `tasked_rniirs`; of `sentinel1.tops_beam` and of
-  `sentinel1.range_gain` after `polarisation`. They raise `TypeError`.
+  `sentinel1.range_gain` after `polarization`. They raise `TypeError`.
 - `troposphere=None`, in every function that takes `troposphere`, and `troposphere=True` in `io.read_cphd`: they
   raise `ValueError`.
 - The order (data, path) of `tops.write_ground` and `tops.write_slc`.

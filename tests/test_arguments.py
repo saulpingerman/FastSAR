@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 import fastsar
-from fastsar import autofocus, scansar, sim
+from fastsar import autofocus, patches, scansar, sentinel1, sim
 
 LAT, LON, H0 = 40.79, -77.86, 351.0
 GRID = dict(nx=64, ny=64, spx=0.5, spy=0.5, e1=(0.0, 1.0, 0.0), e2=(1.0, 0.0, 0.0))
@@ -75,3 +75,44 @@ def test_autofocus_names_its_choices(spot):
         with pytest.raises(TypeError, match=r'autofocus must be True \(phase gradient autofocus\) or False \(none'):
             fastsar.form_cphd('not read', autofocus=value)
     assert fastsar.form_cphd(spot.path, autofocus=np.True_, **kw)['phase_error'] is not None
+
+
+@pytest.mark.parametrize('name', ['x.tif', 'x.TIFF', 'x.png', 'x.jpg', 'x.jpeg'])
+@pytest.mark.parametrize('product', ['sicd', 'sidd'])
+def test_process_cphd_writes_no_geotiff_or_picture(name, product, tmp_path):
+    """A NITF file came out under these names. Refused before the collection is read, with the calls that write the file asked for."""
+    with pytest.raises(ValueError, match=r'process_cphd writes a SICD or a SIDD, a NITF file.*write_geotiff.*quicklook'):
+        fastsar.process_cphd('not read', tmp_path / name, product=product)
+    assert not (tmp_path / name).exists()
+
+
+def test_other_output_names_are_the_callers(spot, tmp_path):
+    for name in ('a.nitf', 'b.ntf', 'c.sicd', 'd'):
+        fastsar.process_cphd(spot.path, tmp_path / name, autofocus=False, backend='cpu')
+        assert open(tmp_path / name, 'rb').read(4) == b'NITF'
+
+
+def test_mosaics_take_the_backend_form_image_takes(spot, monkeypatch):
+    """patches.form_mosaic and form_stripmap without a backend resolve 'auto' (they took the CPU beside a GPU)."""
+    from fastsar import api
+    asked = []
+    real = api._backend
+    monkeypatch.setattr(api, '_backend', lambda b: asked.append(b) or real('cpu'))
+    fx = dict(S=spot.S, fmin=spot.col.fmin, df=spot.col.df, ref=np.linalg.norm(spot.col.ant, axis=1))
+    a = patches.form_mosaic(fx, spot.col.ant, (-16.0, -16.0, 0.0), 64, 64, 0.5, 0.5, patch=(64, 64))
+    assert asked[0] == 'auto'
+    assert np.array_equal(a, patches.form_mosaic(fx, spot.col.ant, (-16.0, -16.0, 0.0), 64, 64, 0.5, 0.5, patch=(64, 64), backend='cpu'))
+    asked.clear()
+    from fastsar import stripmap
+    p = stripmap.make_params(na=256)
+    patches.form_stripmap(stripmap.simulate(p, [[0.0, p.r0]]), p, rows=(96, 160))
+    assert asked[0] == 'auto'
+
+
+def test_polarization_is_spelled_one_way():
+    aux = dict(gain={('IW1', 'VV'): 2.0, ('IW2', 'VV'): 2.0})
+    assert sentinel1.beam_gain(aux, 'IW1', polarization='VV') == sentinel1.beam_gain(aux, 'IW1', 'VV')
+    with pytest.raises(TypeError, match='polarisation'):
+        sentinel1.beam_gain(aux, 'IW1', polarisation='VV')
+    with pytest.raises(TypeError, match='polarisation'):
+        sentinel1.range_gain({}, np.zeros((1, 3)), {}, {}, polarisation='VV')

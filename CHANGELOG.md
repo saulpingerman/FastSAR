@@ -66,6 +66,11 @@ was published on PyPI.
 
 ### Changed
 
+- `patches.form_mosaic` and `patches.form_stripmap` take `backend='auto'` by default, as the other formers; it was `'cpu'`.
+- `process_cphd` raises a `ValueError` for an `output` named as a GeoTIFF or a picture (`.tif`, `.tiff`, `.png`, `.jpg`, `.jpeg`), as
+  `quicklook` does for a name it cannot write; it wrote a NITF file under that name.
+- `sentinel1.beam_gain` and `sentinel1.range_gain` name their argument `polarization`, as the rest of the API does; `polarisation=`
+  raises a `TypeError`.
 - `process_cphd(autofocus='auto')` is the default and means what `None` meant, `'quadratic'`; `None` raises a `ValueError`, since in the
   product `autofocus` `None` says that none was applied. `form_cphd(autofocus=)` takes `True` or `False` alone: `'none'` ran the
   autofocus.
