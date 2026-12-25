@@ -163,10 +163,40 @@ def test_nothing_under_way_after_an_error(scene, monkeypatch):
             ffbp_cuda._upload_planes(S, re, im, None, False, False)
     assert all(s.done for s in made)
     with monkeypatch.context() as m:
+        from fastsar import _subimage
+        link, copy = quick._Link, quick._copy_parts
+        m.setattr(quick, '_Link', lambda size, timed: link(1 << 18, timed))
+        m.setattr(quick, '_copy_parts', lambda d, s, k=[]: (k.append(1), copy(d, s) if len(k) < 2 else fail()))
+        with pytest.raises(RuntimeError, match='stop'):
+            _subimage._cuda_resident(S)
+    assert all(s.done for s in made)
+    with monkeypatch.context() as m:
         m.setattr(quick, '_cuda_fft', fail)
         with pytest.raises(RuntimeError, match='stop'):
             CALLS['polar'](ant, S)
     assert len(made) > 2 and all(s.done for s in made)
+    # the last block of a stage whose output the device has no room for fails on its way down, another copy behind it
+    with monkeypatch.context() as m:
+        m.setenv('FASTSAR_CUDA_BLOCK_MB', '1')
+        calls, fetch, last = [], quick._Link.fetch, [None]
+
+        def down(self, src, host, after=None):
+            calls.append(1)
+            if len(calls) == last[0]:
+                other = cp.cuda.Event()
+                _load(cp, 200)
+                other.record()
+                self.up.wait_event(other)
+                self.send(64, lambda b: None, cp.empty(64, cp.uint8).data)
+                fail()
+            return fetch(self, src, host, after)
+        m.setattr(quick._Link, 'fetch', down)
+        CALLS['polar'](ant, S)
+        assert calls
+        last[0], calls[:] = len(calls), []
+        with pytest.raises(RuntimeError, match='stop'):
+            CALLS['polar'](ant, S)
+    assert all(s.done for s in made)
 
 
 def test_helper_threads_join_the_callers_stream(scene, monkeypatch):
@@ -236,3 +266,25 @@ def test_a_former_runs_on_its_own_device(scene, monkeypatch):
             m.setattr(cp.cuda, 'Device', asked)
             np.testing.assert_array_equal(f(S), want)
         assert seen[0] == (here,), (name, seen[:2])
+
+
+def test_uploads_are_whole_on_a_stream_of_the_callers(scene):
+    """resample_cuda.upload and ffbp_cuda._to_device_now from ordinary memory: a kernel of any stream that starts right after them
+    meets the whole array. (The copy could return before its last part had arrived.)"""
+    import cupy as cp
+    from fastsar import ffbp_cuda, resample_cuda
+    turn = cp.ElementwiseKernel('raw T x, int64 n', 'T y', 'y = x[n - 1 - i];', 'fastsar_test_turn')     # the last bytes first
+    n = 1 << 18
+    a, bad = np.empty(n, np.float32), 0
+
+    def into(a):
+        d = cp.empty(n, cp.float32)
+        ffbp_cuda._to_device_now(d, a)
+        return d
+    with cp.cuda.Stream(non_blocking=True):
+        y = cp.empty(n, cp.float32)
+        for k in range(300):
+            a[:] = k + 1
+            turn((resample_cuda.upload if k % 2 else into)(a), np.int64(n), y)
+            bad += bool((y.get() != k + 1).any())
+    assert bad == 0

@@ -355,6 +355,8 @@ def _cuda_resident(S):
     link = quick._Link(64 << 20, False)
     # d may be a block of the pool that work already queued still uses; and the staging buffers go back to their pool
     # with `link`, so the copies are complete when this returns
-    link.sendv([S], d, cp.cuda.get_current_stream().record())
-    link.wait()
+    try:
+        link.sendv([S], d, cp.cuda.get_current_stream().record())
+    finally:
+        link.wait()
     return d

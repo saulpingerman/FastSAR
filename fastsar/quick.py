@@ -2269,6 +2269,7 @@ def _pfa_cuda(S, g, window, correct, complex_image, timing, phase=None, info=Non
                    for t, on in ((feeder, feed), (drainer, drain)) if on is not None]
         for t in threads:
             t.start()
+        whole = False
         try:
             for i in range(n):
                 if fed is not None:
@@ -2283,6 +2284,7 @@ def _pfa_cuda(S, g, window, correct, complex_image, timing, phase=None, info=Non
                 worked[i].set_result(ev)
             for f in drained or ():
                 f.result()
+            whole = True
         except BaseException as e:
             for f in worked:
                 if not f.done():
@@ -2291,7 +2293,7 @@ def _pfa_cuda(S, g, window, correct, complex_image, timing, phase=None, info=Non
         finally:
             for t in threads:
                 t.join()
-            if not worked[-1].done() or worked[-1].exception() is not None:
+            if not whole:
                 link.wait()                           # the slots go back to the pool with nothing on its way to them
 
     def take(kept, cols, slots):
