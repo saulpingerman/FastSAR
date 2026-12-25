@@ -66,6 +66,9 @@ was published on PyPI.
 
 ### Changed
 
+- `process_cphd(autofocus='auto')` is the default and means what `None` meant, `'quadratic'`; `None` raises a `ValueError`, since in the
+  product `autofocus` `None` says that none was applied. `form_cphd(autofocus=)` takes `True` or `False` alone: `'none'` ran the
+  autofocus.
 - `window=` of `form_image`, `ImageFormer`, `ExactFormer`, `backproject`, `form_cphd` and `form_scansar` takes `True` or `False`
   alone; anything else is a `TypeError`. A name counted as `True`, so that `window='uniform'` or `'none'` gave the Taylor window
   in silence.

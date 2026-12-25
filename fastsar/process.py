@@ -95,7 +95,7 @@ def _choice(name, value, allowed):
     return value
 
 
-def process_cphd(cphd, output=None, *, product='sicd', area='tasked', plane=None, autofocus=None, weighting=None,
+def process_cphd(cphd, output=None, *, product='sicd', area='tasked', plane=None, autofocus='auto', weighting=None,
                  remap='nrl', remap_args=None, spacing=None, extent=None, sicd=None, mode='auto', backend='auto',
                  precision='float32', shadows_down=True, nesz_db=None, scene_sigma0_db=-10.0, black_sigma0_db=-10.0,
                  height=None, channel=0, troposphere='auto', reader_options=None, target_db=-40.0,
@@ -115,8 +115,9 @@ def process_cphd(cphd, output=None, *, product='sicd', area='tasked', plane=None
         whole slant rectangle, so that its corners hold image where the collection images the ground without
         ambiguity (see the module docstring; the notes say how much more ground was formed and what stays 0).
         False (the default): the pixels outside the ground of the area are 0. Refused for a ground-plane product.
-    autofocus: 'quadratic', 'pga', 'spatially_variant', 'spatially_variant_pga' or False; None: 'quadratic'. A
-        moving beam takes 'quadratic' and 'spatially_variant' (fastsar.moving.autofocus).
+    autofocus: 'quadratic', 'pga', 'spatially_variant', 'spatially_variant_pga' or False (none); 'auto' (default):
+        'quadratic', left out with a note on a grid whose axes it cannot work along. A moving beam takes 'quadratic'
+        and 'spatially_variant' (fastsar.moving.autofocus).
     weighting: 'uniform', 'taylor' or 'sva'; None: 'uniform' for a SICD (no weighting: an apodization can still be
         applied to the complex image), 'sva' for a SIDD, spotlight or moving beam. A spotlight SICD with 'sva' is on
         the slant plane; with plane='ground' it raises a ValueError. A moving beam is apodized on its ground grid,
@@ -174,9 +175,12 @@ def process_cphd(cphd, output=None, *, product='sicd', area='tasked', plane=None
     _choice('product', product, ('sicd', 'sidd'))
     _choice('plane', plane, (None, 'slant', 'ground'))
     _choice('weighting', weighting, (None, 'taylor', 'uniform', 'sva'))
+    if autofocus is None:
+        raise ValueError("process_cphd: autofocus must be 'auto' (the default: 'quadratic'), a mode by name or False (none), "
+                         'not None')
     if autofocus is True:
         autofocus = 'quadratic'
-    _choice('autofocus', autofocus, (None, False, 'quadratic', 'pga', 'spatially_variant', 'spatially_variant_pga'))
+    _choice('autofocus', autofocus, ('auto', False, 'quadratic', 'pga', 'spatially_variant', 'spatially_variant_pga'))
     if not (isinstance(area, str) and area in ('tasked', 'tasked_quality', 'black')) and not (
             isinstance(area, (int, float, np.integer, np.floating)) and not isinstance(area, bool)):
         raise ValueError(f"area must be 'tasked', 'tasked_quality', 'black' or an RNIIRS, got {area!r}")
@@ -253,7 +257,7 @@ def process_cphd(cphd, output=None, *, product='sicd', area='tasked', plane=None
             from . import moving
             return moving.plan(g, st, dict(
                 product=product, weighting=wt, fallback=None if weighting or grid is not None else 'taylor',
-                autofocus='quadratic' if autofocus is None else autofocus, autofocus_given=autofocus is not None,
+                autofocus='quadratic' if autofocus == 'auto' else autofocus, autofocus_given=autofocus != 'auto',
                 area=area, spacing=spacing, extent=extent, cphd=cphd, channel=channel, nesz_db=nesz_db,
                 scene_sigma0_db=scene_sigma0_db, black_sigma0_db=black_sigma0_db, grid=g.get('grid')))
         # apodization runs on the slant plane: an apodized SICD with no plane asked for is a slant-plane one
@@ -262,14 +266,14 @@ def process_cphd(cphd, output=None, *, product='sicd', area='tasked', plane=None
         if apodized:
             g['notes'].append("weighting='sva' runs on the slant plane and no plane was given: this SICD is on the "
                               "slant plane, not on the ground plane of the other SICDs")
-        af = 'quadratic' if autofocus is None else autofocus
+        af = 'quadratic' if autofocus == 'auto' else autofocus
         if grid is not None:
             # the image as formed on the grid is the product; the autofocus works along the first axis, which must
             # then be this collection's azimuth
             c, e1, e2 = g['center'], g['e1'], g['e2']
             los = c - g['ant'][len(g['ant']) // 2]
             off = float(np.degrees(np.arctan2(abs(los @ e1), los @ e2)))
-            if autofocus is None and off > 5.0:
+            if autofocus == 'auto' and off > 5.0:
                 af = False
                 g['notes'].append(f"no autofocus: the grid's second axis is {off:.0f} degrees from the line of sight")
             elif af and off > 5.0:

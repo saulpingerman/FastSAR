@@ -254,6 +254,8 @@ def _form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spa
     from .api import ImageFormer, _backend, _beyond_is_cut, _check_flag, _pmax_arg, _plans_note
     from . import patches
     window = _check_flag('window', window, "Taylor windows, a Hann window along a moving beam's track", 'none')
+    autofocus = _check_flag('autofocus', autofocus, 'phase gradient autofocus', "none; process_cphd takes 'quadratic', 'pga' "
+                                                                                 'and the others by name')
     pmax = _pmax_arg(pmax)
     if mode not in ('auto', 'spotlight', 'moving'):
         raise ValueError("mode must be 'auto', 'spotlight' or 'moving'")

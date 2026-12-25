@@ -33,7 +33,7 @@ def main():
     elif not a.cphd:
         ap.error('give a CPHD file, or --simulate')
     area = a.area if a.area in ('tasked', 'tasked_quality', 'black') else float(a.area)
-    common = dict(plane=a.plane, area=area, weighting=a.weighting, autofocus=False if a.no_autofocus else None,
+    common = dict(plane=a.plane, area=area, weighting=a.weighting, autofocus=False if a.no_autofocus else 'auto',
                   dem=a.dem, geoid=a.geoid, backend=a.backend)
     for product in ('sicd', 'sidd'):
         path = f'{a.out}_{product.upper()}.nitf'

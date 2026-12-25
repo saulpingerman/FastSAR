@@ -11,7 +11,7 @@ experimental warn on first use ([below](#experimental)). The calls of 0.4 that 0
 
 ## `fastsar`
 
-- `process_cphd(cphd, output=None, *, product='sicd', area='tasked', plane=None, autofocus=None, weighting=None,
+- `process_cphd(cphd, output=None, *, product='sicd', area='tasked', plane=None, autofocus='auto', weighting=None,
   remap='nrl', remap_args=None, spacing=None, extent=None, sicd=None, mode='auto', backend='auto',
   precision='float32', shadows_down=True, nesz_db=None, scene_sigma0_db=-10.0, black_sigma0_db=-10.0,
   height=None, channel=0, troposphere='auto', reader_options=None, target_db=-40.0, dem=None, geoid=None,
@@ -28,7 +28,7 @@ experimental warn on first use ([below](#experimental)). The calls of 0.4 that 0
   sampling leaves unambiguous ([product-options.md](product-options.md#filling-the-slant-rectangle)).
   `weighting=None` is `'uniform'` for a SICD and `'sva'` for a SIDD, spotlight or moving beam; a spotlight SICD
   with `weighting='sva'` and no `plane` is on the slant plane, where apodization runs, and its notes say so.
-  `autofocus=None` is `'quadratic'`. `black_sigma0_db` is the sigma zero at which `area='black'` ends. `dem` (a
+  `autofocus='auto'` is `'quadratic'`, and `False` none. `black_sigma0_db` is the sigma zero at which `area='black'` ends. `dem` (a
   GeoTIFF path or a list of them, a function `dem(lat, lon)` of ellipsoid heights, or a number) with `geoid` (the
   geoid's height above the ellipsoid at the scene, required for a file) runs terrain-informed focusing on a
   spotlight before the autofocus, on the ground image whatever the product's plane, and adds `terrain` to the

@@ -57,3 +57,21 @@ def test_window_true_and_false_and_numpys(spot):
     assert np.array_equal(on, fastsar.form_image(spot.S, *spot.args, **kw, window=np.True_))
     assert np.array_equal(off, fastsar.form_image(spot.S, *spot.args, **kw, window=np.bool_(False)))
     assert fastsar.form_cphd(spot.path, backend='cpu', window=np.False_)['window'] is None
+
+
+def test_autofocus_names_its_choices(spot):
+    """process_cphd: 'auto' is the default and 'quadratic'; None, which meant that while it means "none applied" in the product, is refused
+    with the value for either. form_cphd's autofocus is a switch: 'none' ran it."""
+    kw = dict(backend='cpu')
+    auto, quad, default = (fastsar.process_cphd(spot.path, **a, **kw) for a in (dict(autofocus='auto'), dict(autofocus='quadratic'), {}))
+    assert auto['autofocus_info']['mode'] == quad['autofocus_info']['mode'] == default['autofocus_info']['mode'] == 'quadratic'
+    assert np.array_equal(auto['image'], quad['image']) and np.array_equal(auto['image'], default['image'])
+    assert fastsar.process_cphd(spot.path, autofocus=False, **kw)['autofocus_info'] is None
+    with pytest.raises(ValueError, match=r"autofocus must be 'auto' .*'quadratic'.* or False \(none\), not None"):
+        fastsar.process_cphd('not read', autofocus=None)
+    with pytest.raises(ValueError, match="autofocus must be one of 'auto', False, 'quadratic'"):
+        fastsar.process_cphd('not read', autofocus='none')
+    for value in ('none', 'quadratic', None, 0):
+        with pytest.raises(TypeError, match=r'autofocus must be True \(phase gradient autofocus\) or False \(none'):
+            fastsar.form_cphd('not read', autofocus=value)
+    assert fastsar.form_cphd(spot.path, autofocus=np.True_, **kw)['phase_error'] is not None
