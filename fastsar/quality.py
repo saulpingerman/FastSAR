@@ -49,6 +49,9 @@ def _gap_line(e):
             t[:, np.abs((np.arange(n) - best[0] + n // 2) % n - n // 2) > wide] = np.inf
         i, o = np.unravel_index(np.argmin(t), t.shape)
         best = int(o), float(slopes[i])
+    level = w.sum(0)                                       # (w: of the last window, 3 bins)
+    if m > 1 and level.min() < 1.25 * t[i, o] + 1e-12 * e.sum():     # no better sloped (a band as wide as the rate has no gap)
+        return np.full(m, int(np.argmin(level)), np.int64)
     return best[0] + np.round(best[1] * r).astype(np.int64)
 
 

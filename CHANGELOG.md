@@ -217,7 +217,8 @@ unchanged.
   clutter came out up to five times too narrow in range (11 of the 40 brightest returns of a Capella spotlight seen broadside, 37 of
   40 of a squinted Umbra one), with a peak up to 3 dB off, because the measure took the clutter's least energy for the edge of the
   band, row by row. The edge is now one line through all rows. A lone unweighted point sampled at 0.96 of its band is within 1% of
-  its true widths and peak, where it was up to 10% off; a lone Taylor-weighted one measures as before, bit for bit.
+  its true widths and peak, where it was up to 10% off; a lone Taylor-weighted one measures as before, bit for bit. Where the band fills the
+  sampling rate, so that there is no gap to find, the line is level.
 - The filter taps and the quick look's tables that `cuda` keeps between calls are kept per device: on a second GPU of the process they
   were the first one's arrays.
 - `ImageFormer` on `cuda` where the GPU holds the history but no block of the upload beside it (2.5 to 2.9 GB free for a history of

@@ -78,3 +78,33 @@ def test_small_patches(half):
     for _ in range(4):
         m = quality.point_target(_image(rng, 'uniform', 0.8, 0.0, 40)[0], (N // 2, N // 2), half=half)
         assert np.abs(np.array([m['res_az'], m['res_rg']]) / t - 1).max() < 0.08
+
+
+def _in_clutter(band_az, band_rg, center, ratio_db, rng, n=256, at=(0.3, -0.2)):
+    """A point at a subpixel place in circular Gaussian clutter, the two in one band (fractions of the sampling rate) about `center`."""
+    wr = lambda x: (x + 0.5) % 1 - 0.5
+    fa, fr = wr(np.fft.fftfreq(n)[:, None] - center[0]), wr(np.fft.fftfreq(n)[None] - center[1])
+    H = (np.abs(fa) <= band_az / 2) * (np.abs(fr) <= band_rg / 2) * 1.0
+    p = np.fft.ifft2(H * np.exp(-2j * np.pi * ((fa + center[0]) * (n // 2 + at[0]) + (fr + center[1]) * (n // 2 + at[1]))))
+    p /= np.abs(p).max()
+    w = np.fft.ifft2(H * np.fft.fft2(rng.normal(size=(n, n)) + 1j * rng.normal(size=(n, n))))
+    return p + w * 10 ** (-ratio_db / 20) / np.sqrt((np.abs(w) ** 2).mean())
+
+
+@pytest.mark.parametrize('band', [0.98, 0.99, 1.0])
+def test_a_band_that_leaves_no_gap(band):
+    """A band as wide as the sampling rate, or almost: there is no gap to follow through the azimuth frequencies, and the widths are
+    those of the band (0.886 over it) all the same. (A line of gaps with a slope found by chance made up to 40% of the range widths too narrow.)"""
+    rng = np.random.default_rng(3)
+    for ratio in (30, 15):
+        w = np.array([[q['res_az'], q['res_rg']] for q in (quality.point_target(_in_clutter(band, band, (0.0, 0.0), ratio, rng), (128, 128), 1.0, 1.0)
+                                                           for _ in range(30))]) * band / 0.886
+        assert np.abs(np.median(w, 0) - 1).max() < 0.06 and w.min() > 0.8, (ratio, np.median(w, 0), w.min(0))
+
+
+def test_a_single_bright_pixel():
+    """One pixel on zeros fills the whole band: 0.886 of a pixel wide in both directions."""
+    z = np.zeros((64, 64), np.complex64)
+    z[32, 32] = 1.0
+    q = quality.point_target(z, (32, 32), 1.0, 1.0)
+    assert abs(q['res_az'] - 0.886) < 0.01 and abs(q['res_rg'] - 0.886) < 0.01
