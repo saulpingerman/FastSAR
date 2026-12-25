@@ -83,7 +83,12 @@ def simulate(col, pos, amp, eps=1e-12, nthreads=0):
     raised to K times machine epsilon where it is smaller: the rounding of the phases limits a transform of K modes
     to about that. At 24,000 samples finufft 2.5 returned 2e-12 where 1e-12 was asked, and finufft 2.6 refuses
     a tolerance below 0.35 K times machine epsilon (1.9e-12 there) in place of returning less than was asked."""
-    import finufft
+    try:
+        import finufft
+    except ImportError as e:
+        raise ImportError('sim.simulate needs finufft, which FastSAR does not install: pip install finufft; '
+                          'sim.simulate_brute gives the same history without it, slowly for more than some hundred '
+                          'scatterers') from e
     out = np.empty((col.Np, col.K), np.complex128)
     kw = dict(eps=max(float(eps), col.K * float(np.finfo(np.float64).eps)), isign=-1)
     if nthreads:

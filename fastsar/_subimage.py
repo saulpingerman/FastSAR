@@ -353,7 +353,10 @@ def _cuda_resident(S):
     S = np.ascontiguousarray(S, np.complex64)
     d = cp.empty(S.shape, np.complex64)
     link = quick._Link(64 << 20, False)
-    ev = link.sendv([S], d)
-    if ev is not None:
-        cp.cuda.get_current_stream().wait_event(ev)
+    # d may be a block of the pool that work already queued still uses; and the staging buffers go back to their pool
+    # with `link`, so the copies are complete when this returns
+    try:
+        link.sendv([S], d, cp.cuda.get_current_stream().record())
+    finally:
+        link.wait()
     return d

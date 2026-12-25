@@ -23,7 +23,8 @@ def main():
         a.sicd = _simulate.vendor_sicd(a.cphd, a.out + '_sim_SICD.nitf')
     elif not (a.cphd and a.sicd):
         ap.error('give the CPHD and SICD files, or --simulate')
-    col, meta = fastsar.io.read_cphd(a.cphd, sicd=a.sicd, meta=True)
+    # Umbra's images keep the troposphere's delay, which read_cphd removes by default (3 to 4 m of slant range)
+    col, meta = fastsar.io.read_cphd(a.cphd, sicd=a.sicd, meta=True, troposphere=False)
     print('pulses, samples', col['S'].shape, 'grid', col['nx'], col['ny'], 'backends', fastsar.available_backends())
     t = time.perf_counter()
     img = fastsar.form_image(**col, algorithm=a.algorithm, backend=a.backend, precision=a.precision)

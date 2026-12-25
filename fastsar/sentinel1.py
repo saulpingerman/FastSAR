@@ -599,9 +599,9 @@ def beta_constant(mission, mode):
     return 1.0, None
 
 
-def beam_gain(aux_pp1, swath, polarisation):
+def beam_gain(aux_pp1, swath, polarization):
     """ESA's calibration of a beam relative to its mode (an amplitude factor): the processor's gain of the swath and
-    polarisation (aux_pp1: read_aux_pp1's dict) over the square root of the swath's PRF, over the geometric mean of
+    polarization (aux_pp1: read_aux_pp1's dict) over the square root of the swath's PRF, over the geometric mean of
     the same over the mode's swaths and the two like polarisations. The gain's square holds the PRF, since ESA's
     azimuth compression is normalized per pulse, and a level of the mode that is not ours to take (the gains of EW
     sit 2 to 3 dB above those of IW after the PRF on every mission); what is left is the beam's and the
@@ -609,11 +609,11 @@ def beam_gain(aux_pp1, swath, polarisation):
     g = aux_pp1['gain']
     if swath not in SWATH_PRF:
         raise ValueError(f'beam_gain is for the IW and EW swaths, not {swath!r}')
-    if (swath, polarisation) not in g:
-        raise ValueError(f'the AUX_PP1 product has no gain for {(swath, polarisation)}')
+    if (swath, polarization) not in g:
+        raise ValueError(f'the AUX_PP1 product has no gain for {(swath, polarization)}')
     rel = lambda s_, p_: g[(s_, p_)] / np.sqrt(SWATH_PRF[s_])
     ref = [np.log(rel(s_, p_)) for s_ in SWATH_PRF if s_[:2] == swath[:2] for p_ in ('HH', 'VV') if (s_, p_) in g]
-    return float(rel(swath, polarisation) / np.exp(np.mean(ref))) if ref else 1.0
+    return float(rel(swath, polarization) / np.exp(np.mean(ref))) if ref else 1.0
 
 
 # The nadir from which the elevation angle into AUX_CAL's patterns is counted where no AUX_PP1 says (its
@@ -935,7 +935,7 @@ def receiver_gain(coefficients, swst, pulse_length, n, fs):
     return 10.0 ** ((trend + over) / 20.0)
 
 
-def range_gain(meta, points, aux_cal, aux_ins, polarisation, *, reference_range=800e3, spreading=True, height=None, nadir=None):
+def range_gain(meta, points, aux_cal, aux_ins, polarization, *, reference_range=800e3, spreading=True, height=None, nadir=None):
     """ESA's range-dependent gain correction at points [..., 3] (local frame) of a burst (Level 1 Detailed Algorithm
     Definition, 6.1.2, 9.5, 9.6): the reciprocal of the complex elevation antenna pattern with the square root taken
     of its modulus only, the pattern (aux_cal: read_aux_cal's dict or a path) at the look angle from nadir in the
@@ -956,7 +956,7 @@ def range_gain(meta, points, aux_cal, aux_ins, polarisation, *, reference_range=
     from .raw import zero_doppler_points
     cal = read_aux_cal(aux_cal) if not isinstance(aux_cal, dict) else aux_cal
     ins = read_aux_ins(aux_ins) if not isinstance(aux_ins, dict) else aux_ins
-    key = (meta['burst']['name'], str(polarisation).upper())
+    key = (meta['burst']['name'], str(polarization).upper())
     if key not in cal:
         raise ValueError(f'the AUX_CAL product has no elevation pattern for {key}')
     ang, val = cal[key]

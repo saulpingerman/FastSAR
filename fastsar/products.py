@@ -8,7 +8,8 @@ longitude of pixels, map-projected GeoTIFF and SICD output.
 
     out = fastsar.form_cphd('scene_CPHD.cphd')                # from form_cphd's output:
     lat, lon, h = products.geolocate(out, i, j, height=0.0)   # where pixels (i, j) are on the ground
-    i, j = products.locate(out, lat, lon, h)                  # and where ground points appear in the image
+    i, j = products.locate(out, lat, lon, h)                  # and where ground points appear in the image (h: m above
+                                                              # the ellipsoid; without it, points of the image plane)
     products.write_geotiff('pow.tif', **products.geocode_image(out, products.multilook(out['image'], 2, 2)))
     products.write_sicd('out.nitf', out)                      # complex image with its geometry
     dem = products.read_dem('dem.tif', offset=geoid)          # terrain for geolocate and geocode_image (height=dem)
@@ -39,6 +40,11 @@ __all__ = ['multilook', 'interferogram', 'coherence', 'pauli', 'to_db', 'project
 
 def multilook(img, la=1, lr=1):
     """Power |img|^2 averaged over la x lr pixel boxes (axis 0, axis 1) and decimated by them."""
+    n = np.shape(img)
+    if len(n) != 2 or not all(np.ndim(v) == 0 and v == int(v) and 1 <= v <= m for v, m in zip((la, lr), n)):
+        raise ValueError(f'multilook: la and lr must be whole numbers of looks from 1 to the pixels of their axis, got {la!r} and '
+                         f'{lr!r} for an image {n}')
+    la, lr = int(la), int(lr)
     p = np.abs(np.asarray(img)) ** 2
     nx, ny = (p.shape[0] // la) * la, (p.shape[1] // lr) * lr
     return p[:nx, :ny].reshape(nx // la, la, ny // lr, lr).mean((1, 3))
@@ -166,20 +172,34 @@ def write_geotiff(path, data, transform, crs='EPSG:4326', nodata=np.nan):
         dst.write(data)
 
 
-def write_sicd(path, img, template=None, transpose=None):
+def write_sicd(path, img, template=None, transpose=None, *, radiometric='auto'):
     """Write a complex image as a SICD (a NITF 2.1 file with the image as 32-bit floating point I and Q).
 
     write_sicd(path, out): form_cphd's output, with metadata built from it (sicd_meta).
     write_sicd(path, img, template): img formed on the grid of the template SICD (path, .xml, or SICD metadata;
-    read_cphd(..., sicd=template)), with the template's metadata; transpose as meta['sicd_transpose'] (default:
-    when the template's rows run along range). ImageFormAlgo becomes OTHER and Grid.Type PLANE: the pixels are
-    backprojection's on the template's image plane, which carry each scatterer's phase.
+    read_cphd(..., sicd=template)) from the pulses and the band its image was formed from; transpose as
+    meta['sicd_transpose'] (default: when the template's rows run along range). The file takes from the template what
+    holds for any image of the collection on that grid, and not what describes the template's own pixels
+    (_for_our_pixels lists both): it carries no Radiometric block, whose factors belong to the template's pixels, and a
+    FastSARWarning says so where the template has one. radiometric: a calibration of img, as fastsar.rgiqe.calibration
+    gives it, written as that block; 'template': the template's own block, for an image scaled to the template's pixels
+    or a block set there by the caller; None: no block, and no warning.
+    ImageFormAlgo becomes OTHER and Grid.Type PLANE: the pixels are backprojection's on the template's image plane
+    (the grid read_cphd gives), which carry each scatterer's phase. A range and zero-Doppler template (RGZERO) is
+    no plane, and img lies on its pixels where it was backprojected onto io.sicd_points: its grid type and the RMA
+    block that places its pixels are kept. An image backprojected onto io.sicd_points of a polar-format template
+    (RGAZIM), whose pixels lie off the plane toward the corners (6 m on a 4 km spotlight), is not described by PLANE.
 
     -> the metadata written (io.SICDMetadata, see sicd_meta)."""
     from . import _nitf, _sicdxml
     if template is None:
+        if radiometric != 'auto':
+            raise ValueError("write_sicd: radiometric= goes with a template; a product's own calibration is out['radiometric']")
         sm, a = sicd_meta(img)
     else:
+        if not (radiometric is None or isinstance(radiometric, dict) or radiometric in ('auto', 'template')):
+            raise ValueError("write_sicd: radiometric must be 'auto', None, 'template' or a calibration (the dict of fastsar.rgiqe.calibration), "
+                             f'not {type(radiometric).__name__} {radiometric!r:.60}')
         sm = _sicdxml.require(_sicdxml.read(template, core=True), 'ImageFormation', 'ImageData/PixelType').copy()
         rows, cols = int(sm.ImageData.NumRows), int(sm.ImageData.NumCols)
         a = np.asarray(img)
@@ -198,16 +218,68 @@ def write_sicd(path, img, template=None, transpose=None):
         a = a.T if transpose else a
         if a.shape != (rows, cols):
             raise ValueError(f'image {a.shape} does not match the template grid {(rows, cols)}')
-        sm.ImageFormation.ImageFormAlgo = 'OTHER'
-        sm.PFA = None
-        sm.Grid.Type = 'PLANE'          # pixels on a plane, linear in its coordinates: the grid backprojection used
-        sm.ImageData.PixelType = 'RE32F_IM32F'
+        if radiometric == 'auto':
+            radiometric = None
+            if sm.Radiometric is not None:
+                _warnings.warn("write_sicd: the template's Radiometric block belongs to its own pixels and is left out. If it holds "
+                               "for this image, or is a calibration of your own, pass radiometric='template'; radiometric= also "
+                               'takes a calibration (fastsar.rgiqe.calibration), and None leaves the block out without this warning')
+        _for_our_pixels(sm, radiometric)
+        _valid_data(sm, None, a)
+        _sicdxml.carrier(sm)
     corners = sm.GeoData.ImageCorners
     if corners is None:
         _sicdxml.derive_corners(sm)
         corners = sm.GeoData.ImageCorners
     _nitf.write_sicd(path, a, sm.to_xml_bytes(), corners=corners.get_array(), spec=_sicdxml.specification(sm))
     return sm
+
+
+def _for_our_pixels(sm, radiometric=None):
+    """A template SICD's metadata, in place, for an image FastSAR formed on its grid. Block by block:
+
+    - Kept, since they describe the collection and the grid: CollectionInfo, GeoData (without ValidData), Timeline,
+      Position, RadarCollection, SCPCOA, Antenna, ErrorStatistics and MatchInfo; ImageData's size and place in the
+      full image; Grid's plane, vectors, spacings, TimeCOAPoly, Sgn and KCtr; ImageFormation's channel, polarization,
+      times and frequencies. ImpRespBW and ImpRespWid, which a SICD must state, stay the template's: they hold for an
+      image of the same pulses and band with the same weighting.
+    - Dropped, since they describe the template's pixels: Radiometric (unless asked for: write_sicd's radiometric);
+      Grid's WgtType and WgtFunct; ImageData.AmpTable; ImageData.ValidData and GeoData.ValidData (set again where img has
+      pixels that are exactly 0); ImageCreation's Site and Profile; ImageFormation's Processing steps and
+      PolarizationCalibration; PFA and RgAzComp, and RMA but for an RGZERO grid, whose pixels it places.
+    - Set: PixelType, Grid.Type and ImageFormAlgo (write_sicd); ImageCreation's application and date; the place
+      of the spectrum, DeltaKCOAPoly, DeltaK1 and DeltaK2, to that of backprojection's image, which keeps the phase of each
+      scatterer's range (_sicdxml.carrier); the beam compensations and autofocus to NO."""
+    from datetime import datetime, timezone
+    from . import __version__, _sicdxml
+    if radiometric != 'template':
+        sm.Radiometric = None
+        if radiometric is not None:
+            _sicdxml.insert(sm.element, _sicdxml.radiometric(radiometric))
+    rgzero = str(sm.Grid.Type) == 'RGZERO' and sm.RMA is not None
+    sm.PFA = sm.RgAzComp = None
+    if not rgzero:
+        sm.RMA = None
+        sm.Grid.Type = 'PLANE'                       # pixels on a plane, linear in its coordinates
+    for d in (sm.Grid.Row, sm.Grid.Col):
+        d.DeltaKCOAPoly = d.WgtType = d.WgtFunct = None
+        half = 0.5 / float(d.SS)
+        d.DeltaK1, d.DeltaK2 = -half, half           # (write_sicd: _sicdxml.carrier)
+    f = sm.ImageFormation
+    f.ImageFormAlgo = 'RMA' if rgzero else 'OTHER'
+    f.Processing = f.PolarizationCalibration = None
+    for k in ('STBeamComp', 'ImageBeamComp', 'AzAutofocus', 'RgAutofocus'):
+        if getattr(f, k) is not None:
+            setattr(f, k, 'NO')
+    sm.ImageData.PixelType = 'RE32F_IM32F'
+    sm.ImageData.AmpTable = sm.ImageData.ValidData = sm.GeoData.ValidData = None
+    if sm.ImageCreation is not None:
+        c = sm.ImageCreation
+        c.Site = c.Profile = None
+        for k, v in (('Application', f'FastSAR {__version__}'),
+                     ('DateTime', datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ'))):
+            if getattr(c, k) is not None:
+                setattr(c, k, v)
 
 
 def sicd_meta(out):
@@ -239,6 +311,9 @@ def sicd_meta(out):
     from .io import local_to_ecf
     from . import _sicdxml
     from . import __version__
+    if not isinstance(out, dict):
+        raise TypeError(f'a SICD needs the product dict of form_cphd or process_cphd, with its grid and geometry, not {type(out).__name__}: '
+                        'write_sicd(path, out), or write_sicd(path, image, template) for an array on the grid of a template SICD')
     C = 299792458.0
     meta = out['meta']
     from ._xp import host
@@ -363,23 +438,32 @@ def _valid_data(sm, out, a):
     hull of the pixels that are not exactly 0 (sidd._hull, clockwise from the vertex of least row, then least
     column), its geographic vertices at the scene center point's height. A collection whose samples hold less slant
     range than the grid (the 2022 Capella dynamic stripmap: 1.3 km of the vendor's 2.4 km) leaves the pixels beyond
-    them 0, and so does a quality area (process_cphd's area other than 'tasked'). Nothing where fewer than a
-    thousandth of the pixels are 0, nor where all are."""
+    them 0, and so does a quality area (process_cphd's area other than 'tasked'). Where fewer than a thousandth of the
+    pixels are 0 nothing, or, for a chip of a larger image, the chip (a file without the element is valid all over the full
+    image); nothing where all are 0."""
     from . import _sicdxml
     from .sidd import _hull
     v = np.asarray(a) != 0
-    if not v.any() or np.count_nonzero(~v) < 1e-3 * v.size:     # (a few stray zeros are not a region left empty)
+    if not v.any():
+        return
+    if np.count_nonzero(~v) < 1e-3 * v.size:                    # (a few stray zeros are not a region left empty)
+        full = sm.ImageData.FullImage
+        n0, n1 = v.shape
+        if full is not None and (int(full.NumRows), int(full.NumCols)) != (n0, n1):
+            _sicdxml.valid_data(sm, [(0, 0), (0, n1 - 1), (n0 - 1, n1 - 1), (n0 - 1, 0)])
         return
     _sicdxml.valid_data(sm, _hull(v))
 
 
 def _plane(out):
-    """Grid center c (local), the grid dict project takes (centered on c) and the antenna phase centers relative to c,
-    of a form_cphd output."""
+    """Grid center c (local), the grid dict project takes (centered on c) and the antenna phase centers of the pulses
+    formed relative to c, of a form_cphd output."""
     nx, ny = np.shape(out['image'])
     e1, e2 = np.asarray(out['e1'], np.float64), np.asarray(out['e2'], np.float64)
     c = np.asarray(out['origin'], np.float64) + nx / 2.0 * out['spx'] * e1 + ny / 2.0 * out['spy'] * e2
     ant = 0.5 * (np.asarray(out['meta']['tx'], np.float64) + np.asarray(out['meta']['rcv'], np.float64)) - c
+    if out.get('pulses') is not None:                   # the aperture formed (form_cphd's aperture=), as sicd_meta takes it
+        ant = ant[int(out['pulses'][0]):int(out['pulses'][1])]
     return c, dict(nx=nx, ny=ny, spx=out['spx'], spy=out['spy'], e1=e1, e2=e2), ant
 
 
@@ -389,67 +473,425 @@ def _llh(x, meta):
 
 
 def _height(height, lat, lon):
-    return np.broadcast_to(height(lat, lon) if callable(height) else height, np.shape(lat)).astype(np.float64)
+    if not callable(height):
+        return np.broadcast_to(height, np.shape(lat)).astype(np.float64)
+    ok = np.isfinite(lat) & np.isfinite(lon)
+    if np.all(ok):
+        return np.broadcast_to(height(lat, lon), np.shape(lat)).astype(np.float64)
+    out = np.full(np.shape(lat), np.nan)                        # a function is asked for places alone (one may index an array)
+    if np.any(ok):
+        out[ok] = height(lat[ok], lon[ok])
+    return out
 
 
-def locate(out, lat, lon, height=0.0):
-    """Fractional pixel coordinates (i, j) [..., 2] at which the ground points (lat, lon in degrees, height above
-    the WGS-84 ellipsoid in m) appear in a form_cphd image (range-Doppler projection onto its plane, layover
-    included)."""
+def locate(out, lat, lon, height=None):
+    """Fractional pixel coordinates (i, j) [..., 2] at which the ground points (lat, lon in degrees) appear in a
+    form_cphd image (range-Doppler projection onto its plane, layover included). height: the points' height above the
+    WGS-84 ellipsoid in m, a number or an array; None: the points of the image plane at that latitude and longitude, so
+    that locate(out, *geolocate(out, i, j)[:2]) is (i, j)."""
     from .io import geodetic_to_ecf, ecf_to_local
     c, grid, ant = _plane(out)
+    if height is None:                                  # where the ellipsoid's normal at (lat, lon) meets the plane
+        lat, lon = np.broadcast_arrays(np.asarray(lat, np.float64), np.asarray(lon, np.float64))
+        a, b = (ecf_to_local(geodetic_to_ecf(lat, lon, np.full(lat.shape, h)), out['meta']) - c for h in (0.0, 1e3))
+        n = np.cross(grid['e1'], grid['e2'])
+        return project(a - (a @ n / ((b - a) @ n))[..., None] * (b - a), ant, **grid)
     lat, lon, h = np.broadcast_arrays(*(np.asarray(v, np.float64) for v in (lat, lon, height)))
     return project(ecf_to_local(geodetic_to_ecf(lat, lon, h), out['meta']) - c, ant, **grid)
+
+
+_H_TOL = 2e-3            # m: a point is on the surface when its height is the surface's to this
 
 
 def geolocate(out, i, j, height=None, iterations=10, tol=1e-4):
     """Latitude, longitude (degrees) and height above the WGS-84 ellipsoid (m) of pixels (i, j) (fractional, any
     shape) of a form_cphd image. height None: the pixel's own position on the image plane. A number, or a function
     dem(lat, lon) -> height (m) of arrays: the point on that surface which appears at the pixel, found on the circle
-    of the pixel's range and Doppler cone angle at the aperture center (the inverse of locate) by Newton iteration
-    on the circle's angle."""
+    of the pixel's range and Doppler cone angle at the aperture center (the inverse of locate).
+
+    The search starts at the image plane: `iterations` Newton steps of at most 100 m along the circle, which settle within
+    `tol` (m) on most scenes; points that need more are followed until they are on the surface to 2 mm, at any height
+    the circle reaches. Where a surface lays over itself several of its points appear at the pixel, and one is returned.
+    NaN, with a FastSARWarning that counts them, where the function gives no height at the point (off a DEM, in a gap of
+    it) and where no point of the surface appears at the pixel: a number that the circle does not reach, or a vertical step
+    of the surface, whose face the pixel shows and the function does not describe. Beside gaps in a DEM the search looks every
+    12 m along the circle, and every 3 m where that has met a known height: an isolated patch of known heights narrower than that
+    can be missed. A surface function is searched from 500 m below the ellipsoid up."""
+    llh, why = _geolocate(out, i, j, height, iterations, tol)
+    if why:
+        _warnings.warn(f'geolocate: {why}')
+    return llh
+
+
+def _geolocate(out, i, j, height, iterations=10, tol=1e-4):
+    """geolocate's result, and what to say of its NaN points (None: there is none)."""
     c, grid, ant = _plane(out)
     i, j = np.broadcast_arrays(np.asarray(i, np.float64), np.asarray(j, np.float64))
     p = (c + (i - grid['nx'] / 2.0)[..., None] * grid['spx'] * grid['e1']
          + (j - grid['ny'] / 2.0)[..., None] * grid['spy'] * grid['e2'])
     if height is None:
-        return _llh(p, out['meta'])
+        return _llh(p, out['meta']), None
     a, v = _aperture(ant)
-    a = a + c
+    x, bare, step = _on_surface(p, a + c, v, lambda x: _llh(x, out['meta']), height, iterations, tol)
+    return _llh(x, out['meta']), _nan_note(np.size(i), bare, step, 'the height given is out of reach' if not callable(height) else None)
+
+
+def _nan_note(n, bare, step, why=None):
+    """The words for `bare` points without a height and `step` points without a place on the surface among n, or None."""
+    parts = []
+    if bare:
+        parts.append(f'{bare} where the surface has no height (off a DEM, or in a gap of it)')
+    if step:
+        parts.append(f'{step} where ' + (why or 'no point of the surface appears (the face of a vertical step)'))
+    return f'{bare + step} of {n} points have no position on the surface given and are NaN: ' + ' and '.join(parts) if parts else None
+
+
+def _on_surface(p, a, v, llh, height, iterations=10, tol=1e-4):
+    """The points of a surface that appear at the points p [..., 3] of an image plane: those of the same range and Doppler
+    cone angle from the aperture center a with the direction of flight v (unit), on the circle about the track's line through
+    p. llh(x) -> latitude, longitude, height above the ellipsoid; height: a number (or an array), or a function of latitude
+    and longitude. The one relation between height and place that geolocate, the topographic phase of an interferogram and,
+    in closed form, project use; along it a raised point moves across the line of sight and the track, which is along the
+    line of sight's ground direction at broadside alone. -> (x, NaN where there is none; how many of those have no
+    height; how many no point of the surface)."""
     q = a + ((p - a) @ v)[..., None] * v                       # circle center on the track's line, radius rho
     r = p - q
     rho = np.linalg.norm(r, axis=-1, keepdims=True)
     u = r / rho
     w = np.cross(v, u)
-    x = lambda t: q + rho * (np.cos(t)[..., None] * u + np.sin(t)[..., None] * w)
 
-    def f(t):
-        la, lo, h = _llh(x(t), out['meta'])
-        return h - _height(height, la, lo), h
-    t, dt = np.zeros(i.shape), 1e-6
-    for _ in range(iterations):
+    def circle(q, rho, u, w, height):
+        x = lambda t: q + rho * (np.cos(t)[..., None] * u + np.sin(t)[..., None] * w)
+
+        def f(t):
+            la, lo, h = llh(x(t))
+            return h - _height(height, la, lo), h
+        return x, f
+
+    x, f = circle(q, rho, u, w, height)
+    t = _newton(f, rho[..., 0], np.zeros(p.shape[:-1]), int(iterations), tol)
+    v, hp = f(t)
+    off = ~(np.abs(v) <= _H_TOL)
+    if not off.any():
+        return x(t), 0, 0
+    # the points not there yet, on their own
+    fixed = not callable(height)
+    hs = np.broadcast_to(np.asarray(height, np.float64), p.shape[:-1])[off] if fixed else height
+    qo, rh, uo, wo = q[off], rho[off], u[off], w[off]
+    if fixed:
+        # the height along the circle climbs from its lowest point to its highest: one crossing on the pixel's side
+        up = _up_at(llh, x(np.zeros(p.shape[:-1]))[off])
+        top = np.arctan2(np.einsum('ij,ij->i', wo, up), np.einsum('ij,ij->i', uo, up))
+        lo, hi = (np.where(top >= 0, top - np.pi, top), np.where(top >= 0, top, top + np.pi))
+        _, fo = circle(qo, rh, uo, wo, hs)
+        s = _crossing(lambda s: fo(s)[0], lo, hi, np.zeros(lo.shape))
+        bare = np.isnan(hs)
+    else:
+        s, bare = _settle(lambda k, s: circle(qo[k], rh[k], uo[k], wo[k], hs)[1](s), rh[:, 0], t[off], v[off], hp[off],
+                          where=(lambda k, s: llh(circle(qo[k], rh[k], uo[k], wo[k], hs)[0](s)), height))
+    t = np.array(t)
+    t[off] = s
+    none = ~np.isfinite(s)
+    return x(t), int(np.count_nonzero(none & bare)), int(np.count_nonzero(none & ~bare))
+
+
+def _up_at(llh, x):
+    """Unit vectors [n, 3] along which the height above the ellipsoid climbs at the points x, by differences."""
+    d = np.stack([llh(x + 10.0 * e)[2] - llh(x - 10.0 * e)[2] for e in np.eye(3)], -1)
+    return d / np.linalg.norm(d, axis=-1, keepdims=True)
+
+
+def _newton(f, rho, t, steps, tol):
+    """At most `steps` Newton steps from the angles t on circles of radius rho (m) toward the zero of f(t)[0], the height above
+    a surface; f(t)[1] is the height itself. Ends where every step is under tol (m)."""
+    dt = 1e-6
+    for _ in range(steps):
         (f0, h0), (f1, h1) = f(t), f(t + dt)
         # where the terrain's slope along the circle cancels the circle's own climb (steep walls facing the radar,
         # layover), Newton's derivative vanishes: step with the climb alone there, at most 100 m along the circle
         d, g = (f1 - f0) / dt, (h1 - h0) / dt
         d = np.where(np.isfinite(d) & (np.abs(d) > 0.1 * np.abs(g)), d, g)
-        step = np.clip(f0 / d, -100.0 / rho[..., 0], 100.0 / rho[..., 0])
+        step = np.clip(f0 / d, -100.0 / rho, 100.0 / rho)
         t = t - step
-        if np.max(np.abs(step) * rho[..., 0]) < tol:
+        if np.max(np.abs(step) * rho) < tol:
             break
-    return _llh(x(t), out['meta'])
+    return t
+
+
+def _settle(f, rho, t, v, h, before=None, where=None):
+    """The surface points on circles [n] that a first search has not reached. f(k, t): (height above the surface, height) of
+    the points k at their angles t; t, v, h [n]: where the search stands and the two heights there; before: t and v of its
+    last step but one, if it has them; where: (place(k, t) -> latitude, longitude and height, dem(lat, lon)), or None where the
+    surface is one height a point. For those that stand over the surface secant steps, one evaluation each, in which a place
+    without a height counts as as high as the surface where the point last met it; then, for every point left and each on its
+    own, _scan over the heights the surface has, between the heights that its own way over the ground has
+    under it (_ground). -> (t [n], NaN where
+    the surface has no point; whether the point has no height at its place on the image plane [n])."""
+    n = len(rho)
+    t, bare = np.where(np.isfinite(t), t, 0.0), ~np.isfinite(v)
+    k = np.flatnonzero(~bare)
+    r, t1, v1, g, done = rho[k], t[k], v[k], (h - v)[k], np.zeros(n, bool)
+    a, b = (np.full(len(k), np.nan),) * 2 if before is None else (before[0][k], before[1][k])
+    known = g                                                   # the surface's height where the points last met it
+    for _ in range(10):
+        if not len(k):
+            break
+        with np.errstate(divide='ignore', invalid='ignore'):
+            d = -v1 * (t1 - a) / (v1 - b)
+        d = np.clip(np.where(np.isfinite(d), d, np.where(v1 > 0, 5.0, -5.0) / r), -300.0 / r, 300.0 / r)
+        a, b, t1 = t1, v1, t1 + d
+        z, hk = f(k, t1)
+        ok = np.isfinite(z)
+        g = np.where(ok, hk - z, g)
+        v1 = np.where(ok, z, hk - g)
+        end = np.abs(v1) <= _H_TOL
+        t[k[ok & end]], done[k[ok & end]] = t1[ok & end], True
+        m = ~end
+        k, r, g, a, b, t1, v1 = k[m], r[m], g[m], a[m], b[m], t1[m], v1[m]
+    t[~done] = np.nan
+    left = np.flatnonzero(~done & (~bare if where is None else True))
+    known = np.append(known, g)
+    if not len(left):
+        return t, bare
+    # each point's whole way over the heights there are on Earth (and beyond, for a surface that is): the answer does not depend
+    # on the heights that the other points of the call have met
+    lo, hi = (known.min(), known.max()) if len(known) else (0.0, 0.0)
+    full = (lo - 5000.0 if lo < -500.0 else -500.0, hi + 5000.0 if hi > 9000.0 else 9000.0)
+    hgt = (lambda k, s: f(k, s)[1]) if where is None else (lambda k, s: where[0](k, s)[2])
+    way = _way(hgt, left, rho[left])
+    a, b = way(full[0]), way(full[1])
+    if where is not None:
+        under = _ground(where, left, a, b)
+        pad = 30.0 + (2.0 * under.step if under.coarse else 0.0)         # (a summit stands above the lattice's highest sample)
+        for _ in range(3):                          # then between the heights that its own way has under it, and once more
+            lo, hi = under(a, b)
+            m = np.isfinite(lo)
+            left, lo, hi = left[m], np.maximum(lo[m] - pad, full[0]), np.minimum(hi[m] + pad, full[1])
+            if not len(left):
+                return t, bare
+            under, way = under.of(m), way.of(m)
+            a, b = way(lo), way(hi)
+    t[left] = _scan(f, left, rho[left], a, b)
+    return t, bare
+
+
+class _way:
+    """The heights along the circles k, h(k, t) = c + A cos t + B sin t to some metres (the ellipsoid's curve aside), as a function
+    of a height (one, or one a circle) -> the angle at which each circle passes it on the pixel's side of its lowest and
+    highest points, or the angle of that point where the circle does not reach it. of(m): the same for the circles m alone."""
+
+    def __init__(self, h, k, rho):
+        e = np.full(len(k), 1e-3)
+        h0, h1, h2 = h(k, 0.0 * e), h(k, e), h(k, -e)
+        B, A = (h1 - h2) / (2 * np.sin(e)), (h1 + h2 - 2 * h0) / (2 * (np.cos(e) - 1))
+        top = np.arctan2(B, A)
+        self.h, self.v = h, (k, h0, A, B, top, np.maximum(np.hypot(A, B), 1e-9), np.where(top >= 0, -1.0, 1.0))
+
+    def of(self, m):
+        w = object.__new__(_way)
+        w.h, w.v = self.h, tuple(v[m] for v in self.v)
+        return w
+
+    def __call__(self, want):
+        k, h0, A, B, top, size, side = self.v
+        t, miss = np.zeros(len(k)), want - h0
+        for _ in range(3):                                      # (the curve of the ellipsoid put right)
+            t = top + side * np.arccos(np.clip((A * np.cos(t) + B * np.sin(t) + miss) / size, -1.0, 1.0))
+            t = np.clip(t, -0.7, 0.7)
+            miss = want - self.h(k, t)
+        return t
+
+
+class _ground:
+    """The heights of a surface under the ways of the circles k over the ground between their angles a and b: looked up once, on a
+    lattice of 8 m that lies along the ways. (a, b) -> the least and the greatest height beside the way of each circle between
+    these angles, NaN where there is none; of(m): the same for the circles m alone. Where the lattice would be larger than the
+    points' own samples it is made coarser, and gives the heights of the whole lattice to all."""
+
+    def __init__(self, where, k, a, b, step=8.0):
+        self.place, dem = where
+        self.k = k
+        at = self._at(a, b)
+        m = 6371e3 * np.pi / 180.0
+        lat, lon = float(np.mean(at[0][0])), float(at[0][1][0])
+        mx = m * max(np.cos(np.radians(lat)), 1e-3)
+        x, y = (np.stack(v) for v in zip(*((((lo - lon + 180.0) % 360.0 - 180.0) * mx, (la - lat) * m) for la, lo in at)))
+        d = np.array([np.median(x[-1] - x[0]), np.median(y[-1] - y[0])])
+        d = d / np.linalg.norm(d) if np.linalg.norm(d) > 0 else np.array([1.0, 0.0])
+        self.frame = lat, lon, m, mx, d
+        p, q, self.coarse = x * d[0] + y * d[1], y * d[0] - x * d[1], False
+        while (np.ptp(p) / step + 4) * (np.ptp(q) / step + 4) > 64 * len(k) + 1000000:
+            step, self.coarse = 2 * step, True
+        p0, q0 = np.floor(p.min() / step) - 1, np.floor(q.min() / step) - 1
+        n0, n1 = int(np.ceil(p.max() / step) + 2 - p0), int(np.ceil(q.max() / step) + 2 - q0)
+        i, j = (np.arange(n0) + p0)[:, None] * step, (np.arange(n1) + q0) * step
+        h = _height(dem, np.clip(lat + (i * d[1] + j * d[0]) / m, -90.0, 90.0).ravel(), ((lon + (i * d[0] - j * d[1]) / mx + 180.0) % 360.0 - 180.0).ravel())
+        self.step, self.origin, self.shape = step, (p0, q0), (n0, n1)
+        ok = np.isfinite(h)
+        self.whole = (float(h[ok].min()), float(h[ok].max())) if ok.any() else (np.nan, np.nan)
+        # the greatest height, and the greatest of the heights' negatives, over 1, 2, 4, ... of the lattice's lines along the ways
+        self.levels = [np.where(ok, np.stack([h, -h]), -np.inf).reshape(2, n0, n1).astype(np.float32)]
+
+    def _at(self, a, b):
+        """Latitude and longitude at points of the ways: the ends, and three between (near the horizontal a way turns back)."""
+        return [self.place(self.k, a + (b - a) * u)[:2] for u in (0.0, 0.25, 0.5, 0.75, 1.0)]
+
+    def of(self, m):
+        g = object.__new__(_ground)
+        g.__dict__.update(self.__dict__, k=self.k[m])
+        return g
+
+    def __call__(self, a, b):
+        if self.coarse or not np.isfinite(self.whole[0]):
+            return tuple(np.full(len(self.k), v) for v in self.whole)
+        lat, lon, m, mx, d = self.frame
+        x, y = (np.stack(v) for v in zip(*((((lo - lon + 180.0) % 360.0 - 180.0) * mx, (la - lat) * m) for la, lo in self._at(a, b))))
+        p, q = (x * d[0] + y * d[1]) / self.step - self.origin[0], (y * d[0] - x * d[1]) / self.step - self.origin[1]
+        n0, n1 = self.shape
+        cut = lambda v, n: np.clip(v, 0, n - 1).astype(np.int64)
+        i0, i1, j0, j1 = cut(np.floor(p.min(0)) - 1, n0), cut(np.ceil(p.max(0)) + 1, n0), cut(np.floor(q.min(0)) - 1, n1), cut(np.ceil(q.max(0)) + 1, n1)
+        level = np.floor(np.log2(i1 - i0 + 1)).astype(np.int64)
+        while len(self.levels) <= int(level.max()):
+            v, w = self.levels[-1], 1 << (len(self.levels) - 1)
+            u = v.copy()
+            np.maximum(v[:, :-w], v[:, w:], out=u[:, :-w])
+            self.levels.append(u)
+        best = np.full((2, len(self.k)), -np.inf, np.float32)
+        for l in np.unique(level):
+            g = np.flatnonzero(level == l)
+            for r in range(int((j1[g] - j0[g]).max()) + 1):     # line by line across the way, few
+                j = np.minimum(j0[g] + r, j1[g])
+                for i in (i0[g], i1[g] + 1 - (1 << int(l))):
+                    best[:, g] = np.maximum(best[:, g], self.levels[l][:, i, j])
+        hi, lo = best[0].astype(np.float64), -best[1].astype(np.float64)
+        none = ~np.isfinite(hi)
+        return np.where(none, np.nan, lo), np.where(none, np.nan, hi)
+
+
+def _look(f, k, rho, a, b, step):
+    """The surface on the circles k between their angles a and b, at every `step` metres (at whole multiples of it from the image
+    plane's point, so that a point's samples are its own): where the height above it changes sign between two samples, nearest to
+    the image plane first. -> t (NaN: none), the angle of the sample closest to the surface and its distance from it (m; inf
+    where no sample has a height)."""
+    lo, hi = np.minimum(a, b) * rho / step, np.maximum(a, b) * rho / step
+    n0, n1 = np.floor(lo).astype(np.int64), np.ceil(hi).astype(np.int64)
+    m = int((n1 - n0).max()) + 1
+    t = (n0[:, None] + np.arange(m)) * (step / rho)[:, None]
+    z = np.full(t.shape, np.nan)
+    own = np.arange(m) <= (n1 - n0)[:, None]
+    z[own] = f(np.repeat(k, (n1 - n0) + 1), t[own])[0]
+    out, i = np.full(len(k), np.nan), np.arange(len(k))
+    far = np.where(np.sign(z[:, 1:]) * np.sign(z[:, :-1]) <= 0, np.minimum(np.abs(t[:, 1:]), np.abs(t[:, :-1])), np.inf)
+    for _ in range(4):
+        c = np.argmin(far, 1)
+        q = np.flatnonzero(np.isfinite(far[i, c]) & np.isnan(out))
+        if not len(q):
+            break
+        c = c[q]
+        out[q] = _crossing(lambda s: f(k[q], s)[0], t[q, c], t[q, c + 1], 0.5 * (t[q, c] + t[q, c + 1]))
+        far[q, c] = np.inf
+    near = np.where(np.isfinite(z), np.abs(z), np.inf)
+    c = np.argmin(near, 1)
+    return out, t[i, c], near[i, c]
+
+
+def _blocks(n, size=2000000):
+    """Slices of points in their order, each of about `size` samples in all: n samples a point, the longest first."""
+    order = np.argsort(-n, kind='stable')
+    at = 0
+    while at < len(order):
+        k = max(1, int(size // max(int(n[order[at]]), 1)))
+        yield order[at:at + k]
+        at += k
+
+
+def _scan(f, k, rho, a, b):
+    """The surface's points on the circles k between the angles a and b, looked for (_look) at every 12 m; where no two neighbors
+    tell (the surface has gaps), at every 3 m, then at every 1.5 m about the sample closest to the surface, and from the closest of
+    those by secant steps. -> t, NaN where the surface is not met."""
+    out, at, near = np.full(len(k), np.nan), np.zeros(len(k)), np.full(len(k), np.inf)
+    length = np.abs(b - a) * rho
+    for step in (12.0, 3.0):
+        m = np.flatnonzero(np.isnan(out) & (np.isfinite(near) | (step == 12.0)))
+        for q in _blocks(length[m] / step + 2):
+            q = m[q]
+            out[q], at[q], near[q] = _look(f, k[q], rho[q], a[q], b[q], step)
+    m = np.flatnonzero(np.isnan(out) & np.isfinite(near))
+    for q in _blocks((6.0 + 4.0 * near[m]) / 1.5 + 2) if len(m) else ():
+        q = m[q]
+        w = (3.0 + 2.0 * near[q]) / rho[q]
+        out[q], t1, _ = _look(f, k[q], rho[q], at[q] - w, at[q] + w, 1.5)
+        l = np.isnan(out[q])
+        q, t1 = q[l], t1[l]
+        if not len(q):
+            continue
+        dt = 0.05 / rho[q]
+        for _ in range(8):                                                 # the slope from whichever side has a height
+            z, z1, z0 = f(k[q], t1)[0], f(k[q], t1 + dt)[0], f(k[q], t1 - dt)[0]
+            with np.errstate(divide='ignore', invalid='ignore'):
+                d = np.clip(z / np.where(np.isfinite(z1), z1 - z, z - z0) * dt, -3.0 / rho[q], 3.0 / rho[q])
+            t1 = np.where((np.abs(z) <= _H_TOL) | ~np.isfinite(d), t1, t1 - d)
+        out[q] = np.where(np.abs(f(k[q], t1)[0]) <= _H_TOL, t1, np.nan)
+    return out
+
+
+def _crossing(f, lo, hi, t):
+    """The zero of f [n] between lo and hi, where it changes sign once: secant steps kept inside the bracket, halved where
+    they stall. NaN where f has one sign at both ends or its value at the end is not on the surface (a step)."""
+    flo, fhi = f(lo), f(hi)
+    none = ~(np.sign(flo) * np.sign(fhi) <= 0)
+    lo, hi, t = np.array(lo, np.float64), np.array(hi, np.float64), np.array(t, np.float64)
+    ft = f(t)
+    for k in range(200):
+        left = np.sign(ft) == np.sign(flo)
+        lo, flo, hi, fhi = np.where(left, t, lo), np.where(left, ft, flo), np.where(left, hi, t), np.where(left, fhi, ft)
+        with np.errstate(divide='ignore', invalid='ignore'):
+            s = lo - flo * (hi - lo) / (fhi - flo)
+        mid = 0.5 * (lo + hi)
+        s = np.where(np.isfinite(s) & (s > lo) & (s < hi) & (k % 3 != 2), s, mid)
+        done = (np.abs(ft) <= 1e-6) | (hi - lo <= 1e-15 * np.maximum(np.abs(mid), 1e-3)) | none
+        if done.all():
+            break
+        t = np.where(done, t, s)
+        ft = np.where(done, ft, f(t))
+    return np.where(none | ~(np.abs(ft) <= _H_TOL), np.nan, t)
 
 
 def _utm(lat, lon):
     return f'EPSG:{(32600 if lat >= 0 else 32700) + int((lon + 180) // 6) % 60 + 1}'
 
 
-def geocode_image(out, data=None, *, spacing=None, crs=None, height=None, order=1):
+def _looks(shape, got, looks):
+    """The integer look factors (la, lr) between an image of `shape` and data of shape `got` multilooked from it."""
+    if len(got) != 2 or not all(0 < m <= n for n, m in zip(shape, got)):
+        raise ValueError(f'geocode_image: data of shape {tuple(got)} is not on the image grid {tuple(shape)} nor multilooked from it')
+    if looks is not None:
+        try:
+            la, lr = (int(v) for v in looks)
+            fits = (la, lr) == tuple(looks) and la > 0 and lr > 0 and (shape[0] // la, shape[1] // lr) == tuple(got)
+        except (TypeError, ValueError):
+            fits = False
+        if not fits:
+            raise ValueError(f'geocode_image: looks={looks!r} does not take an image of {tuple(shape)} pixels to data of shape {tuple(got)} '
+                             '(looks: the whole factors (la, lr) given to multilook)')
+        return la, lr
+    big = tuple(n // m for n, m in zip(shape, got))
+    small = tuple(n // (m + 1) + 1 for n, m in zip(shape, got))
+    if small != big:
+        _warnings.warn(f'geocode_image: data of shape {tuple(got)} from an image of {tuple(shape)} pixels fits {small[0]} to {big[0]} by '
+                       f'{small[1]} to {big[1]} looks; {big[0]} by {big[1]} are taken, and with other factors the map is stretched by up to '
+                       f'{100 * max(b / s - 1 for b, s in zip(big, small)):.0f}%. Give looks=(la, lr)')
+    return big
+
+
+def geocode_image(out, data=None, *, spacing=None, crs=None, height=None, order=1, looks=None):
     """Resample a form_cphd image, or data derived from it, onto a north-up map grid with terrain correction.
 
     data: an array on the image grid [nx, ny] (default |image|), or multilooked from it by integer factors
     (multilook(img, la, lr): its pixel (k, l) is the mean over pixels k la .. k la + la - 1 and l lr ...); real or
-    complex. crs: the map's coordinate reference system, default the UTM zone of the scene center; 'EPSG:4326' for
+    complex. looks: those factors (la, lr); without them they are taken from the shapes, which leave them open beyond
+    about the square root of the image's pixels on an axis (1,000 pixels in 25 rows are 39 looks or 40): the
+    largest that fit are then taken, with a FastSARWarning. crs: the map's coordinate reference system, default the UTM zone of the scene center; 'EPSG:4326' for
     longitude and latitude. spacing: the map's pixel size in crs units, one number or (x, y); default the data's
     coarser pixel spacing (for EPSG:4326 converted to degrees of longitude and latitude at the scene). height:
     the surface (m above the WGS-84 ellipsoid) the map lies on: a number, a function dem(lat, lon) -> height
@@ -461,7 +903,7 @@ def geocode_image(out, data=None, *, spacing=None, crs=None, height=None, order=
     pixel corners), crs), the arguments of write_geotiff."""
     img = np.abs(out['image']) if data is None else np.asarray(data)
     nx, ny = np.shape(out['image'])
-    l1, l2 = nx // img.shape[0], ny // img.shape[1]
+    l1, l2 = _looks((nx, ny), img.shape, looks)
     if height is None:
         height = float(geolocate(out, nx / 2.0, ny / 2.0)[2])
     lat0, lon0, _ = (float(v) for v in geolocate(out, nx / 2.0, ny / 2.0))
@@ -478,7 +920,10 @@ def geocode_image(out, data=None, *, spacing=None, crs=None, height=None, order=
     a, b = np.linspace(-0.5, nx - 0.5, 33), np.linspace(-0.5, ny - 0.5, 33)
     I = np.concatenate([a, np.full(33, nx - 0.5), a, np.full(33, -0.5)])
     J = np.concatenate([np.full(33, -0.5), b, np.full(33, ny - 0.5), b])
-    ll = [geolocate(out, I, J), geolocate(out, I, J, height=height)]
+    ll = [geolocate(out, I, J), _geolocate(out, I, J, height)[0]]
+    if callable(height):                                           # relief inside the image can reach past its edges' map
+        k = np.meshgrid(a, b, indexing='ij')
+        ll.append([v.ravel() for v in _geolocate(out, *k, height)[0]])
     xs, ys = (np.concatenate(v) for v in zip(*(fwd(g[1], g[0]) for g in ll)))
     ok = np.isfinite(xs) & np.isfinite(ys)                         # edge pixels off the DEM (NaN) do not set the extent
     xs, ys = xs[ok], ys[ok]

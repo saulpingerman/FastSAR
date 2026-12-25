@@ -202,7 +202,8 @@ def form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spac
     reader_options: a dict of further keyword arguments for the reader of this file type (io.read_collection), such as
         pulses=(first, last) or polarization for the raw-data readers, or ref_freq for a CPHD 0.3 file with
         RefFreqIndex set (io.read_cphd).
-    axes: 'track' (e1 along the track, e2 across it) or, for a spotlight, 'los': e2 along the line of sight from the
+    axes: 'track' (e1 the direction of flight, e2 to its left: toward a radar that looks right, away from one that
+        looks left) or, for a spotlight, 'los': e2 along the line of sight from the
         mid-aperture antenna position to the scene center, projected on the ground and pointing away from the radar,
         e1 = e2 x up across it (the axes fastsar.planes resamples from, and the ones on which range runs along a
         grid axis whatever the squint); extent is then (across, along) the line of sight. 'auto': 'los' for a
@@ -251,8 +252,11 @@ def _form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spa
                azimuth_window=None, band=None, grid=None, shift=None, range_gate='auto', pmax='auto', _plan=None):
     """form_cphd's work. _plan: a caller's own grid (process_cphd, stack.process_stack): a function of the
     collection's geometry returning a dict of the grid's settings, or None."""
-    from .api import ImageFormer, _backend, _beyond_is_cut, _pmax_arg, _plans_note
+    from .api import ImageFormer, _backend, _beyond_is_cut, _check_flag, _pmax_arg, _plans_note
     from . import patches
+    window = _check_flag('window', window, "Taylor windows, a Hann window along a moving beam's track", 'none')
+    autofocus = _check_flag('autofocus', autofocus, 'phase gradient autofocus', "none; process_cphd takes 'quadratic', 'pga' "
+                                                                                 'and the others by name')
     pmax = _pmax_arg(pmax)
     if mode not in ('auto', 'spotlight', 'moving'):
         raise ValueError("mode must be 'auto', 'spotlight' or 'moving'")
@@ -357,7 +361,11 @@ def _form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spa
     used = (0, P)
     if not isinstance(aperture, str):                 # the pulses given (a pair on one azimuth interval: fastsar.stack)
         lo_, hi_ = (int(v) for v in aperture)
-        if not spot or not 0 <= lo_ < hi_ - 1 < P:
+        if not spot:
+            raise ValueError(f"aperture={aperture!r}: a selection of pulses is for a spotlight collection. A moving beam forms each pixel "
+                             "from the pulses that see it: give aperture='full' (the same as 'auto' there), and pulses= in "
+                             'reader_options to read a part of the collection')
+        if not 0 <= lo_ < hi_ - 1 < P:
             raise ValueError(f'aperture={aperture!r}: pulses (first, last + 1) of the {P} of a spotlight collection')
         S, ant, srp, ref_r = S[lo_:hi_], ant[lo_:hi_], srp[lo_:hi_], ref_r[lo_:hi_]
         wcen = None if wcen is None else wcen[lo_:hi_]
@@ -459,6 +467,10 @@ def _form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spa
     elif spacing is not None:
         sp_ = np.ravel(np.asarray(spacing, np.float64))
         spx, spy = (float(sp_[0]), float(sp_[0])) if sp_.size == 1 else (float(sp_[0]), float(sp_[1]))
+        rg = C / (2 * bwid * np.cos(graze))
+        if spx > 1.0001 * ares or spy > 1.0001 * rg:
+            notes.append(f'spacing {spx:.3f} x {spy:.3f} m is coarser than the band of the data allows ({ares:.3f} x {rg:.3f} m): '
+                         'the image is aliased')
     elif sm is not None:
         spx, spy = _sicd_spacing(sm)
     else:
@@ -562,6 +574,10 @@ def _form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spa
     held = None
     if wcen is not None:
         held = _range_window(img, wcen, wwid, ant, origin, nx, ny, spx, spy, e1, e2, center_pulse, notes, offset=woff)
+        if held == 0:
+            _warnings.warn(f"the grid misses the scene: every pixel lies beyond the {wwid:.0f} m of slant range that the samples hold "
+                           "about each pulse's reference point, and the image is all zero. Check the grid's latitude, longitude "
+                           'and height (meters above the ellipsoid), or height= and extent=')
     # on a grid: the grid, and what forms the collection again on it displaced (stack.register)
     on_grid = {} if gl is None else dict(grid=gl['grid'], shift=gl['shift'], source=cphd, form_options=dict(
         sicd=sicd, mode=mode, backend=backend, window=window, channel=channel, patch=patch,

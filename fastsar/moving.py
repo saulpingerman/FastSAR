@@ -237,8 +237,9 @@ def antenna_check(cphd, meta, ant, pulses=None, channel=0, half=None):
     ch = int(meta.get('channel_index', channel))
     try:
         par = rgiqe._parameters(m, meta, ch)
-    except (AttributeError, KeyError, IndexError, TypeError, ValueError):    # an antenna block that cannot be read
-        return None, None
+    except (AttributeError, KeyError, IndexError, TypeError, ValueError) as e:
+        return None, None if getattr(m, 'Antenna', None) is None else (
+            f"beam center: the SRPs of the pulses; the file's antenna block cannot be read ({type(e).__name__}: {e})")
     if par is None or getattr(m, 'Antenna', None) is None:
         return None, None
     pv = r.read_pvp_array(ch)
@@ -275,8 +276,9 @@ def antenna_check(cphd, meta, ant, pulses=None, channel=0, half=None):
         t3 = rgiqe._pvp(pv, 'TxTime')[q]
         r3 = rgiqe._pvp(pv, 'RcvTime')[q] if 'RcvTime' in pv.dtype.names else t3
         fk = rgiqe.antenna_frames(m, par, pv, np.asarray(q), t3, r3, meta['R'])
-    except (KeyError, IndexError, TypeError, ValueError):
-        return sine, None
+    except (KeyError, IndexError, TypeError, ValueError) as e:
+        return sine, (f"beam center: the file's antenna block, which could not be checked against its scene reference point "
+                      f'({type(e).__name__}: {e})')
     if fk is None or not np.all(np.isfinite(a3)) or np.linalg.norm(a3[2] - a3[0]) <= 0:
         return sine, None
     wk = s3[1] - a3[1]
@@ -317,6 +319,8 @@ def _steer(g, bm, b, opt, lam, dsin=None):
     bs, why = antenna_check(opt['cphd'], g['meta'], ant, g['pulses'], opt['channel'], half)
     if bs is None:
         return bm, None, why
+    if why and why not in g['notes']:
+        g['notes'].append(why)
     c, e1, e2 = g['center'], g['e1'], g['e2']
     pts = c + (np.linspace(b[0], b[1], 7)[:, None, None] * e1 + np.linspace(b[2], b[3], 5)[None, :, None] * e2
                ).reshape(-1, 3)
@@ -1595,6 +1599,8 @@ def stages(out, st, product, lap, backend):
         except ValueError as e:                                      # an image too small for the estimate
             info = dict(mode=af, applied=False, reason=str(e))
             out['notes'].append(f'autofocus skipped: {e}')
+        if not info.get('applied') and not out['notes'][-1:] == [f"autofocus skipped: {info['reason']}"]:
+            out['notes'].append(f"autofocus: {af!r} was not applied: {info['reason']}")
         out.update(autofocus=af if info.get('applied') else None, autofocus_info=info)
         release()
         lap('autofocus', out['image'])

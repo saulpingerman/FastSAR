@@ -97,7 +97,10 @@ class BurstFormer:
         backend = _burst_backend(backend, 'BurstFormer')
         if precision not in ('float32', 'float64') or (precision == 'float64' and backend != 'cpu'):
             raise ValueError("precision is 'float32', or 'float64' on 'cpu'")
-        self.backend, self.precision = backend, precision
+        self.backend, self.precision, self._device = backend, precision, None
+        if backend == 'cuda':
+            import cupy
+            self._device = int(cupy.cuda.Device().id)              # where its calls run
         P, K = col['S'].shape
         self.P = P
         self.beam = bp._beam(s1.tops_beam(meta, bandwidth=bandwidth, window=_hamming(window), antenna_length=antenna_length,
@@ -148,7 +151,12 @@ class BurstFormer:
     def plane(self, origin, n0, n1, sp0, sp1, e1, e2, mask=None):
         """The burst's image [n0, n1] (complex64; a CuPy array on 'cuda') at the points origin + i sp0 e1 + j sp1 e2
         (local frame). mask [n0, n1] (bool, NumPy or CuPy): only the blocks of 256 pixels that hold a True pixel are
-        formed; the others stay zero."""
+        formed; the others stay zero. On 'cuda' the work runs on the GPU the former was made on, and the image is there."""
+        from ._xp import here, on_device
+        with on_device(self._device):
+            return self._plane(origin, n0, n1, sp0, sp1, e1, e2, here(mask))
+
+    def _plane(self, origin, n0, n1, sp0, sp1, e1, e2, mask):
         import os
         import time
         from . import bp
@@ -302,6 +310,11 @@ def slc_burst(col, meta, points, *, ranges=None, backend='auto', bandwidth=None,
                         moving_receiver=moving_receiver, doppler_shift=doppler_shift)
     S = _range_hamming(col['S'], range_hamming)
     pts = np.asarray(points, np.float64)
+    none = ~np.isfinite(pts).all(-1)
+    if none.any():                                       # pixels without a point (zero_doppler_grid): left 0
+        if none.all():
+            raise ValueError('slc_burst: no point of the grid has a position')
+        pts = np.where(none[..., None], pts[~none][len(pts[~none]) // 2], pts)
     img = backproject(S, meta['tx'], col['fmin'], col['df'], pts, rcv=meta['rcv'], ref=meta['ref'], backend=backend,
                       window=False, beam=beam, troposphere=meta.get('troposphere'))
     lam = C / s1.F_CARRIER if wavelength is None else float(wavelength)
@@ -310,6 +323,8 @@ def slc_burst(col, meta, points, *, ranges=None, backend='auto', bandwidth=None,
     img = img * ((s1.DN_SCALE[meta['burst']['name'][:2]] if aux_cal is not None else 1.0) *
                  _radiometry_map(meta, pts, aux_cal, aux_ins, bandwidth=bandwidth, window=window, range_hamming=range_hamming,
                                  aux_pp1=aux_pp1, nadir=nadir))
+    if none.any():
+        img[none] = 0
     return img.astype(np.complex64)
 
 
@@ -361,7 +376,12 @@ def zero_doppler_grid(meta, times, ranges, height=0.0, step=32):
     [L, N] (m, a height for every pixel), or a function dem(lat, lon) -> height (degrees; products.read_dem's).
     For one height: exact every step-th range and at the last, cubic splines between (the zero-Doppler circle is
     smooth: under a micrometre over 32 samples). For heights per pixel: those points at the heights' median, each
-    then moved along its zero-Doppler circle to its own height by Newton's iteration on the look angle."""
+    then moved along its zero-Doppler circle to its own height: four steps on the look angle, which settle gentle ground
+    (a surface function's slope is not in them), and from there, for the points not yet on the surface to 2 mm,
+    geolocate's search. Where a surface lays over itself one of its points is returned. A pixel without a height (off a
+    DEM, in a gap of it: over the sea many DEMs have no tile), one that the height given does not reach, and one that shows
+    the face of a vertical step are NaN, with a FastSARWarning that counts them; a function that returns the sea's height
+    where the DEM has none fills them."""
     from scipy.interpolate import CubicSpline
     from .raw import hermite_orbit, zero_doppler_points
     from .io import ecf_to_local, ecf_to_geodetic
@@ -395,14 +415,18 @@ def zero_doppler_grid(meta, times, ranges, height=0.0, step=32):
     if per_pixel:
         # p = a + r (cos q down + sin q right) on each line's zero-Doppler circle: q moved until the point's height
         # is the pixel's (dh / dq = up . dp / dq; the start is within the relief of the heights' median)
+        from .products import _height, _nan_note, _settle, _H_TOL
+        bare = step = 0
         for i0 in range(0, L, 64):
             sl = slice(i0, min(L, i0 + 64))
             a = pos[sl][:, None, :]
-            w = out[sl] - a
+            w = w0 = out[sl] - a
             r = np.linalg.norm(w, axis=-1)
+            q = np.zeros(r.shape)                                # the angle from the start
             for _ in range(4):
                 lat, lon, h = ecf_to_geodetic((a + w).reshape(-1, 3))
                 want = (np.asarray(height(lat, lon), np.float64) if callable(height) else height[sl].ravel())
+                last = q.copy(), h - want
                 want = np.where(np.isfinite(want), want, h0)
                 la, lo = np.radians(lat), np.radians(lon)
                 up = np.stack([np.cos(la) * np.cos(lo), np.cos(la) * np.sin(lo), np.sin(la)], -1).reshape(w.shape)
@@ -411,7 +435,30 @@ def zero_doppler_grid(meta, times, ranges, height=0.0, step=32):
                 dh = np.einsum('lnk,lnk->ln', up, t)
                 dq = (want.reshape(r.shape) - h.reshape(r.shape)) / np.where(np.abs(dh) > 1e-3, dh, 1e-3)
                 w = np.cos(dq)[..., None] * w + np.sin(dq)[..., None] * t
+                q += dq
             out[sl] = a + w
+            lat, lon, h = ecf_to_geodetic(out[sl].reshape(-1, 3))
+            want = (np.asarray(height(lat, lon), np.float64) if callable(height) else height[sl].ravel())
+            k = np.flatnonzero(~(np.abs(h - want) <= _H_TOL))
+            if len(k):
+                ak = np.broadcast_to(a, w.shape).reshape(-1, 3)[k]
+                wk = w0.reshape(-1, 3)[k]
+                tk = np.cross(np.broadcast_to(v, w.shape).reshape(-1, 3)[k], wk)
+                at = lambda m, s: ak[m] + np.cos(s)[:, None] * wk[m] + np.sin(s)[:, None] * tk[m]
+
+                def above(m, s):
+                    la, lo, hm = ecf_to_geodetic(at(m, s))
+                    return hm - (_height(height, la, lo) if callable(height) else want[k[m]]), hm
+                s, none = _settle(above, r.ravel()[k], q.ravel()[k], (h - want)[k], h[k], (last[0].ravel()[k], last[1][k]),
+                                  where=(lambda m, s: ecf_to_geodetic(at(m, s)), height) if callable(height) else None)
+                gone = ~np.isfinite(s)
+                bare, step = bare + int(np.count_nonzero(gone & none)), step + int(np.count_nonzero(gone & ~none))
+                o = out[sl].reshape(-1, 3)
+                o[k] = at(np.arange(len(k)), s)
+                out[sl] = o.reshape(w.shape)
+        why = _nan_note(L * N, bare, step, None if callable(height) else 'the height given is out of reach at their range')
+        if why:
+            _warnings.warn(f'zero_doppler_grid: {why}')
     return ecf_to_local(out, meta)
 
 
@@ -755,7 +802,8 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
                    keep_image=True, image=None, progress=None, aux_cal=None, aux_ins=None, overlap='select', strip=1024,
                    dem=None, aux_pp1=None, nadir=None, noise=False):
     """Sentinel-1 IW or EW bursts from a Level-0 product (path as io.read_sentinel1) formed by exact backprojection
-    (BurstFormer; 'cpu' or 'cuda').
+    (BurstFormer; 'cpu' or 'cuda'). polarization: 'HH', 'HV', 'VV' or 'VH'; None: the product's co-polarized one, VV of a VV
+    and VH product and HH of an HH and HV one.
 
     grid 'slc': each burst on its SLC grid of zero-Doppler lines and slant-range samples (native_grid, by ESA's
     definitions; or the matching burst of an ESA SLC annotation file given as annotation=, matched by sensing time),
@@ -1339,7 +1387,7 @@ def write_slc(path, result, *, formats=('sicd',), meta=None, height=0.0):
         lat, lon, h = ecf_to_geodetic(local_to_ecf(pl, meta).reshape(-1, 3))
         I, J = np.meshgrid(li, si, indexing='ij')
         gcps = [GroundControlPoint(row=float(i) + 0.5, col=float(j) + 0.5, x=float(x), y=float(y), z=float(z))
-                for i, j, x, y, z in zip(I.ravel(), J.ravel(), np.ravel(lon), np.ravel(lat), np.ravel(h))]
+                for i, j, x, y, z in zip(I.ravel(), J.ravel(), np.ravel(lon), np.ravel(lat), np.ravel(h)) if np.isfinite(z)]
         with warnings.catch_warnings():
             warnings.simplefilter('ignore', rasterio.errors.NotGeoreferencedWarning)     # located by its control points
             with rasterio.open(path + '.tif', 'w', driver='GTiff', height=img.shape[0], width=img.shape[1], count=1,

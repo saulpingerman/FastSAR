@@ -9,7 +9,8 @@ read (fastsar.toa), and everything below then applies to its frequency samples.
     col, meta = fastsar.io.read_cphd('x_CPHD.cphd', channel='HV', meta=True)  # a channel by polarization or identifier
     img = fastsar.backproject(col['S'], meta['tx'], col['fmin'], col['df'], points, rcv=meta['rcv'], ref=meta['ref'])
 
-The local frame has x along track, y along ground range away from the radar and z up (the ellipsoid normal), with its
+The local frame has y along ground range away from the radar, z up (the ellipsoid normal) and x = y x z, across the line of
+sight (in the direction of flight for a radar that looks left, against it for one that looks right), with its
 origin at the scene reference point (the mid-aperture one when it moves). With a SICD the output grid is the vendor's
 own (pixel counts, spacings and image-plane axes) and the origin moves to the point under the grid's center pixel, so
 that pixel (i, j) of the image is the SICD's column i and row j (when range runs along rows): img.T is the SICD
@@ -808,18 +809,7 @@ def band_over_samples(sc0, scss, fx1, fx2, K, collector=None, power=None):
               f'apart from {sc0[k] / 1e9:.5f} GHz) about a band {band[k] / 1e6:.1f} MHz wide (FX1 to FX2: '
               f'{fx1[k] / 1e9:.5f} to {fx2[k] / 1e9:.5f} GHz, at samples {lo[k]:.0f} and {hi[k]:.0f})')
     p = power() if callable(power) else power
-    steps = None
-    if p is not None and np.shape(p) == (K,):
-        # the change of power across each stated band edge: the mean over 3% of the samples just outside it against
-        # that just inside it, a half percent kept clear of the edge (a receiver's roll-off of a few dB over the
-        # grid is no edge; a band held as stated falls by tens of dB beside it)
-        p = np.asarray(p, np.float64)
-        g, w = max(2, int(0.005 * K)), max(8, int(0.03 * K))
-        a_, b_ = int(np.ceil(np.median(lo[wide]))), int(np.floor(np.median(hi[wide])))
-        parts = [(p[max(0, a_ - w):max(0, a_ - g)], p[a_ + g:a_ + w]),
-                 (p[b_ + g + 1:b_ + w + 1], p[b_ - w + 1:b_ - g + 1])]
-        if all(o.size and i.size and i.mean() > 0 for o, i in parts):
-            steps = [10 * np.log10(max(o.mean(), 1e-30 * i.mean()) / i.mean()) for o, i in parts]
+    steps = _edge_steps(p, int(np.ceil(np.median(lo[wide]))), int(np.floor(np.median(hi[wide]))), K)
     if steps is not None and min(steps) < -3.0:
         return sc0, scss, None                  # an edge where the band ends: the samples hold the band as stated
     capella = str(collector or '').lower().startswith('capella')
@@ -840,6 +830,83 @@ def band_over_samples(sc0, scss, fx1, fx2, K, collector=None, power=None):
                                f'(FX2 - FX1) / (K - 1) = {new_scss[k] / 1e3:.3f} kHz); on the grid as stated the '
                                f'image would be compressed in range by {1 - band[k] / span[k]:.3f} about the scene '
                                'reference point, and blurred where that point moves in range')
+
+
+def _edge_steps(p, a, b, K):
+    """The change of the power p [K] across the edges a and b (samples) of a band, outward (dB, two numbers): the mean
+    over 3% of the samples just outside an edge against that just inside it, a half percent kept clear of the edge (a
+    receiver's roll-off of a few dB over the grid is no edge; a band held as stated falls by tens of dB beside it).
+    None where p is None or there are no samples to compare."""
+    if p is None or np.shape(p) != (K,):
+        return None
+    p = np.asarray(p, np.float64)
+    g, w = max(2, int(0.005 * K)), max(8, int(0.03 * K))
+    parts = [(p[max(0, a - w):max(0, a - g)], p[a + g:a + w]), (p[b + g + 1:b + w + 1], p[b - w + 1:b - g + 1])]
+    if not all(o.size and i.size and i.mean() > 0 for o, i in parts):
+        return None
+    return [10 * np.log10(max(o.mean(), 1e-30 * i.mean()) / i.mean()) for o, i in parts]
+
+
+def _band_part(r, channel, K, whole=None):
+    """The samples that hold the band, of a frequency-domain CPHD 1.x channel whose file states a band (FX1 to FX2)
+    narrower than its sample grid by 5% or more and whose samples fall by 3 dB or more across its edges (an edge at
+    the end of the grid needs no fall): dict(samples=(first, last + 1), share (of the K samples), power [1, K] (the mean
+    amplitude of a few pulses' rows, band_on_grid's S)), or None for any other channel: the whole grid is the band. r: the
+    open file. whole: a list; where the file states such a band and the grid is taken whole all the same, the reason is
+    appended. ICEYE's files fill 63% or 90% of their samples; Umbra's grids, up to 2% wider than their bands, are taken whole.
+    The samples given are those that the bands of 99 pulses in 100 all hold (a band that moves from pulse to pulse loses its
+    ends), so a few pulses that state another band do not count; the power is the median over 48 pulses' rows, so interference in some of them
+    does not either. They come from the whole channel, so that any part of its pulses gives the same."""
+    m = r.cphd_meta
+    if str(getattr(r, 'cphd_version', '') or '').startswith('0.3') or str(getattr(m.Global, 'DomainType', 'FX')) == 'TOA':
+        return None
+    P, names = int(m.Data.Channels[channel].NumVectors), ('SC0', 'SCSS', 'FX1', 'FX2')
+    step = max(1, P // 512)
+    if hasattr(r, 'read_pvp_rows'):
+        vb = r.read_pvp_rows(channel, 0, P, step)
+        v = [np.array(vb[n], np.float64) if n in vb.dtype.names else None for n in names]
+    else:
+        v = [r.read_pvp_variable(n, channel) for n in names]
+        v = [None if a is None else np.array(a, np.float64)[::step] for a in v]
+    if any(a is None for a in v) or K < 64:
+        return None
+    ok = np.isfinite(v).all(0) & (v[1] > 0) & (v[3] > v[2])
+    if not ok.any():
+        return None
+    sc0, scss, fx1, fx2 = (a[ok] for a in v)
+    share = float(np.median((fx2 - fx1) / (scss * K)))
+    if share > 0.95:
+        return None
+    say = (lambda why: whole.append(f'the file states a band (FX1 to FX2) that fills {100 * share:.0f}% of its {K} samples, and all of '
+                                    f'them are taken for the band: {why}. If only a part of them holds echoes, the resolution, the '
+                                    'weighting and the calibration are off; samples=(first, last + 1) reads a part')) \
+        if whole is not None else (lambda why: None)
+    p = _mean_power(r, channel, K, 0, P)
+    if p is None or not p.max() > 0:
+        say('its samples could not be measured')
+        return None
+    if band_over_samples(sc0, scss, fx1, fx2, K, getattr(getattr(m, 'CollectionID', None), 'CollectorName', None), p)[2]:
+        return None                                          # the samples hold the band over all of them (its note says so)
+    amp = np.sqrt(p)[None]
+    sc0 = band_on_grid(sc0, scss, fx1, fx2, K, amp)[0]
+    a, b = (fx1 - sc0) / scss, (fx2 - sc0) / scss
+    a, b = int(np.ceil(np.percentile(a, 99) - 1e-6)), int(np.floor(np.percentile(b, 1) + 1e-6))
+    if a < -1 or b > K or b - a < 16:
+        say(f'the band does not lie on the samples (FX1 at sample {a}, FX2 at sample {b})')
+        return None
+    a, b = max(a, 0), min(b, K - 1)
+    rows = np.unique(np.linspace(0, P - 1, min(P, 48)).astype(np.int64))
+    q = np.median([np.abs(np.asarray(r.read_chip((int(i), int(i) + 1), (0, int(K)), index=channel))[0]).astype(np.float64) ** 2
+                   for i in rows], axis=0)
+    g, w = max(2, int(0.005 * K)), max(8, int(0.03 * K))
+    inside = (q[a + g:a + w].mean(), q[b - w + 1:b - g + 1].mean())
+    outside = (q[max(0, a - w):max(0, a - g)], q[b + g + 1:b + w + 1])
+    fall = [None if not o.size else 10 * np.log10(max(o.mean(), 1e-30) / max(i, 1e-30)) for i, o in zip(inside, outside)]
+    if fall == [None, None] or any(f is not None and f > -3.0 for f in fall):
+        say('the power of the samples does not fall at both edges of the band as stated (it changes by '
+            + ' and '.join('no measure' if f is None else f'{f:+.1f} dB' for f in fall) + ' there)')
+        return None
+    return dict(samples=(a, b + 1), share=(b + 1 - a) / K, power=amp)
 
 
 def _mean_power(r, channel, K, first, last, S=None, n=16):
@@ -960,6 +1027,24 @@ def _fill_rows(x, sl):
     return np.stack([np.interp(u, sl, x[:, c].astype(np.float64)) for c in range(x.shape[1])], 1)
 
 
+def _rows_read(r, m, arrays, channel, v03, tg, t, good, pulses=None):
+    """The rows _read_cphd makes of a channel's vectors, from their parameters and the samples of a few at either end: the ends
+    of the aperture without positions or samples trimmed (_scan_beyond), and an empty row in each slot of the pulse train the
+    file leaves out (_pulse_slots). t [P]: the transmit times; good [P]: the vectors with finite positions; pulses: a selection
+    of the vectors, (first, last + 1). -> (lo, hi): the vectors kept, first and last + 1; the row of each [hi - lo]."""
+    P = len(t)
+    pa, pb = _selection(pulses, P, 'pulses')
+    try:
+        ends = [_scan_beyond(r, m, arrays, channel, v03, tg, int(arrays[channel].NumSamples), *s)['kept'] for s in ((0, P, 1), (P - 1, -1, -1))]
+    except (ValueError, OSError):                  # no samples to look at: a compressed block, a file cut after its parameters
+        ends = [None if not good.any() else int(k) for k in (np.argmax(good), P - 1 - np.argmax(good[::-1]))]
+    lo, hi = (pa, pb) if None in ends else (max(pa, ends[0]), min(pb, ends[1] + 1))
+    if hi - lo < 2:
+        lo, hi = pa, pb
+    slots = _pulse_slots(t[pa:pb])
+    return (lo, hi), np.arange(hi - lo) if slots is None else slots[lo - pa:hi - pa] - slots[lo - pa]
+
+
 def range_window(toa1, toa2, df, P):
     """The slant range the frequency samples of each pulse hold. Samples df apart are periodic in range with the
     period c / (2 df): they hold one period of slant range and do not say which, and an echo from beyond it would
@@ -1010,7 +1095,10 @@ def read_cphd(cphd, sicd=None, *, channel=0, meta=False, regrid_tol=1e-3, drop_f
     set declares its frequencies to be offsets from a reference frequency it does not contain, and is refused
     unless ref_freq gives that reference in Hz; ref_freq=0.0 asserts that the file's frequencies are absolute
     despite the flag.
-    pulses, samples: (first, last + 1) of the channel's vectors, and of the samples of each, to read (default all).
+    pulses, samples: (first, last + 1) of the channel's vectors, and of the samples of each, to read (default all;
+    of a file whose stated band FX1 .. FX2 is narrower than its sample grid by 5% or more, the samples that hold the
+    band, with a note: ICEYE's dwell files fill 63% of theirs, and the empty ones would count in the window, the
+    resolution and the calibration. samples=(0, K) reads them all).
     Only those per-vector parameters and those samples are read from the file, so a part of a large collection costs
     the reading of that part. The result is the collection those pulses and samples make: fmin is the frequency of
     the first sample kept, the local frame and the reference range are those of the pulses read (their mid-aperture
@@ -1134,8 +1222,13 @@ def _cphd_channel(r, m, v03, channel):
     else:
         arrays = list(m.Data.Channels)
         ids = [c.Identifier for c in arrays]
-        pols = [f'{p.Polarization.TxPol}{p.Polarization.RcvPol}' if getattr(p, 'Polarization', None) is not None else None
-                for p in m.Channel.Parameters]
+        # the parameters of a channel are those of its identifier: the standard gives them no order. A file whose identifiers
+        # do not match is read by position
+        prm = list(m.Channel.Parameters)
+        names = [getattr(p, 'Identifier', None) for p in prm]
+        at = [names.index(i) if i in names else k if k < len(prm) and names[k] not in ids else None for k, i in enumerate(ids)]
+        pols = [None if k is None or getattr(prm[k], 'Polarization', None) is None else
+                f'{prm[k].Polarization.TxPol}{prm[k].Polarization.RcvPol}' for k in at]
     if isinstance(channel, str):
         if channel in ids:
             channel = ids.index(channel)
@@ -1180,6 +1273,11 @@ def _read_cphd(cphd, sicd, channel, meta, regrid_tol, drop_flagged, troposphere,
             r.signal_map(channel)                   # (raises: a compressed signal block)
         tg = _toa_grid(r, channel, int(K))
         K = tg['K']
+    # a file whose band is a part of its samples (ICEYE's): those that hold it, unless the caller says which
+    taken = []                                   # why such a file's grid is taken whole
+    part = _band_part(r, channel, int(K), taken) if samples is None and tg is None and not v03 else None
+    if part is not None:
+        samples = part['samples']
     # a selection: the vectors pa .. pb - 1 of the file's and of each the samples k0 .. k1 - 1; the samples read are
     # ka .. kb - 1, which hold them (set below, once the frequency grids are known)
     sel = pulses is not None or samples is not None
@@ -1440,10 +1538,13 @@ def _read_cphd(cphd, sicd, channel, meta, regrid_tol, drop_flagged, troposphere,
                 _warnings.warn(onote, _warnings.DataWarning)
                 notes.append(onote)
             sc0, gnote = band_on_grid(sc0, scss, np.asarray(fx1, np.float64)[lo:hi], np.asarray(fx2, np.float64)[lo:hi],
-                                      Kfile, S if whole else None)
+                                      Kfile, S if whole else None if part is None else part['power'])
             if gnote:
                 _warnings.warn(gnote, _warnings.DataWarning)
                 notes.append(gnote)
+            if taken and not onote:
+                _warnings.warn(taken[0], _warnings.DataWarning)
+                notes.append(taken[0])
     td = pv('TDTropoSRP') if troposphere is not False and not v03 else None
     td = None if td is None else np.asarray(td, np.float64)[lo:hi]
     if v03 and troposphere is not False:
@@ -1543,6 +1644,10 @@ def _read_cphd(cphd, sicd, channel, meta, regrid_tol, drop_flagged, troposphere,
         notes.append(f'{n - (hi - lo)} pulse slots of the train have no vector in the file (transmit-time steps of 2 '
                      f'or more pulse intervals, {int(np.count_nonzero(np.diff(sl) > 1))} of them): filled with empty '
                      f'pulses, so that the {n} pulses are evenly spaced in time as the formers take them')
+    if part is not None:
+        notes.append(f'the band the file states (FX1 to FX2) fills {100 * part["share"]:.0f}% of its {Kfile} samples: the '
+                     f'{k1 - k0} that hold it are read, and the others, which hold no echo, are left out '
+                     f'(samples=(0, {Kfile}) reads them all)')
     if not sel:
         return _assemble(S, tx, rcv, srp, f0, df, notes, sicd, meta, info)
     if signal_bytes is None:                    # read through the reader's own chips
@@ -1576,22 +1681,10 @@ def _ceos_mission(path):
     return led[720 + 396:720 + 412].decode('ascii', 'replace').strip().upper() if len(led) >= 1132 else ''
 
 
-def read_collection(path, **kw):
-    """read_nisar for a NISAR L0B (HDF5, .h5) file, read_sentinel1 for a Sentinel-1 Level-0 product (a name starting
-    with s1 that is raw or .SAFE); for a CEOS product (a zip, a directory, or a data file beside its leader) the
-    reader of the mission its leader names: read_ers (ERS-1, ERS-2), read_palsar (ALOS, and any zip, directory or
-    IMG-/LED- file otherwise); read_cphd for anything else. A RADARSAT-1 product is refused with a ValueError: its
-    reader has never run on a real frame and is not part of 1.0. With the keyword arguments the reader called
-    accepts: one that only another format's reader takes is dropped, with a note in meta when it was set, so that one call
-    serves a folder of several formats; one that no reader takes raises TypeError."""
-    import difflib
-    import inspect
+def _reader_of(path):
+    """The reader of a collection by the name of its file and, for a CEOS product, the mission its leader names -> (read_nisar,
+    read_sentinel1, read_ers, read_palsar or read_cphd, what the file is, in words). No sample is read."""
     import os
-    known = {k for f in (read_cphd, read_nisar, read_sentinel1, read_ers, read_palsar) for k in list(inspect.signature(f).parameters)[1:]}
-    for k in kw:
-        if k not in known:
-            near = difflib.get_close_matches(k, sorted(known), 1, 0.0)[0]
-            raise TypeError(f'read_collection() got an unexpected keyword argument {k!r}: no reader takes it. Did you mean {near!r}?')
     s = str(path).lower()
     base = os.path.basename(s.rstrip('/'))
     ceos = s.endswith(('.zip', '.raw', '.dat', '.001', '.ldr')) or os.path.isdir(path) or base.startswith(('img-', 'led-', 'dat_', 'lea_'))
@@ -1609,6 +1702,25 @@ def read_collection(path, **kw):
         reader, kind = read_palsar, 'an ALOS PALSAR product'
     else:
         reader, kind = read_cphd, 'a CPHD file'
+    return reader, kind
+
+
+def read_collection(path, **kw):
+    """read_nisar for a NISAR L0B (HDF5, .h5) file, read_sentinel1 for a Sentinel-1 Level-0 product (a name starting
+    with s1 that is raw or .SAFE); for a CEOS product (a zip, a directory, or a data file beside its leader) the
+    reader of the mission its leader names: read_ers (ERS-1, ERS-2), read_palsar (ALOS, and any zip, directory or
+    IMG-/LED- file otherwise); read_cphd for anything else. A RADARSAT-1 product is refused with a ValueError: its
+    reader has never run on a real frame and is not part of 1.0. With the keyword arguments the reader called
+    accepts: one that only another format's reader takes is dropped, with a note in meta when it was set, so that one call
+    serves a folder of several formats; one that no reader takes raises TypeError."""
+    import difflib
+    import inspect
+    known = {k for f in (read_cphd, read_nisar, read_sentinel1, read_ers, read_palsar) for k in list(inspect.signature(f).parameters)[1:]}
+    for k in kw:
+        if k not in known:
+            near = difflib.get_close_matches(k, sorted(known), 1, 0.0)[0]
+            raise TypeError(f'read_collection() got an unexpected keyword argument {k!r}: no reader takes it. Did you mean {near!r}?')
+    reader, kind = _reader_of(path)
     allowed = set(inspect.signature(reader).parameters)
     dropped = sorted(k for k in kw if k not in allowed and kw[k] not in (None, 0, False))
     out = reader(path, **{k: v for k, v in kw.items() if k in allowed})
@@ -1835,7 +1947,8 @@ def _orbit_given(orbit, epoch):
 def read_nisar(path, *, frequency=None, polarization=None, meta=False, height=None, band_margin=1.0, block=1024, range_delay=None,
                troposphere='model', orbit=None, reference_range=None, doppler='auto'):
     """A NISAR L0B RRSD granule (HDF5) as read_cphd returns a CPHD: dict(S, ant, fmin, df) with the raw echoes of one
-    frequency ('A' or 'B', default the file's first) and polarization ('HH', 'HV', 'VH', 'VV', default the first)
+    frequency ('A' or 'B', default the file's first) and polarization ('HH', 'HV', 'VH', 'VV', default the file's first
+    co-polarized one, HH or VV, else its first)
     range compressed with the file's chirp replica and taken to the frequency domain (fastsar.raw), compensated to
     each pulse's ground point at mid swath at the given height above the ellipsoid (default 0) in the center of the
     beam (a moving scene reference point, so the collection forms with form_cphd's moving mode, which centers each
@@ -1885,7 +1998,7 @@ def read_nisar(path, *, frequency=None, polarization=None, meta=False, height=No
             for rx in [k for k in sw[tx] if k.startswith('rx')]:
                 pols.append((tx[2:] + rx[2:], tx, rx))
         if polarization is None:
-            polarization = pols[0][0]
+            polarization = _default_polarization([p[0] for p in pols])
         match = [p for p in pols if p[0] == polarization.upper()]
         if not match:
             raise ValueError(f'polarization {polarization!r} not in the file ({[p[0] for p in pols]})')
@@ -2121,9 +2234,9 @@ def _palsar_open(path, polarization=None):
         if not want:
             raise ValueError(f'polarization {polarization!r} not in the product ({[k.split("-")[1] for k in imgs]})')
         imgs = want
-    pol = imgs[0].split('-')[1]
+    pol = _default_polarization([k.split('-')[1] for k in imgs])
     lead = raw.palsar_leader(get(members[leds[0]]))
-    data = get(members[imgs[0]], whole=False)
+    data = get(members[next(k for k in imgs if k.split('-')[1] == pol)], whole=False)
     hdr = raw.palsar_image_header(bytes(data[:720]))
     if hdr['bytes_per_group'] != 2 or hdr['bits_per_sample'] != 8:
         raise ValueError(f"expected 8-bit I and Q samples (2 bytes per pixel), the file has {hdr['bits_per_sample']} bits and "
@@ -2175,7 +2288,8 @@ def read_palsar(path, *, polarization=None, meta=False, height=None, band_margin
                 burst=None):
     """An ALOS PALSAR level 1.0 product (raw signal data in CEOS format: a directory or zip holding the LED- leader
     and IMG- image files, or one IMG- file beside its leader) as read_cphd returns a CPHD: the 8-bit I and Q samples
-    of one polarization (default the first image file), DC bias removed, range compressed with a linear FM replica
+    of one polarization (default the first co-polarized image file, HH or VV, else the first), DC bias removed, range
+    compressed with a linear FM replica
     built from the leader's chirp rate and pulse length, taken to the frequency domain over the chirp's band
     (fastsar.raw) and compensated to each pulse's zero-Doppler ground point at mid swath at the given height
     (default the leader's terrain height); the antenna positions interpolated (Hermite) from the leader's
@@ -2639,11 +2753,18 @@ def sentinel1_manifest(path):
     return out
 
 
+_GPS_LESS_UTC = (('2012-07-01', 16), ('2015-07-01', 17), ('2017-01-01', 18))      # s, from each date on (none announced since)
+
+
 def gps_seconds(utc):
-    """GPS seconds (the packets' time scale, from 1980-01-06) of a UTC time 'YYYY-MM-DDThh:mm:ss.ffffff[Z]' after
-    2017 (GPS - UTC = 18 s)."""
+    """GPS seconds (the packets' time scale, from 1980-01-06) of a UTC time 'YYYY-MM-DDThh:mm:ss.ffffff[Z]', with the leap
+    seconds of its date (GPS less UTC: 16 s from 2012-07-01, 17 from 2015-07-01, 18 from 2017-01-01). ValueError before
+    2012-07-01, two years before the first Sentinel-1 data, where the table begins."""
     t = np.datetime64(str(utc).rstrip('Z'), 'ns')
-    return float((t - np.datetime64('1980-01-06T00:00:00', 'ns')) / np.timedelta64(1, 's')) + 18.0
+    leap = [s for day, s in _GPS_LESS_UTC if t >= np.datetime64(day, 'ns')]
+    if not leap:
+        raise ValueError(f'gps_seconds: {utc} is before {_GPS_LESS_UTC[0][0]}, where the table of leap seconds begins')
+    return float((t - np.datetime64('1980-01-06T00:00:00', 'ns')) / np.timedelta64(1, 's')) + leap[-1]
 
 
 def sentinel1_slc_delay(annotation):
@@ -2676,8 +2797,8 @@ def read_sentinel1(path, *, polarization=None, meta=False, height=None, band_mar
                    internal_delay=None, troposphere='model', reference_range=None, orbit=None, burst=None,
                    range_calibration=True, aux_ins=None):
     """A Sentinel-1 Level-0 product (a .SAFE directory or its zip, or one measurement .dat file) as read_cphd returns
-    a CPHD: the echo packets of one polarization (default the first measurement file; 'HH', 'HV', 'VV' or 'VH'
-    picks the file), decoded (fastsar.sentinel1: FDBAQ, BAQ or bypass), range compressed with the replica of the
+    a CPHD: the echo packets of one polarization ('HH', 'HV', 'VV' or 'VH' picks the measurement file; default the
+    co-polarized one, VV of a VV and VH product (SDV) and HH of an HH and HV one (SDH), or the only file there is), decoded (fastsar.sentinel1: FDBAQ, BAQ or bypass), range compressed with the replica of the
     transmitted pulse built from the packet headers (start frequency, ramp rate, length), taken to the frequency
     domain over the chirp's band and compensated to each pulse's zero-Doppler ground point at mid swath at the
     given height, the antenna positions interpolated (Hermite) from the position and velocity records
@@ -3225,15 +3346,25 @@ def _sentinel1_packet_polarization(hdr):
     return ('H' if code < 4 else 'V') + ('H' if rx == 1 else 'V')
 
 
+def _default_polarization(pols):
+    """The one of the polarizations `pols` ('HH', 'HV', ...; None: not known) that the raw readers take where none is asked
+    for: the first co-polarized one ('HH' or 'VV'), whatever the order the product lists them in, else the first."""
+    return next((q for q in pols if q is not None and len(q) == 2 and q[0] == q[1]), pols[0])
+
+
 def _pick_measurement(names, polarization):
-    import os
     """The measurement file of a polarization among a Level-0 product's .dat files (names like
-    s1a-s3-raw-s-hh-...dat), default the first in name order."""
+    s1a-s3-raw-s-hh-...dat); default the co-polarized one (_default_polarization: VV of a VV and VH product, whose VH
+    file comes first by name)."""
+    import os
+    import re
     names = sorted(names)
     if not names:
         raise ValueError('no measurement .dat file in the product')
     if polarization is None:
-        return names[0]
+        pols = [re.search('-(hh|hv|vh|vv)-', os.path.basename(n).lower()) for n in names]
+        pols = [None if q is None else q.group(1).upper() for q in pols]
+        return names[pols.index(_default_polarization(pols))]
     want = [n for n in names if f'-{polarization.lower()}-' in n.lower()]
     if not want:
         raise ValueError(f'polarization {polarization!r} not in the product (measurement files {[os.path.basename(n) for n in names]})')

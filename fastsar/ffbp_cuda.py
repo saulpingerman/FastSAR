@@ -19,7 +19,7 @@ import warnings
 import numpy as np
 import cupy as cp
 
-from . import memory
+from . import _warnings, memory
 from .ffbp import C, _positions
 from .ffbp2 import HOST_LEVELS, make_plan, collection_arrays  # noqa: F401  (re-exported for callers)
 
@@ -430,12 +430,14 @@ _TAPS = {}
 
 def _dev_taps(kern_h):
     """A filter's taps on the device, uploaded once (a copy from the host makes the host wait for the GPU)."""
-    key = (id(kern_h), len(kern_h))
+    key = (id(kern_h), len(kern_h), cp.cuda.Device().id)
     t = _TAPS.get(key)
     if t is None or t[0] is not kern_h:
         if len(_TAPS) > 256:
             _TAPS.clear()
-        t = _TAPS[key] = (kern_h, cp.asarray(kern_h, cp.float32))
+        d = cp.asarray(kern_h, cp.float32)
+        cp.cuda.get_current_stream().synchronize()              # complete, whatever stream a later call runs on
+        t = _TAPS[key] = (kern_h, d)
     return t[1]
 
 
@@ -730,26 +732,28 @@ def _upload_planes(S, pre, pim, win, check, scaled, scale=None):
     given = scale is not None
     scale = scale if given else 1.0
     sums = []
-    with st:
-        for n, i in enumerate(range(0, P, nb)):
-            r, k = min(nb, P - i), n % 2
-            if done[k] is not None:
-                done[k].synchronize()                                             # the buffer's last transfer is complete
-            _copy_rows(stg[k][:r], S[i:i + r], nth)
-            b = cp.asarray(stg[k][:r])                                            # asynchronous from pinned memory
-            e = cp.cuda.Event()
-            e.record(st)
-            done[k] = e
-            if win is not None:
-                b = b * win[0][i:i + r] * win[1]
-            if check:
-                sums.append(b.sum())                                              # checked once at the end (no sync here)
-            if scaled and n == 0 and not given:
-                scale = float(cp.abs(b).max()) or _host_peak(S)
-            pre[i:i + r] = (b.real / scale).astype(pre.dtype) if scale != 1.0 else b.real.astype(pre.dtype)
-            pim[i:i + r] = (b.imag / scale).astype(pim.dtype) if scale != 1.0 else b.imag.astype(pim.dtype)
-            del b
-    st.synchronize()
+    try:
+        with st:
+            for n, i in enumerate(range(0, P, nb)):
+                r, k = min(nb, P - i), n % 2
+                if done[k] is not None:
+                    done[k].synchronize()                                             # the buffer's last transfer is complete
+                _copy_rows(stg[k][:r], S[i:i + r], nth)
+                b = cp.asarray(stg[k][:r])                                            # asynchronous from pinned memory
+                e = cp.cuda.Event()
+                e.record(st)
+                done[k] = e
+                if win is not None:
+                    b = b * win[0][i:i + r] * win[1]
+                if check:
+                    sums.append(b.sum())                                              # checked once at the end (no sync here)
+                if scaled and n == 0 and not given:
+                    scale = float(cp.abs(b).max()) or _host_peak(S)
+                pre[i:i + r] = (b.real / scale).astype(pre.dtype) if scale != 1.0 else b.real.astype(pre.dtype)
+                pim[i:i + r] = (b.imag / scale).astype(pim.dtype) if scale != 1.0 else b.imag.astype(pim.dtype)
+                del b
+    finally:                                                    # also where a block did not fit: the planes and buffers
+        st.synchronize()                                        # go back to their pools with nothing under way
     cp.get_default_memory_pool().free_all_blocks(stream=st)     # the stream's cached blocks, for the null stream's sizing
     if scaled and not given and not (bool(cp.isfinite(pre).all()) and bool(cp.isfinite(pim).all())) and \
             (not check or np.isfinite(complex(cp.stack(sums).sum()))):
@@ -774,6 +778,7 @@ def _to_device_now(dst, src):
     pulses in both places."""
     cp.cuda.get_current_stream().synchronize()
     dst.data.copy_from_host(src.ctypes.data, src.nbytes)
+    cp.cuda.Stream.null.synchronize()              # (from ordinary memory the last part may still be on its way)
 
 
 def _row_check(x, stride):
@@ -936,6 +941,7 @@ def make_ffbp_cuda(plan, coll, final_mode='fp32', store='fp32', wf=None):
     dlx64, dly64 = cp.asarray(dlx_h), cp.asarray(dly_h)        # uploaded once: a host copy per call waits for the GPU
     dummy_w = cp.zeros(1, cp.float32)
     e1d, e2d, end = cp.asarray(e1), cp.asarray(e2), cp.asarray(en)
+    cp.cuda.get_current_stream().synchronize()                 # complete, whatever stream a call runs on
     sx0, sy0 = levels[0]['sx'], levels[0]['sy']
     G = sx0 * sy0
     wthr = None
@@ -970,8 +976,8 @@ def make_ffbp_cuda(plan, coll, final_mode='fp32', store='fp32', wf=None):
         use_tc3 = False                                         # the CUDA-core kernel needs only NVRTC
         if not _NVCC.get('warned'):
             _NVCC['warned'] = True
-            warnings.warn('cuda: nvcc not found (install the CUDA toolkit or set CUDA_PATH); the float32 final stage '
-                          'runs on the CUDA cores instead of the tensor cores, which is slower', RuntimeWarning, stacklevel=2)
+            _warnings.warn('cuda: nvcc not found (install the CUDA toolkit or set CUDA_PATH); the float32 final stage '
+                           'runs on the CUDA cores instead of the tensor cores, which is slower')
     if final_mode == 'f16tc' and not _have_nvcc():
         raise RuntimeError("cuda: precision='float16' needs the CUDA compiler nvcc for its tensor-core kernel: install "
                            "the CUDA toolkit or set CUDA_PATH, or use precision='float32'")
@@ -1133,11 +1139,20 @@ def make_ffbp_cuda(plan, coll, final_mode='fp32', store='fp32', wf=None):
         scaled = kern['dtype'] != cp.float32          # float16 storage: divided by the first block's peak (_upload_planes)
         if not stream:
             # uploaded in row blocks straight into the planes (no full complex copy on the device)
-            pre = cp.empty((1,) + S.shape, kern['dtype'])
-            pim = cp.empty((1,) + S.shape, kern['dtype'])
+            pre = pim = None
             if isinstance(S, np.ndarray):
-                scale = _upload_planes(S, pre[0], pim[0], None if window is None else (wpd, wkd), check, scaled, _scale)
+                try:
+                    pre, pim = cp.empty((1,) + S.shape, kern['dtype']), cp.empty((1,) + S.shape, kern['dtype'])
+                    scale = _upload_planes(S, pre[0], pim[0], None if window is None else (wpd, wkd), check, scaled, _scale)
+                except cp.cuda.memory.OutOfMemoryError:     # no room for a block of the upload beside the planes
+                    stream = True
+                if stream:                                  # streamed instead (here, not in the handler, whose traceback
+                    pre = pim = None                        # holds the planes)
+                    memory.cuda_release()
+                    if check:
+                        _finite(S, np)
             else:                                    # a device history: blocks in place
+                pre, pim = cp.empty((1,) + S.shape, kern['dtype']), cp.empty((1,) + S.shape, kern['dtype'])
                 if scaled:                           # the first block's peak, or the whole history's if it is zero
                     scale = _scale or float(cp.abs(block(0)).max()) or float(cp.abs(S).max()) or 1.0
                 for i in range(0, S.shape[0], br):
@@ -1145,9 +1160,9 @@ def make_ffbp_cuda(plan, coll, final_mode='fp32', store='fp32', wf=None):
                     pre[0, i:i + br] = (b.real / scale).astype(kern['dtype'])
                     pim[0, i:i + br] = (b.imag / scale).astype(kern['dtype'])
                     del b
-        elif scaled and _scale:
+        if stream and scaled and _scale:
             scale = _scale
-        elif scaled:                                 # streamed: the first block's peak, on the device
+        elif stream and scaled:                      # streamed: the first block's peak, on the device
             b0 = cp.asarray(S[:br])                  # (only a host history streams)
             scale = float(cp.abs(b0).max()) or _host_peak(S)
             del b0

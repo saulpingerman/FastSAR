@@ -364,7 +364,10 @@ def test_band_off_the_sample_grid(spot):
         right, mr = io.read_cphd('band_right.cphd', meta=True)
     with pytest.warns(UserWarning, match='does not lie on its sample grid'):
         off, mo = io.read_cphd('band_off.cphd', meta=True)
-    assert abs(right['fmin'] - f_first) < 1e-3 and abs(off['fmin'] - f_first) < 1e-3, (right['fmin'], off['fmin'], f_first)
+    # the samples of the band are read, those of both files the same, at the frequencies that the right grid gives them
+    assert mr['samples'] == mo['samples'] and mr['samples'][0] >= start and mr['samples'][1] <= start + K + 1
+    first = f_first + mr['samples'][0] * col.df
+    assert abs(right['fmin'] - first) < 1e-3 and abs(off['fmin'] - first) < 1e-3, (right['fmin'], off['fmin'], first)
     assert sum('does not lie on its sample grid' in n and 'the middle sample' in n for n in mo['notes']) == 1
     assert not any('sample grid' in n for n in mr['notes'])
     with pytest.warns(UserWarning, match='does not lie on its sample grid'):

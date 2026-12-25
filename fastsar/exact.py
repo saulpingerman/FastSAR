@@ -411,13 +411,15 @@ class ExactFormer:
     by 'auto').
 
     The tile size is chosen per former from the predicted error of the range expansion (module docstring) and kept
-    as former.tile (TX, TY), with the prediction as former.predicted_error_db. One former must not be called from
-    two threads at once (the cuda backend reuses its pinned upload buffers)."""
+    as former.tile (TX, TY), with the prediction as former.predicted_error_db. Calls of one former from several threads
+    take turns (the cuda backend reuses its page-locked upload buffers); for images at the same time, give each thread a former."""
 
     def __init__(self, ant, fmin, df, K, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), *, backend='auto',
                  window=True, interp='cubic', upsample=None, ref=None, center=None, chunk=1024, profiles='auto'):
-        from .api import _backend, _check_positions, _check_grid, _window, _Turn
+        from .api import _backend, _check_flag, _check_positions, _check_grid, _warn_if_low, _window, _Turn
+        window = _check_flag('window', window)
         self._turn = _Turn()                 # calls of this former take turns (__call__)
+        self._device = None                  # (cuda: the device it was made on, where its calls run)
         if interp not in ('cubic', 'linear'):
             raise ValueError(f"interp must be 'cubic' or 'linear', got {interp!r}")
         if profiles not in ('auto', 'float32', 'float16', 'float16-pair'):
@@ -437,6 +439,7 @@ class ExactFormer:
         if not (np.isfinite(_number(fmin)) and np.isfinite(_number(df)) and _number(df) > 0):
             raise ValueError(f'fmin must be a finite frequency and df a positive frequency spacing in Hz, got {fmin} and {df}')
         fmin, df = float(fmin), float(df)
+        _warn_if_low(fmin, df, self.K)
         nx, ny, e1, e2 = _check_grid(nx, ny, spx, spy, e1, e2)
         self.nx, self.ny, self.spx, self.spy = int(nx), int(ny), float(spx), float(spy)
         self.e1, self.e2 = np.asarray(e1, np.float64), np.asarray(e2, np.float64)
@@ -541,6 +544,7 @@ class ExactFormer:
     # ---------------------------------------------------------------- CUDA
     def _setup_cuda(self):
         import cupy as cp
+        self._device = int(cp.cuda.Device().id)
         self._tb, px = CUDA_BLOCKS[self.tile]
         opts = ('-use_fast_math', f'-DPX={px}', f'-DTB={self._tb}', f'-DTX={self.tx}') + (('-DCUBIC',) if self.cubic else ()) + {'float32': (), 'float16': ('-DHALF',), 'float16-pair': ('-DHALFPAIR',)}[self.profiles]
         m = cp.RawModule(code=_CUDA_SRC, options=opts + ('-DALONG1=0',))
@@ -558,11 +562,19 @@ class ExactFormer:
         self._stream = cp.cuda.Stream(non_blocking=True)
         # the first guess of the tile order: the grid axis closer to constant range, the one less aligned with the line
         # of sight at mid-aperture; _form_cuda then times both orders (PROBE)
+        cp.cuda.get_current_stream().synchronize()     # the tables are complete, whatever stream a call runs on
         los = self.ant[self.P // 2] - self.center
         self._along1 = int(abs(los @ self.e1) <= abs(los @ self.e2))
         self.probe_ms = []                   # (chunk, ms in order 0, ms in order 1) of each probe, for diagnostics
 
     def _form_cuda(self, S, check=False):
+        try:
+            return self._run_cuda(S, check)
+        finally:
+            self._stream.synchronize()       # a call that raised may have left a copy under way, from buffers the next
+            # call fills into blocks already back in the pool
+
+    def _run_cuda(self, S, check):
         import cupy as cp
         cp.get_default_memory_pool().free_all_blocks()      # blocks cached by earlier calls or other formers
         P, K, nfft, W, d = self.P, self.K, self.nfft, self.W, self._d
@@ -579,6 +591,8 @@ class ExactFormer:
         chunks = [(p0, min(P, p0 + ch)) for p0 in range(0, P, ch)]
         used = [None, None]
         bad = cp.zeros((), cp.bool_)            # a non-finite sample seen (read once, at the end)
+        # dev may be blocks of the pool that work already queued (another thread's, or the caller's own) still uses
+        self._stream.wait_event(cp.cuda.get_current_stream().record())
 
         def stage(i):        # host copy into a pinned buffer, then an asynchronous upload on the copy stream
             if on_device:
@@ -763,8 +777,9 @@ class ExactFormer:
     def __call__(self, S):
         """S [P, K] complex phase history (numpy, or cupy on the cuda backend) -> complex64 image [nx, ny]. Calls of one
         former from several threads take turns (they share its upload buffers)."""
-        with self._turn:
-            return self._call(S)
+        from ._xp import here, on_device
+        with self._turn, on_device(self._device):
+            return self._call(here(S))
 
     def _call(self, S):
         from .api import _check_history

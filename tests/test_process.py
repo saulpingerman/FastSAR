@@ -3,6 +3,7 @@ CPHD and processed to each kind of product, every file read back with sarpy: the
 projection of the product puts them, the plane, weighting and layout the metadata state, and the options' errors.
 Needs sarpy."""
 import dataclasses
+import os
 
 import numpy as np
 import pytest
@@ -531,3 +532,27 @@ def test_small_jax_device_gives_the_same_product(cphd, kw, monkeypatch, tmp_path
     monkeypatch.setenv('FASTSAR_JAX_BLOCK_MB', '0')
     with pytest.raises(ValueError, match='FASTSAR_JAX_BLOCK_MB'):
         fastsar.process_cphd(str(d / 'c.cphd'), backend='jax', **kw)
+
+
+def test_jax_in_64_bit_mode(tmp_path):
+    """process_cphd and process_stack on JAX in a process that has turned on jax_enable_x64: the images of the default mode (up
+    to the rounding of float32 sums)."""
+    import subprocess
+    import sys
+    col = sim.make_collect(res=0.5, scene=60.0)
+    p = str(tmp_path / 'c.cphd')
+    sim.write_cphd(p, col, sim.simulate(col, np.array([[3.0, 4.0, 0.0], [-8.0, 5.0, 0.0]]), np.ones(2)), 35.0, -106.0)
+    code = ('import sys, numpy as np, jax, warnings; warnings.simplefilter("ignore"); jax.config.update("jax_enable_x64", sys.argv[2] == "1")\n'
+            'import fastsar\n'
+            'a = fastsar.process_cphd(sys.argv[1], backend="jax", plane="slant", autofocus=False)["image"]\n'
+            'b = fastsar.process_stack([sys.argv[1]] * 2, product="coherent_sum", backend="jax")["image"]\n'
+            'np.savez(sys.argv[3], a=np.asarray(a), b=np.asarray(b))')
+    got = []
+    for on in '01':
+        f = str(tmp_path / f'{on}.npz')
+        r = subprocess.run([sys.executable, '-c', code, p, on, f], capture_output=True, text=True,
+                           env=dict(os.environ, JAX_PLATFORMS='cpu', PYTHONPATH=os.pathsep.join(x for x in sys.path if x)))
+        assert r.returncode == 0, r.stderr[-1500:]
+        got.append(np.load(f))
+    for k in 'ab':
+        assert np.abs(got[0][k] - got[1][k]).max() < 1e-4 * np.abs(got[0][k]).max()

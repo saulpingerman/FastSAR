@@ -30,14 +30,17 @@ def _window(P, K):
     return w(P, K)
 
 
-def _order(points):
+def _order(points, reach=None):
     """Points [..., 3] grouped into spatially compact blocks of BLOCK: (index [nb * BLOCK] of the point in each
     block slot, mask [nb * BLOCK] of the slots that hold their point for the output (padding repeats points), block
     centers [nb, 3], offsets of each slot's point from its block's center [nb, BLOCK, 3] float32). A grid of points
     [n0, n1, 3] is cut into tiles of its own indices (a by b = BLOCK, about square in metres), compact whatever its
     size; other point sets go in
     Morton order on a grid fine enough that a block spans few cells (where the curve jumps between quadrants a block
-    can span the jump, which on a large grid puts float32 offsets of kilometres into it)."""
+    can span the jump). reach (m): a block with a point farther than this from its center is made again as blocks of
+    points that lie in one cell of 2 reach / sqrt(3) a side (_reach, m, or one for each axis), each filled up with its last
+    point; the other blocks stay as they are, so a grid of pixels a few meters apart has the blocks it has without
+    it."""
     p = points.reshape(-1, 3).astype(np.float64)
     N = len(p)
     if points.ndim == 3 and points.shape[0] >= 2 and points.shape[1] >= 2 and BLOCK == 256:
@@ -69,7 +72,39 @@ def _order(points):
         mask = np.arange(nb * BLOCK) < N
     pb = p[index].reshape(-1, BLOCK, 3)
     cen = 0.5 * (pb.min(1) + pb.max(1))
-    return index, mask, cen, (pb - cen[:, None, :]).astype(np.float32)
+    d = pb - cen[:, None, :]
+    if reach is not None:
+        reach = np.broadcast_to(np.asarray(reach, np.float64), 3)
+        far = ((d / reach) ** 2).sum(-1).max(1) > 1
+        if far.any():
+            slots = np.repeat(far, BLOCK) & mask
+            pts = index[slots]
+            cell = np.floor((p[pts] - p[pts].min(0)) / (2 * reach / np.sqrt(3) * (1 - 1e-9))).astype(np.int64)
+            o = np.lexsort(cell.T)                                      # (stable: the order within a cell is kept)
+            pts, cell = pts[o], cell[o]
+            new = np.r_[True, (cell[1:] != cell[:-1]).any(1)]
+            first = np.flatnonzero(new)
+            place = np.arange(len(pts)) - first[np.cumsum(new) - 1]     # a point's number in its cell
+            start = np.flatnonzero(new | (place % BLOCK == 0))          # each new block's first point
+            stop = np.r_[start[1:], len(pts)]
+            at = start[:, None] + np.arange(BLOCK)
+            keep = np.repeat(~far, BLOCK)
+            index = np.concatenate([index[keep], pts[np.minimum(at, stop[:, None] - 1)].ravel()])
+            mask = np.concatenate([mask[keep], (at < stop[:, None]).ravel()])
+            pb = p[index].reshape(-1, BLOCK, 3)
+            cen = 0.5 * (pb.min(1) + pb.max(1))
+            d = pb - cen[:, None, :]
+    return index, mask, cen, d.astype(np.float32)
+
+
+def _reach(kcyc, troposphere=None):
+    """The distance (m) from its block's center to which a point's phase is carried by float32 offsets: rounding, some
+    1.2e-7 of the distance, then turns it by about a degree (360 m at 9.65 GHz, 2.8 km at 1.257 GHz; kcyc: cycles per
+    meter of range). With a troposphere, whose offset is taken as linear across a block, 300 m at most, and 60 m in
+    height (the third axis: a troposphere's frame is local): its curvature turns points 100 m apart in height by 0.7
+    degree at C band, and goes with the square."""
+    r = 1.0 / 360.0 / 1.2e-7 / kcyc
+    return r if troposphere is None else np.array([min(r, 300.0), min(r, 300.0), 60.0])
 
 
 def range_compress(S, nfft, xp=np):
@@ -785,10 +820,12 @@ def backproject(S, ant, fmin, df, points, *, rcv=None, ref=None, backend='auto',
     it 100 km beyond them. On 'cuda' and 'jax' the offset is taken per block of 256 points, at the block's center
     with its first-order change across the block (io._troposphere_blocks), on the device (on 'jax' the centers' part
     on the host); on 'cpu' per point."""
-    from .api import _backend, _check_history, _check_positions
+    from .api import _backend, _check_flag, _check_history, _check_positions, _warn_if_low
+    window = _check_flag('window', window)
     backend = 'jax' if backend == 'tpu' else _backend(backend)
     S = _check_history(np.asarray(S))
     P, K = S.shape
+    _warn_if_low(fmin, df, K)
     tx = _check_positions(ant, 'antenna (transmitter) positions', P)
     rcv = None if rcv is None else _check_positions(rcv, 'receiver positions', P)
     points = np.asarray(points, np.float64)
@@ -834,7 +871,7 @@ def backproject(S, ant, fmin, df, points, *, rcv=None, ref=None, backend='auto',
             phi[index[mask]] = np.repeat(bhi, BLOCK)[mask]
             span = (plo, phi)
         return _run_cpu(S, tx, rcv, ref, points.reshape(-1, 3), nfft, inv_dr, kcyc, chunk, beam, span).reshape(shape)
-    index, mask, cen, d = _order(points)
+    index, mask, cen, d = _order(points, _reach(kcyc, troposphere))
     if troposphere is not None:
         # each block's troposphere on the device: on the GPU all of it (float64 for the centers), with JAX the
         # points' term (the centers' in float64 on the host); the moved centers back on the host for the pulse spans

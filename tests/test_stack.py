@@ -8,13 +8,14 @@ against its true value, beside the cut of the images), the interferometric phase
 height of ambiguity, the gain of the coherent sum, and the registration refined on the complex images. Needs
 finufft (sim.simulate)."""
 import dataclasses
+import warnings
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 import fastsar
-from fastsar import io, quality, sim, stack
+from fastsar import io, products, quality, sim, stack
 
 pytestmark = pytest.mark.needs('finufft')
 
@@ -160,7 +161,14 @@ def test_grid_forms():
     E, N, U = sim.enu_axes(LAT, LON)
     assert g['shape'] == (241, 201) and abs(g['e1'] @ g['e2']) < 1e-12 and np.cross(g['e1'], g['e2']) @ U > 1 - 1e-12
     assert abs(np.degrees(np.arctan2(g['e2'] @ E, g['e2'] @ N)) - 120.0) < 1e-9
-    assert np.allclose(g['center'], io.geodetic_to_ecf(LAT, LON, H0)) and stack.ground_grid((LAT, LON), 10, 1)['height'] == 0
+    assert np.allclose(g['center'], io.geodetic_to_ecf(LAT, LON, H0))
+    with pytest.warns(fastsar.FastSARWarning, match=r'no height given.*\(0 m\).*center=\(latitude, longitude, height\)'):
+        assert stack.ground_grid((LAT, LON), 10, 1)['height'] == 0
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        assert stack.ground_grid((LAT, LON, 0.0), 10, 1)['height'] == 0               # a height of 0 m given is no mistake
+    with pytest.warns(fastsar.FastSARWarning, match='no height given.*Give height, in meters'):
+        stack.as_grid(dict(lat=LAT, lon=LON, azimuth=0.0, extent=10, spacing=1))
     same = [dict(lat=LAT, lon=LON, height=H0, azimuth=120.0, spx=0.4, spy=0.3, extent=(96.0, 60.0)),
             dict(center=g['center'], e1=g['e1'], e2=g['e2'], spacing=(0.4, 0.3), shape=(241, 201)),
             dict(origin=g['origin'], e1=g['e1'], e2=g['e2'], spx=0.4, spy=0.3, shape=(241, 201)), g]
@@ -538,6 +546,119 @@ def test_trimming_restores_coherence(pairs, which):
     assert width(r) <= width(own)
 
 
+def rewritten(path, out, drop=(), zero=()):
+    """The CPHD of a single channel without the vectors `drop`, the samples of the vectors `zero` 0."""
+    from fastsar import _cphdxml
+    r = io._open_cphd(path)
+    v, S = np.array(r.read_pvp_array(0)), r.read_chip()
+    S[np.asarray(zero, int)] = 0
+    keep, b = np.setdiff1d(np.arange(len(v)), drop), open(path, 'rb').read()
+    x = b[b.index(b'<CPHD'):b.index(b'</CPHD>') + 7].decode()
+    for tag in ('NumVectors', 'RefVectorIndex'):
+        x = x.replace(f'<{tag}>{len(v) // (1 if tag == "NumVectors" else 2)}</{tag}>', f'<{tag}>{len(keep) // (1 if tag == "NumVectors" else 2)}</{tag}>')
+    _cphdxml.write_cphd(str(out), x, [v[keep]], [S[keep]])
+    return str(out)
+
+
+def test_common_support_counts_the_pulses_read(pairs, tmp_path):
+    """common_support's pulses are those form_cphd(aperture=) counts, where a file leaves vectors out of its pulse train (the
+    reader fills the slots) and where its first vectors hold no samples (the reader trims them): the two apertures cover one
+    interval of look directions, and the pair has the coherence of files that hold every vector, those with samples of 0."""
+    P = len(stack.geometry(pairs.az[0])['ant'])
+    early = np.arange(P // 4, 3 * P // 4, 4)                          # an eighth of the train, in the part that is common
+    a = rewritten(pairs.az[0], tmp_path / 'a.cphd', drop=early, zero=np.arange(17))
+    b = rewritten(pairs.az[1], tmp_path / 'b.cphd', zero=np.arange(9))
+    whole = rewritten(pairs.az[0], tmp_path / 'whole.cphd', zero=early)
+    for f, n, k in ((a, P - 17, 17), (b, P - 9, 9)):
+        g, m = stack.geometry(f), io.read_cphd(f, meta=True)[1]
+        assert len(g['ant']) == n and np.allclose(io.ecf_to_local(g['ant'], m), m['tx'], atol=1e-6)
+        assert np.allclose(g['times'], m['tx_time'], atol=1e-9) and np.allclose(g['srp'], m['srp'], atol=1e-6)
+        assert np.allclose(g['ant'], stack.geometry(pairs.az[0 if f == a else 1])['ant'][k:], atol=1e-6)
+        part, mp = stack.geometry(f, pulses=(5, 200)), io.read_cphd(f, meta=True, pulses=(5, 200))[1]
+        assert len(part['ant']) == len(mp['tx']) and np.allclose(io.ecf_to_local(part['ant'], mp), mp['tx'], atol=1e-6)
+    (oa, ob), cs = on_support((a, b), pairs.grid)
+    look = []
+    for o in (oa, ob):
+        u = pairs.grid['center'] - io.local_to_ecf(o['meta']['tx'], o['meta'])[list(np.subtract(o['pulses'], (0, 1)))]
+        look.append(np.degrees(np.arctan2(u @ pairs.grid['e1'], u @ pairs.grid['e2'])))
+    step = abs(look[0][1] - look[0][0]) / (cs['pulses'][0][1] - cs['pulses'][0][0])
+    med = [np.median(fastsar.process_stack(p, product='coherence', grid=pairs.grid, backend='cpu')['image'][24:-24, 24:-24])
+           for p in ((whole, pairs.az[1]), (a, b))]
+    print(f'{len(early)} of {P} vectors left out: apertures {np.round(look, 3).tolist()} degrees (a pulse is {step:.4f}), coherence '
+          f'{med[1]:.4f} against {med[0]:.4f} with every vector in the files')
+    assert np.abs(np.sort(look[0]) - np.sort(look[1])).max() < 1.5 * step
+    assert abs(med[1] - med[0]) < 0.004
+
+
+def test_a_pair_never_loses_its_support_in_silence(pairs, tmp_path, monkeypatch):
+    """The channel of a pair by its name is the channel by its index, common support included: 0.5 took the name's failure in the
+    planning for a file that is not a CPHD, and with a grid given formed each collection alone. A file whose parameters
+    cannot be read is an error, and raw files, which have no plan, say so."""
+    kw = dict(product='coherence', grid=pairs.grid, backend='cpu')
+    r, named = (fastsar.process_stack(pairs.az, channel=c, **kw) for c in (0, 'VV'))
+    assert named['support']['trimmed'] and np.array_equal(named['image'], r['image']) and named['baseline'] == r['baseline']
+    assert fastsar.process_stack(pairs.az, product='coherence', channel='VV', extent=(40.0, 40.0), backend='cpu')['support']['trimmed']
+    assert np.array_equal(stack.geometry(pairs.az[0], 'vv')['ant'], stack.geometry(pairs.az[0])['ant'])
+    with pytest.raises(ValueError, match="channel 'HH' not among"):
+        fastsar.process_stack(pairs.az, channel='HH', **kw)
+
+    def broken(*a, **k):
+        raise RuntimeError('unreadable parameters')
+    with monkeypatch.context() as m:
+        m.setattr(stack, 'geometry', broken)
+        with pytest.raises(RuntimeError, match='unreadable'):
+            fastsar.process_stack(pairs.az, **kw)
+    raw = []
+    col = sim.make_collect(res=2.0, scene=60.0, r0=20e3)
+    for k in range(2):
+        d = tmp_path / f'palsar{k}'
+        d.mkdir()
+        sim.write_palsar(str(d), col, np.zeros((1, 3)), np.ones(1), LAT, LON, H0, heading=30.0)
+        raw.append(str(d))
+    small = stack.ground_grid((LAT, LON, H0), 60.0, 2.0, azimuth=120.0)
+    with pytest.warns(fastsar.FastSARWarning, match='no common support was planned.*PALSAR'):
+        r = fastsar.process_stack(raw, product='coherence', grid=small, backend='cpu')
+    assert 'support' not in r and any('no common support was planned' in n for n in r['notes'])
+    with pytest.raises(ValueError, match='the default grid is planned.*PALSAR.*give grid='):
+        fastsar.process_stack(raw, product='mean', backend='cpu')
+
+
+def test_a_pair_of_moving_beams(tmp_path):
+    """Two stripmap collections (the scene reference point follows the antenna) of stable clutter at grazing angles 0.6 degrees
+    apart, the second with an orbit error: process_stack's defaults, which took no moving beam before 1.0, form them from
+    the band both have on the ground, and the pair is coherent; each formed alone it is not. A selection of pulses
+    is refused in words that name the way."""
+    rng = np.random.default_rng(4)
+    n = 9000
+    pos, amp = np.c_[rng.uniform(-34, 34, (n, 2)), np.zeros(n)], rng.standard_normal(n) + 1j * rng.standard_normal(n)
+    files = []
+    for k, (graze, err) in enumerate(((35.0, (0.0, 0.0)), (35.6, (0.9, -0.7)))):
+        col = sim.make_collect(res=0.5, scene=70.0, r0=6e3, graze_deg=graze)
+        srp = np.zeros_like(col.ant)
+        srp[:, 1] = col.ant[:, 1]
+        back = np.linalg.norm(srp - col.ant, axis=1) - np.linalg.norm(col.ant, axis=1)
+        S = sim.simulate(col, pos, amp, eps=1e-6) * np.exp(4j * np.pi / sim.C * np.outer(back, col.freqs))
+        E, N, U = sim.enu_axes(LAT, LON)
+        lat, lon, h = (float(v) for v in io.ecf_to_geodetic(io.geodetic_to_ecf(LAT, LON, H0) + err[0] * E + err[1] * N))
+        files.append(str(tmp_path / f'strip{k}.cphd'))
+        sim.write_cphd(files[-1], col, S.astype(np.complex64), lat, lon, h, heading=30.0, srp=srp, start=f'2026-01-0{k + 1}T00:00:00.000000Z')
+    grid = stack.ground_grid((LAT, LON, H0), 44.0, 0.4, azimuth=120.0)
+    assert stack.geometry(files[0])['moving'] and stack.geometry(files[0])['srp_pulses'].shape == (col.Np, 3)
+    kw = dict(product='coherence', grid=grid, backend='cpu')
+    r, own = fastsar.process_stack(files, **kw), fastsar.process_stack(files, aperture='full', **kw)
+    med = [float(np.median(q['image'][20:-20, 20:-20])) for q in (r, own)]
+    share = 1 - 0.6 / stack.baseline(*files)['critical_graze']
+    print(f"moving pair: coherence {med[0]:.3f} from the common band ({r['support']['overlap_range']}, by the angles {share:.3f}), {med[1]:.3f} from "
+          'the images cut to it')
+    assert med[0] > 0.97 and med[1] < med[0] - 0.1
+    assert r['support']['trimmed'] and r['support']['pulses'] is None and np.allclose(r['support']['overlap_range'], share, atol=0.02)
+    assert not own['support']['trimmed'] and min(r['overlap']) > 0.98 and any('whose beam sees each pixel' in q for q in r['notes'])
+    ph = fastsar.process_stack(files, product='interferogram', grid=grid, backend='cpu')
+    assert ph['phase_std'] < 0.2 and ph['height_of_ambiguity'] < 0
+    with pytest.raises(ValueError, match="a selection of pulses is for a spotlight.*aperture='full'"):
+        fastsar.form_cphd(files[0], grid=grid, aperture=(10, 200), backend='cpu')
+
+
 @pytest.mark.parametrize('what, amount', [('toward', 0.003), ('toward', -0.003), ('height', 0.15), ('height', -0.15)])
 def test_the_signs_of_motion_and_height(tmp_path, what, amount):
     """The phase of an interferogram times its factors: the middle of a scene that lies 3 mm nearer the radar (or
@@ -568,6 +689,114 @@ def test_the_signs_of_motion_and_height(tmp_path, what, amount):
     assert days == 1 and days2 == -1
     assert 0.8 * abs(amount) < got * np.sign(amount) < 1.1 * abs(amount)
     assert abs(back + got if what == 'toward' else back - got) < 0.1 * abs(amount)
+
+
+@pytest.mark.parametrize('slope', [0.6, -0.3])
+def test_topographic_phase_of_a_slope(tmp_path, slope):
+    """Ground that falls (or climbs) away from the radar, between two grazing angles: the interferogram's phase has the sign and
+    the size of the height each pixel shows, 2 pi h / (height of ambiguity), and a surface given leaves none of it. The
+    three substitutions of 0.5.0 left a quarter of the height on the steeper one."""
+    rng, n = np.random.default_rng(2), 6000
+    cols = [sim.make_collect(res=0.8, scene=80.0, r0=8e3, graze_deg=g) for g in (50.0, 50.08)]
+    away = -cols[0].ant[cols[0].Np // 2] * [1, 1, 0]
+    away = away / np.linalg.norm(away)
+    pos = np.c_[rng.uniform(-60, 60, (n, 2)), np.zeros(n)]
+    pos[:, 2] = -slope * (pos @ away)
+    amp = rng.standard_normal(n) + 1j * rng.standard_normal(n)
+    files = []
+    for k, c in enumerate(cols):
+        files.append(str(tmp_path / f'{k}.cphd'))
+        sim.write_cphd(files[-1], c, sim.simulate_brute(c, pos, amp).astype(np.complex64), LAT, LON, H0)
+    E, N, U = sim.enu_axes(LAT, LON)
+    c0, ax = io.geodetic_to_ecf(LAT, LON, H0), away[0] * E + away[1] * N
+
+    def dem(lat, lon):
+        d = (io.geodetic_to_ecf(lat, lon, np.full(np.shape(lat), H0)) - c0) @ ax
+        return H0 - slope * d
+    a = fastsar.form_cphd(files[0], backend='cpu', aperture='full')
+    b = fastsar.form_cphd(files[1], backend='cpu', aperture='full', grid=stack.as_grid(a))
+    raw = stack.interferogram(a, b, window=3, fringe=False)
+    flat = stack.interferogram(a, b, window=3, fringe=False, dem=dem)
+    nx, ny = a['image'].shape
+    core = (slice(nx // 4, -(nx // 4)), slice(ny // 4, -(ny // 4)))
+    i, j = np.meshgrid(np.arange(nx), np.arange(ny), indexing='ij')
+    p = a['origin'] + (i * a['spx'])[..., None] * a['e1'] + (j * a['spy'])[..., None] * a['e2']
+    y = (io.local_to_ecf(p, a['meta']) - c0) @ ax                         # m away from the radar, on the plane
+    h = -slope * y / (1 + slope * np.tan(a['graze']))                       # z = -slope (y + z tan(graze))
+    want = np.exp(2j * np.pi * h / raw['height_of_ambiguity'])
+    w = raw['coherence'][core]
+    fit = lambda ph, model: np.angle((w * np.exp(1j * ph[core]) * np.conj(model[core]))[w > 0.6])
+    turn = lambda d: np.angle(np.exp(1j * d) * np.exp(-1j * np.angle(np.exp(1j * d).mean())))
+    print(f'slope {slope}: height {np.ptp(h[core]):.1f} m, height of ambiguity {raw["height_of_ambiguity"]:.2f} m; phase against '
+          f'the model {turn(fit(raw["image"], want)).std():.3f} rad, with the surface removed {turn(fit(flat["image"], np.ones_like(want))).std():.3f}')
+    assert np.ptp(h[core]) > 1.5 * abs(raw['height_of_ambiguity'])
+    assert turn(fit(raw['image'], want)).std() < 0.5                       # (the slope's fringes run through the 3 x 3 window)
+    assert turn(fit(flat['image'], np.ones_like(want))).std() < 0.3
+    assert turn(fit(raw['image'], np.conj(want))).std() > 1.0              # the other sign does not fit
+
+
+@pytest.mark.parametrize('squint', [25.0, 0.0])
+def test_topographic_phase_against_a_simulation(tmp_path, squint):
+    """A hill of 10 m on a slope, seen `squint` degrees off broadside at 60 degrees of grazing from two tracks: a raised point then
+    shows to the side of the line of sight as well as before it, and the surface given leaves none of the simulated echoes'
+    phase. (Looked up along the line of sight alone the heights were meters off.)"""
+    rng, n = np.random.default_rng(5), 9000
+    files, cols = [], []
+    hill = lambda x, y: 0.12 * y + 10.0 * np.exp(-((x - 5.0) ** 2 + (y + 4.0) ** 2) / (2 * 20.0 ** 2))         # local x, y (m)
+    pos = np.c_[rng.uniform(-75, 75, (n, 2)), np.zeros(n)]
+    pos[:, 2] = hill(pos[:, 0], pos[:, 1])
+    amp = rng.standard_normal(n) + 1j * rng.standard_normal(n)
+    for k, graze in enumerate((60.0, 60.06)):
+        c = sim.make_collect(res=0.8, scene=90.0, r0=8e3, graze_deg=graze)
+        mid = c.ant[c.Np // 2]
+        along = c.ant[-1] - c.ant[0]
+        along /= np.linalg.norm(along)
+        c = dataclasses.replace(c, ant=c.ant + np.linalg.norm(mid[:2]) * np.tan(np.radians(squint)) * along)
+        files.append(str(tmp_path / f'{k}.cphd'))
+        sim.write_cphd(files[-1], c, sim.simulate_brute(c, pos, amp).astype(np.complex64), LAT, LON, H0)
+        cols.append(c)
+    E, N, U = sim.enu_axes(LAT, LON)
+    c0 = io.geodetic_to_ecf(LAT, LON, H0)
+
+    def dem(lat, lon):
+        x = io.geodetic_to_ecf(lat, lon, np.full(np.shape(lat), H0)) - c0
+        return H0 + hill(x @ E, x @ N)
+    a = fastsar.form_cphd(files[0], backend='cpu', aperture='full')
+    b = fastsar.form_cphd(files[1], backend='cpu', aperture='full', grid=stack.as_grid(a))
+    nx, ny = a['image'].shape
+    flat = stack.interferogram(a, b, window=5, fringe=False, dem=dem)
+    raw = stack.interferogram(a, b, window=5, fringe=False)
+    core = (slice(nx // 6, -(nx // 6)), slice(ny // 6, -(ny // 6)))
+    good = flat['coherence'][core] > 0.7
+    rms = lambda r: float(np.std(np.angle(np.exp(1j * (r['image'][core][good] - np.angle(np.exp(1j * r['image'][core][good]).mean()))))))
+    print(f'height of ambiguity {raw["height_of_ambiguity"]:.1f} m; phase {rms(raw):.2f} rad rms, with the surface removed {rms(flat):.2f}')
+    assert good.mean() > 0.6 and rms(raw) > 1.0 and rms(flat) < 0.25
+    # the heights the pixels show: at the surface point of each, the range and Doppler are the pixel's
+    step = 8
+    ground, grid = stack._ground(a, dem, step)
+    g = stack.as_grid(a)
+    h = (ground - g['origin']) @ np.cross(g['e1'], g['e2'])
+    i, j = np.arange(0, nx + step, step), np.arange(0, ny + step, step)
+    P = a['origin'] + (i * a['spx'])[:, None, None] * a['e1'] + (j * a['spy'])[None, :, None] * a['e2']
+    q = 0.5 * (a['meta']['tx'] + a['meta']['rcv'])[a['pulses'][0]:a['pulses'][1]]
+    A, v = q[len(q) // 2], q[len(q) // 2 + 1] - q[len(q) // 2 - 1]
+    v = v / np.linalg.norm(v)
+    llh = products.geolocate(a, *np.meshgrid(i, j, indexing='ij'), height=dem)
+    X = io.ecf_to_local(io.geodetic_to_ecf(*llh), a['meta'])
+    assert np.abs(np.linalg.norm(X - A, axis=-1) - np.linalg.norm(P - A, axis=-1)).max() < 0.01 and np.abs((X - P) @ v).max() < 0.01
+    assert np.abs(X[..., 2] - P[..., 2] - h).max() < 0.02 and np.ptp(h) > 8
+    # sign and size: the simulated echoes' phase is 1.00 times the phase of the surface, by the factor that lines it up best
+    model = 2 * np.pi * stack._topography(a, b, ground, grid)[:-1, :-1]
+    at = (slice(0, step * model.shape[0], step), slice(0, step * model.shape[1], step))
+    k = np.zeros(raw['image'].shape, bool)
+    k[core] = good
+    r = raw['image'][:step * model.shape[0], :step * model.shape[1]][at]
+    use = k[:step * model.shape[0], :step * model.shape[1]][at]
+    size = np.arange(-1.5, 1.505, 0.01)
+    fits = [abs(np.exp(1j * (r[use] - s * model[use])).mean()) for s in size]
+    best = size[int(np.argmax(fits))]
+    print(f'the echoes hold {best:.2f} times the phase of the surface (coherence {max(fits):.3f}; {fits[50]:.3f} at the other sign)')
+    assert abs(best - 1.0) < 0.05 and max(fits) > 0.95 and fits[50] < 0.8
 
 
 def test_interferogram_of_a_height_step(pairs, tmp_path, need):

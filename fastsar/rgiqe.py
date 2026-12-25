@@ -932,8 +932,11 @@ class Radiometry:
                     try:
                         a = r.read_support_array(gid)
                         p = _Pattern.from_array(a['Gain'] if a.dtype.names else a[..., 0], sa.X0, sa.Y0, sa.XSS, sa.YSS)
-                    except Exception:                              # an unreadable array: fall back on the polynomial
+                    except Exception as e:                         # an unreadable array: fall back on the polynomial
                         p = None
+                        _warnings.warn(f"the {part} gain array {gid!r} of the antenna ({k}) cannot be read ({type(e).__name__}: {e}): "
+                                       + ('its gain polynomial serves in its place, in the calibration too'
+                                          if getattr(gp, 'GainPoly', None) is not None else 'that part of the pattern is missing'))
                     if p is not None:
                         src.add('gain arrays')
                 if p is None and getattr(gp, 'GainPoly', None) is not None:
@@ -1180,6 +1183,11 @@ def _measure_noise(r, ch, pv, fsel, K, history=None):
                                 lambda: _mean_power(r, ch, int(K), first, first + span, history))[1]
         scss = float(np.mean(got))
     Ku, k0 = int(K), 0
+    if history is None and {'SC0', 'FX1', 'FX2'} <= set(names):    # the samples that hold the band, as the reader takes them
+        from .io import _band_part
+        part = _band_part(r, ch, int(K))
+        if part is not None:
+            k0, Ku = part['samples'][0], part['samples'][1] - part['samples'][0]
     tau = np.fft.fftfreq(Ku, scss)
     t1, t2 = float(np.mean(_pvp(pv, 'TOA1')[rows])), float(np.mean(_pvp(pv, 'TOA2')[rows]))
     (t1, t2), _ = _held_window(t1, t2, float(tau.min()), float(tau.max()))     # as the samples hold it

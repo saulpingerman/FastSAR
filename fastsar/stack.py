@@ -17,9 +17,9 @@ spacing and the azimuth of e2; as_grid takes that dict, the same things under ot
 form_cphd or process_cphd (the same pixels as that product). form_cphd(grid=) and process_cphd(grid=) form a
 collection directly on the grid, in the collection's own local frame. The plane is flat: a distance d from the
 center it stands d^2 / (2 R) above the surface of the center's height (0.7 m at 3 km, 8 m at 10 km, 71 m at 30
-km), and ground at the center's height there appears displaced toward the radar by that height over the tangent
-of the grazing angle, differently for each look direction. Over tens of kilometers a stack is therefore better
-cut into grids of a few kilometers each.
+km), and ground at the center's height, below the plane there, appears displaced away from the radar by that height times
+the tangent of the grazing angle, at squint to the side as well, and so differently for each look direction. Over tens
+of kilometers a stack is therefore better cut into grids of a few kilometers each.
 
 Registration. Collections formed on one grid agree only as well as their orbits and timing are known, which for
 the small satellites measured is 9 to 22 m (docs/stack.md). register finds one translation per image
@@ -81,11 +81,17 @@ def _pair(v, name):
     return float(a[0]), float(a[-1])
 
 
+def _no_height(give):
+    _warnings.warn('no height given, so the grid lies on the WGS-84 ellipsoid (0 m), and a scene at another height appears '
+                   'displaced on it by about the difference times the tangent of the grazing angle. Give '
+                   f'{give}, in meters above the ellipsoid (products.geolocate gives the height of a form_cphd image)')
+
+
 def ground_grid(center, extent, spacing, azimuth=0.0):
     """An Earth-fixed ground grid, horizontal at its center.
 
-    center: (latitude, longitude) or (latitude, longitude, height): degrees, and meters above the WGS-84 ellipsoid
-    (default 0). extent: the sides in meters along e1 and e2 (one number: a square). spacing: the pixel spacings
+    center: (latitude, longitude, height): degrees, and meters above the WGS-84 ellipsoid; without the height the
+    grid lies on the ellipsoid (0 m), with a FastSARWarning. extent: the sides in meters along e1 and e2 (one number: a square). spacing: the pixel spacings
     in meters along e1 and e2 (one number: square pixels). azimuth: of e2, degrees clockwise from north; e1 = e2 x
     up, 90 degrees clockwise of it (azimuth 0: e2 north, e1 east; a radar looking along e2 has its shadows down
     the rows of the display, sidd.shadows_down).
@@ -98,6 +104,8 @@ def ground_grid(center, extent, spacing, azimuth=0.0):
     if c.size not in (2, 3) or not np.all(np.isfinite(c)) or abs(c[0]) > 90:
         raise ValueError(f'center must be (latitude, longitude[, height]) in degrees and meters, got {center!r}')
     lat, lon, h = float(c[0]), float(c[1]), float(c[2]) if c.size == 3 else 0.0
+    if c.size == 2:
+        _no_height('center=(latitude, longitude, height)')
     (L1, L2), (spx, spy) = _pair(extent, 'extent'), _pair(spacing, 'spacing')
     east, north, up = _enu(lat, lon)
     a = np.radians(float(azimuth))
@@ -149,6 +157,8 @@ def as_grid(grid):
             if 'center' in g:
                 cen = np.ravel(np.asarray(g['center'], np.float64))
             elif 'lat' in g and 'lon' in g:
+                if g.get('height') is None:
+                    g.pop('height', None), _no_height('height')
                 cen = np.ravel(io.geodetic_to_ecf(float(g['lat']), float(g['lon']), float(g.get('height', 0.0))))
             else:
                 raise ValueError('grid: give origin (ECEF of pixel (0, 0)), center (ECEF), or lat and lon')
@@ -226,28 +236,34 @@ def _grid_of(out):
 
 
 # ---------------------------------------------------------------------------------------------- geometry of a pair
-def geometry(source, channel=0):
+def geometry(source, channel=0, *, pulses=None):
     """The collection geometry a stack is planned from, without the phase history: from a CPHD file (its
     per-pulse parameters alone are read, and 16 pulses' samples of a Capella file whose grid is wider than its band:
-    io.band_over_samples) or a product of form_cphd.
+    io.band_over_samples) or a product of form_cphd. channel: of a file, as read_cphd's: an index, an identifier or a
+    polarization. pulses: of a file, the vectors to read, as read_cphd's. The pulses of a file are those read_cphd makes of
+    it and form_cphd(aperture=) counts: without the vectors at the ends of the aperture that have no positions or samples
+    (a few vectors' samples are read there), and with an empty pulse in each slot of the pulse train the file leaves out.
 
     -> dict(ant [P, 3] (antenna phase centers, ECEF: the mean of the transmit and receive positions), srp [3] (the
-    mid-aperture scene reference point, ECEF), band (first, last frequency, Hz), times [P] (transmit, s from the
-    start), start (the collection start as the file gives it), name, collector, path)."""
+    mid-aperture scene reference point, ECEF), srp_pulses [P, 3] (every pulse's), moving (whether it moves with the
+    beam, by form_cphd's rule: more than a range resolution), band (first, last frequency, Hz), times [P] (transmit, s
+    from the start), start (the collection start as the file gives it), name, collector, path)."""
     if isinstance(source, dict):
         m = source['meta']
         ant = 0.5 * (np.asarray(m['tx'], np.float64) + np.asarray(m['rcv'], np.float64))
-        return dict(ant=io.local_to_ecf(ant, m), srp=np.asarray(m['srp'], np.float64),
+        return dict(ant=io.local_to_ecf(ant, m), srp=np.asarray(m['srp'], np.float64), moving=source.get('mode') == 'moving',
+                    srp_pulses=None if m.get('srp_pulses') is None else io.local_to_ecf(m['srp_pulses'], m),
                     band=tuple(float(v) for v in source['band']), times=np.asarray(m['tx_time'], np.float64),
                     start=str(m.get('start')), name=m.get('core_name'), collector=m.get('collector'), path=None,
                     pulses=tuple(source['pulses']) if source.get('pulses') is not None else None)
     r = io._open_cphd(source)
     m = r.cphd_meta
     v03 = str(getattr(r, 'cphd_version', '') or '').startswith('0.3')
+    channel, arrays = io._cphd_channel(r, m, v03, channel)[:2]
     vb = r.read_pvp_array(channel)
     tx, rcv, srp = (np.asarray(vb[k], np.float64) for k in ('TxPos', 'RcvPos', 'SRPPos'))
     f0, fs = (np.asarray(vb[k], np.float64) for k in (('Fx0', 'Fx_SS') if v03 else ('SC0', 'SCSS')))
-    K = int((m.Data.ArraySize if v03 else m.Data.Channels)[channel].NumSamples)
+    K, tg = int(arrays[channel].NumSamples), None
     if not v03 and str(getattr(m.Global, 'DomainType', 'FX')) == 'TOA':       # the frequencies the reader makes of it
         tg = io._toa_grid(r, channel, K)
         f0, fs, K = tg['f0'], tg['df'], tg['K']
@@ -257,11 +273,25 @@ def geometry(source, channel=0):
         f0, fs = io.band_over_samples(f0, fs, np.asarray(vb['FX1'], np.float64), np.asarray(vb['FX2'], np.float64), K,
                                       getattr(coll_, 'CollectorName', None),
                                       lambda: io._mean_power(r, channel, K, 0, len(tx)))[:2]
-    P = len(tx)
+        part = io._band_part(r, channel, K)                      # the samples the reader takes, on the grid it takes
+        if part is not None:
+            f0 = io.band_on_grid(f0, fs, np.asarray(vb['FX1'], np.float64), np.asarray(vb['FX2'], np.float64), K,
+                                 part['power'])[0]
+            f0, K = f0 + part['samples'][0] * fs, part['samples'][1] - part['samples'][0]
+    t = np.asarray(vb['TxTime'], np.float64)
+    good = np.isfinite(np.concatenate([tx, rcv, srp], 1)).all(1)
+    (lo, hi), rows = io._rows_read(r, m, arrays, channel, v03, tg, t, good, pulses)
+    ok, mid = good[lo:hi], (lo + hi) // 2
+    if not ok.any():
+        raise ValueError(f'{source}: no pulse has valid positions')
+    u = np.arange(rows[-1] + 1)                                      # interior vectors without positions and empty slots
+    tx, rcv, srp = (np.stack([np.interp(u, rows[ok], v[lo:hi][ok, c]) for c in range(3)], 1) for v in (tx, rcv, srp))
     coll = getattr(m, 'CollectionID', None) or getattr(m, 'CollectionInfo', None)
     start = io._opt(m, 'Global.Timeline.CollectionStart') or io._opt(m, 'Global.CollectStart')
-    return dict(ant=0.5 * (tx + rcv), srp=srp[P // 2], band=(float(f0[P // 2]), float(f0[P // 2] + (K - 1) * fs[P // 2])),
-                times=np.asarray(vb['TxTime'], np.float64), start=None if start is None else io._start(start),
+    return dict(ant=0.5 * (tx + rcv), srp=srp[len(srp) // 2], srp_pulses=srp,
+                moving=bool(np.linalg.norm(np.ptp(srp, axis=0)) > C / (2 * K * fs[mid])),
+                band=(float(f0[mid]), float(f0[mid] + (K - 1) * fs[mid])),
+                times=io._fill_rows(t[lo:hi], rows), start=None if start is None else io._start(start),
                 name=getattr(coll, 'CoreName', None), collector=getattr(coll, 'CollectorName', None),
                 path=str(source), pulses=None)
 
@@ -336,13 +366,24 @@ def _directions(geo, point):
     return np.unwrap(np.arctan2(u @ east, u @ north)), np.hypot(u @ east, u @ north)
 
 
+def _moving_bands(ga, gb, point):
+    """The frequencies at which two collections whose beams move sample the ground-range wavenumbers both have at a ground
+    point (ECEF), seen from the pulse of each whose scene reference point passes nearest it: ((first, last) of each, Hz), and
+    the fractions of their bands."""
+    cg = [_directions(dict(ant=g['ant'][[int(np.argmin(np.linalg.norm(g['srp_pulses'] - point, axis=1)))]]), point)[1][0] for g in (ga, gb)]
+    lo, hi = (f(g['band'][k] * c for g, c in zip((ga, gb), cg)) for k, f in ((0, max), (1, min)))
+    return (tuple((float(lo / c), float(hi / c)) for c in cg),
+            tuple(float(max(0.0, (hi - lo) / (g['band'][1] - g['band'][0]) / c)) for g, c in zip((ga, gb), cg)))
+
+
 def common_support(a, b, point=None):
     """The part of the ground spectrum that two collections of one scene both have, and the selection of each
     collection's phase history that covers it: what a coherent pair is formed from.
 
     a, b: CPHD files (their per-pulse parameters alone are read) or products of form_cphd (the whole collection
-    each came from is considered, not the pulses it used). point: the ground point (ECEF, or (latitude, longitude,
-    height)) the geometry is taken at, default a's scene reference point.
+    each came from is considered, not the pulses it used; the pulses of a file are numbered as read_cphd reads them,
+    geometry). point: the ground point (ECEF, or (latitude, longitude, height)) the geometry is taken at, default a's
+    scene reference point.
 
     A pulse that looks at the point from the direction phi samples, at frequency f, the ground wavenumber of
     radius 2 f cos(graze) / c in that direction. The common support is the interval of directions both apertures
@@ -350,7 +391,8 @@ def common_support(a, b, point=None):
     over its center radius), and in each direction the radii both bands reach: the grazing angle changes along a
     squinted aperture, so the radial limits follow the direction, and a difference in grazing angle or in band
     between the collections moves them. Each collection covers it with the pulses in the interval and, on every
-    pulse, the frequencies between the limits over its own cos(graze).
+    pulse, the frequencies between the limits over its own cos(graze). (A moving beam forms each pixel from the pulses that
+    see it, and form_cphd takes no selection of pulses for it: process_stack forms such a pair from the common band.)
 
     -> dict(inside (bool: there is a common support), pulses ((first, last + 1) of each collection), bands (for
     each, [pulses, 2]: the first and last frequency of every pulse, Hz): the aperture= and band= of form_cphd;
@@ -1579,18 +1621,6 @@ def _sensitivity(a, b, point):
     return float(rho * (np.tan(np.arccos(cg[0])) - np.tan(np.arccos(cg[1]))))
 
 
-def _plane_fit(a, b):
-    """_sensitivity over the grid of a: -> (c0, c1, c2) with the sensitivity at pixel (i, j) c0 + c1 i + c2 j."""
-    g = _grid_of(a)
-    nx, ny = g['shape']
-    pts, val = [], []
-    for i in (0.0, nx / 2.0, nx - 1.0):
-        for j in (0.0, ny / 2.0, ny - 1.0):
-            pts.append((1.0, i, j))
-            val.append(_sensitivity(a, b, g['origin'] + i * g['spx'] * g['e1'] + j * g['spy'] * g['e2']))
-    return np.linalg.lstsq(np.array(pts), np.array(val), rcond=None)[0]
-
-
 def _upsample(c, shape, step, xp):
     """A lattice c [ni, nj] of values at every step-th pixel, bilinearly at every pixel of shape (an array of xp)."""
     c = xp.asarray(np.asarray(c, np.float32))
@@ -1605,28 +1635,48 @@ def _upsample(c, shape, step, xp):
     return along(along(c, shape[1], 1), shape[0], 0)
 
 
-def _height(out, dem, step=4, iterations=3):
-    """The height (m) above a product's grid plane of the surface dem(lat, lon) -> height (m above the WGS-84
-    ellipsoid; arrays of degrees) where each pixel shows it, at every step-th pixel [ni, nj] (the lattice reaches
-    past the last pixel). A point h above the plane appears displaced toward the radar by h tan(graze) of ground
-    range, so the pixel's height is the surface's that far behind it, found by repeated substitution (a surface
-    steep enough to lay over itself has several such points; one is returned)."""
-    g = _grid_of(out)
-    nx, ny = g['shape']
-    n = np.cross(g['e1'], g['e2'])
-    i, j = np.arange(0, nx + step, step), np.arange(0, ny + step, step)
-    P = g['origin'] + (i * g['spx'])[:, None, None] * g['e1'] + (j * g['spy'])[None, :, None] * g['e2']
+def _center(out):
+    """The center of the aperture a product was formed from, and the direction of flight there (ECEF), as its grid sees them:
+    a grid displaced by a registration (shift) leaves the orbit where the file states it."""
+    from .products import _aperture
     geo = geometry(out)
     lo, hi = geo.get('pulses') or (0, len(geo['ant']))
-    u = g['center'] - geo['ant'][(lo + hi) // 2]
-    ug = u - (u @ n) * n
-    back = ug / np.linalg.norm(ug) * (-(u @ n) / np.linalg.norm(ug))             # tan(graze), away from the radar
-    h = np.zeros(P.shape[:2])
-    for _ in range(int(iterations)):
-        lat, lon, _h = io.ecf_to_geodetic((P + h[..., None] * back).reshape(-1, 3))
-        H = np.asarray(dem(np.asarray(lat), np.asarray(lon)), np.float64)
-        h = ((io.geodetic_to_ecf(lat, lon, H) - g['origin']) @ n).reshape(P.shape[:2])
-    return h
+    a, v = _aperture(geo['ant'][lo:hi])
+    if out.get('shift') is not None and any(out['shift']):
+        R = np.asarray(out['meta']['R'], np.float64)
+        a = a + out['shift'][0] * (np.asarray(out['e1'], np.float64) @ R) + out['shift'][1] * (np.asarray(out['e2'], np.float64) @ R)
+    return a, v
+
+
+def _ground(out, dem, step=4):
+    """The points (ECEF) of the surface dem(lat, lon) -> height (m above the WGS-84 ellipsoid; arrays of degrees) that a
+    product's pixels show, at every step-th pixel (the lattice reaches past the last one), and the pixels' own points on
+    the grid plane: (X, P), [ni, nj, 3]. The surface point has the pixel's range and Doppler from the center of the aperture
+    formed (products._on_surface, geolocate's own search): h above the plane it lies h tan(graze) behind the pixel along the
+    line of sight's ground direction, and at squint also to the side of it. NaN, with a FastSARWarning that counts them,
+    where the surface has no height or the pixel shows the face of a vertical step."""
+    from .products import _nan_note, _on_surface
+    g = _grid_of(out)
+    nx, ny = g['shape']
+    i, j = np.arange(0, nx + step, step), np.arange(0, ny + step, step)
+    P = g['origin'] + (i * g['spx'])[:, None, None] * g['e1'] + (j * g['spy'])[None, :, None] * g['e2']
+    a, v = _center(out)
+    X, bare, face = _on_surface(P, a, v, io.ecf_to_geodetic, dem)
+    why = _nan_note(P[..., 0].size, bare, face)
+    if why:
+        _warnings.warn(f'interferogram: of the lattice its topographic phase is taken on, {why}; the interferogram is 0 there')
+    return X, P
+
+
+def _topography(a, b, X, P):
+    """The topographic phase of a b* (cycles) at the pixels of a whose grid points are P and which show the ground points X
+    (ECEF): each image's phase at a pixel is 4 pi f / c times the pixel's distance from its antenna less the ground
+    point's, at the middle of its band and of its aperture. In a the two distances are the same; what b sees is the phase:
+    to first order in the height above the plane, 2 pi h / height_of_ambiguity."""
+    f = [0.5 * (o['band'][0] + o['band'][1]) for o in (a, b)]
+    at = [_center(o)[0] for o in (a, b)]
+    far = lambda q: np.linalg.norm(P - q, axis=-1) - np.linalg.norm(X - q, axis=-1)
+    return 2.0 / C * (f[0] * far(at[0]) - f[1] * far(at[1]))
 
 
 def interferogram(a, b, window=7, *, fringe=True, dem=None, dem_step=4, floor=True):
@@ -1674,13 +1724,22 @@ def interferogram(a, b, window=7, *, fringe=True, dem=None, dem_step=4, floor=Tr
     notes = list(a.get('notes', []))
     if dem is not None:
         step = int(max(1, dem_step))
-        h = _height(a, dem, step)
-        kc = _plane_fit(a, b)
-        ii, jj = np.arange(h.shape[0]) * step, np.arange(h.shape[1]) * step
-        cyc = _upsample(h * (kc[0] + kc[1] * ii[:, None] + kc[2] * jj[None, :]), x.shape, step, xp)
+        X, P = _ground(a, dem, step)
+        h = (X - g0['origin']) @ np.cross(g0['e1'], g0['e2'])
+        cyc = _topography(a, b, X, P)
+        none = ~np.isfinite(h)
+        if none.any():                                # pixels whose height is not known hold no phase
+            if none.all():
+                raise ValueError('interferogram: the surface given has no height in the scene')
+            out_ = _upsample(none, x.shape, step, xp) > 0
+            valid = valid & ~out_
+            za, zb = xp.where(out_, 0, za), xp.where(out_, 0, zb)
+            x = xp.where(out_, 0, x)
+            cyc = np.where(none, 0.0, cyc)
+        cyc = _upsample(cyc, x.shape, step, xp)
         turn = lambda u, c: u * (xp.cos(2 * np.pi * c) - 1j * xp.sin(2 * np.pi * c)).astype(xp.complex64)
         x = _rowwise(turn, x, cyc)
-        notes.append(f'interferogram: the topographic phase of the surface given removed ({np.ptp(h):.1f} m of relief '
+        notes.append(f'interferogram: the topographic phase of the surface given removed ({np.nanmax(h) - np.nanmin(h):.1f} m of relief '
                      'above the grid plane)')
         del cyc
     f, found = np.zeros(2), False
@@ -1970,7 +2029,10 @@ def process_stack(cphds, output=None, *, product='mean', grid=None, reference=0,
         two collections of a coherent pair are formed from their common support (stack.common_support): the
         pulses that look from the interval of azimuth both apertures cover and, on each pulse, the frequencies
         whose ground-range wavenumbers both bands hold, under one weighting of that support. What one collection
-        has alone only lowers the coherence, and it is removed from the phase history, not from the image.
+        has alone only lowers the coherence, and it is removed from the phase history, not from the image. For a moving
+        beam, whose pixels are formed from the pulses that see them, the frequencies alone are cut, to the band both
+        collections have on the ground at the grid's center. The support
+        is planned from CPHD files: a pair of raw files is formed as each would be alone, with a FastSARWarning.
     dem: an interferogram's surface (stack.interferogram's), whose topographic phase is removed. It does not
         focus anything: terrain-informed focusing (fastsar.terrain, process_cphd(dem=)) corrects an image on a
         collection's own axes along its line of sight, and the collections of a stack share one grid.
@@ -2029,13 +2091,15 @@ def process_stack(cphds, output=None, *, product='mean', grid=None, reference=0,
     t_start = time.perf_counter()
     timing = dict(read=0.0, form=0.0, register=0.0, combine=0.0, write=0.0)
     notes = []
-    geos = None
-    try:
-        geos = [geometry(p, channel) for p in paths]
-    except Exception as e:                                           # not CPHD files: no plan from their pulses
-        if grid is None:
-            raise ValueError(f'the default grid is planned from the per-pulse parameters of CPHD files ({e}): '
-                             'give grid= (fastsar.stack.ground_grid)') from e
+    # what is planned from the per-pulse parameters of CPHD files: the default grid, and a pair's common support
+    geos, raw = None, None
+    if grid is None or product != 'mean':
+        raw = next((f'{p} is {kind}' for p, (reader, kind) in zip(paths, map(io._reader_of, paths)) if reader is not io.read_cphd), None)
+        if raw is None:
+            geos = [geometry(p, channel, pulses=(reader_options or {}).get('pulses')) for p in paths]
+        elif grid is None:
+            raise ValueError(f'the default grid is planned from the per-pulse parameters of CPHD files, and {raw}: give grid= '
+                             '(fastsar.stack.ground_grid)')
     g = _default_grid(paths[reference], geos, reference, spacing, extent) if grid is None else as_grid(grid)
     mpx = g['shape'][0] * g['shape'][1] / 1e6
 
@@ -2048,10 +2112,19 @@ def process_stack(cphds, output=None, *, product='mean', grid=None, reference=0,
 
     order = [reference] + [k for k in range(n) if k != reference]
     select, support, bl = {}, None, None
+    if product != 'mean' and raw is not None:
+        notes.append(f'no common support was planned for the pair, which takes CPHD files, and {raw}: each collection was formed '
+                     'as it would be alone, and what one has alone lowers the coherence')
+        _warnings.warn('process_stack: ' + notes[-1])
     if product != 'mean' and geos is not None:                       # the pair on its common support
         cs = common_support(geos[order[0]], geos[order[1]], g['center'])
         bl = baseline(geos[order[0]], geos[order[1]], g['center'])
         support = {k: v for k, v in cs.items() if k != 'bands'}
+        moving = any(geos[k]['moving'] for k in order)
+        if moving and cs['inside']:                                  # each pixel's pulses are the beam's: the band alone is cut
+            cs['bands'], cs['overlap_range'] = _moving_bands(geos[order[0]], geos[order[1]], g['center'])
+            cs['pulses'] = (aperture, aperture)
+            support.update(pulses=None, overlap_range=cs['overlap_range'])
         # a fifth of a square cell's aperture, or a tenth of a band, is too little to form an image from
         enough = (cs['inside'] and cs['azimuth_deg'] >= 0.2 * cs['azimuth_needed_deg']
                   and min(cs['overlap_range']) >= 0.1)
@@ -2062,8 +2135,9 @@ def process_stack(cphds, output=None, *, product='mean', grid=None, reference=0,
                          'band: too little to form from, each was formed as it would be alone')
         if support['trimmed']:
             select = {order[0]: (cs['pulses'][0], cs['bands'][0]), order[1]: (cs['pulses'][1], cs['bands'][1])}
-            notes.append(f"the two collections were formed from their common support: {cs['azimuth_deg']:.2f} degrees "
-                         f"of azimuth ({cs['azimuth_available_deg']:.2f} common), "
+            notes.append('the two collections were formed from their common support: '
+                         + ('the pulses whose beam sees each pixel, ' if moving else f"{cs['azimuth_deg']:.2f} degrees "
+                            f"of azimuth ({cs['azimuth_available_deg']:.2f} common), ") +
                          f"{100 * cs['overlap_range'][0]:.0f}% and {100 * cs['overlap_range'][1]:.0f}% of their bands")
         elif not cs['inside']:
             notes.append('the two collections have no common support (outside the critical baseline): each was '

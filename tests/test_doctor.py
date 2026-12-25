@@ -20,7 +20,7 @@ def test_this_machine(capsys):
 
 
 def machine(monkeypatch, *, compiler=True, openmp=True, nvidia=None, tpu=False, missing=(), prebuilt=None, mode='',
-            simd=('AVX2',)):
+            simd=('AVX2',), probe=False):
     """prebuilt: the level label of the prebuilt kernels the made-up installation carries (None: none)."""
     from fastsar import _build
     monkeypatch.setattr(doctor, '_compiler', lambda: dict(
@@ -38,7 +38,7 @@ def machine(monkeypatch, *, compiler=True, openmp=True, nvidia=None, tpu=False, 
                  for name, _, _, _, what in _build.KERNELS}))
     real = doctor._has
     monkeypatch.setattr(doctor, '_has', lambda m: False if m in missing else (True if m in ('jax', 'numpy', 'scipy') else real(m)))
-    return doctor.check(probe=False)
+    return doctor.check(probe=probe)
 
 
 def test_no_compiler(monkeypatch):
@@ -84,6 +84,21 @@ def test_gpu_without_cupy(monkeypatch, cuda, wheel):
     assert not c['backends']['cuda']['ok'] and 'CuPy is not installed' in c['backends']['cuda']['why']
     t = [t for t in c['todo'] if 'CuPy' in t['what']]
     assert len(t) == 1 and t[0]['pip'] and wheel in t[0]['command'] and ' -m pip install ' in t[0]['command']
+
+
+def test_a_hidden_gpu_asks_for_no_other_cupy(monkeypatch):
+    """CUDA_VISIBLE_DEVICES='' under a CUDA 13 driver: --install would have put cupy-cuda13x beside the cupy-cuda12x that FastSAR brings."""
+    from importlib.machinery import ModuleSpec
+    from types import SimpleNamespace
+
+    def none_there():
+        raise RuntimeError('cudaErrorNoDevice: no CUDA-capable device is detected')
+    monkeypatch.setitem(sys.modules, 'cupy', SimpleNamespace(__spec__=ModuleSpec('cupy', None), cuda=SimpleNamespace(
+        runtime=SimpleNamespace(getDeviceCount=none_there))))
+    monkeypatch.setenv('CUDA_VISIBLE_DEVICES', '')
+    c = machine(monkeypatch, nvidia=dict(gpus=['NVIDIA L4, 23034 MiB'], cuda=(13, 2)), probe=True)
+    assert not c['backends']['cuda']['ok'] and "hidden from this process (CUDA_VISIBLE_DEVICES='')" in c['backends']['cuda']['why']
+    assert not [t for t in c['todo'] if 'CuPy' in t['what']]
 
 
 def test_no_gpu_and_optional_packages(monkeypatch):

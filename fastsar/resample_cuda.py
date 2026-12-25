@@ -106,10 +106,15 @@ def host_empty(shape, dt):
 def upload(a):
     """A C-contiguous host array as a new device array, copied from where it is (cupy.asarray copies a large array
     into a page-locked block of its own size first) and before this returns (ndarray.set leaves a copy from
-    page-locked memory in flight, and the caller goes on to write the host block)."""
+    page-locked memory in flight, and the caller goes on to write the host block). The current stream is waited for
+    first: d may be a block of the pool that a queued kernel still uses, and a synchronous copy is in order with the
+    default stream's work only. And the default stream after it: a copy from ordinary memory may return while its last part
+    is still on its way to the device, which only that stream's work waits for."""
     d = cp.empty(a.shape, a.dtype)
     if a.size:
+        cp.cuda.get_current_stream().synchronize()
         d.data.copy_from_host(a.ctypes.data, a.nbytes)
+        cp.cuda.Stream.null.synchronize()
     return d
 
 
@@ -159,7 +164,7 @@ def _pass(src, pos, m, axis, out, kernel, taps, pad, after=None):
     real = src.dtype.kind != 'c'
     ch, dt = (1, np.float32) if real else (2, np.complex64)
     hs, ho = not isinstance(src, cp.ndarray), not isinstance(out, cp.ndarray)
-    src = np.ascontiguousarray(src, dt) if hs else cp.ascontiguousarray(src, dt)
+    src = np.ascontiguousarray(src, dt) if hs else cp.ascontiguousarray(_xp.here(src), dt)
     L, n = (src.shape[0], src.shape[1]) if axis == 1 else (src.shape[1], src.shape[0])
     tab, pad, guard, n2 = resample._plan(n, kernel, taps, pad)
     nphase, taps = tab.shape[0] - 1, tab.shape[1]

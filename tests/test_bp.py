@@ -152,3 +152,64 @@ def test_range_periodic():
             v0 = v
         print(f'scatterer {off:6.1f} m from the reference in ground range: |image| / |image at the reference| = {abs(v) / abs(v0):.4f}')
     assert abs(abs(v) / abs(v0) - 1) < 0.02
+
+
+def test_blocks_of_points_far_apart():
+    """bp._order with a reach: every point once, every block within the reach, and a compact set's blocks as without it."""
+    rng = np.random.default_rng(3)
+    far = np.concatenate([rng.uniform(-4e4, 4e4, (300, 3)) * [1, 1, 0.02], rng.uniform(-50, 50, (700, 3)), np.full((600, 3), 9e3)])
+    for reach in (300.0, 2000.0):
+        index, mask, cen, d = bp._order(far, reach)
+        assert np.array_equal(np.sort(index[mask]), np.arange(len(far)))
+        assert np.linalg.norm(d, axis=-1).max() <= reach * 1.001
+        np.testing.assert_allclose(cen[:, None] + d, far[index].reshape(-1, 256, 3), atol=1e-3)
+    x, y = np.meshgrid(np.arange(96) * 2.0, np.arange(130) * 1.5, indexing='ij')
+    grid = np.stack([x, y, 0 * x], -1)
+    for pts in (grid, grid.reshape(-1, 3), rng.uniform(-100, 100, (3000, 3))):
+        for a, b in zip(bp._order(pts), bp._order(pts, bp._reach(64.0))):
+            assert np.array_equal(a, b)
+
+
+@pytest.mark.parametrize('b', ['jax', pytest.param('cuda', marks=pytest.mark.cuda)])
+@pytest.mark.parametrize('trop', [False, True])
+def test_scattered_points_against_the_cpu(b, trop):
+    """Few points over 60 km, 600 km from the antenna: the phase of the cpu backend's float64 to a degree, with a troposphere too."""
+    rng = np.random.default_rng(8)
+    P, K, f0, df = 64, 256, 9.6e9 if not trop else 1.25e9, 2e3
+    ant = np.stack([np.linspace(-2e3, 2e3, P), np.full(P, -4.2e5), np.full(P, 4.3e5)], 1)
+    S = (rng.normal(size=(P, K)) + 1j * rng.normal(size=(P, K))).astype(np.complex64)
+    pts = rng.uniform(-3e4, 3e4, (25, 3)) * [1, 1, 0]
+    pts[:, 2] = rng.uniform(0, 1000, 25)
+    kw = {}
+    if trop:
+        from fastsar import io
+        o = io.geodetic_to_ecf(35.0, -106.0, 0.0)
+        la, lo = np.radians(35.0), np.radians(-106.0)
+        R = np.array([[-np.sin(lo), np.cos(lo), 0], [-np.sin(la) * np.cos(lo), -np.sin(la) * np.sin(lo), np.cos(la)],
+                      [np.cos(la) * np.cos(lo), np.cos(la) * np.sin(lo), np.sin(la)]])
+        a = ant @ R + o
+        kw = dict(troposphere=dict(delay=io.troposphere_delay(a, a, np.broadcast_to(o, a.shape)), origin=o, R=R))
+    ref, got = (bp.backproject(S, ant, f0, df, pts, backend=x, **kw) for x in ('cpu', b))
+    strong = np.abs(ref) > 0.3 * np.abs(ref).max()
+    ph = np.degrees(np.angle(got * np.conj(ref)))[strong]
+    assert strong.sum() > 5 and np.abs(ph).max() < 1.5, np.abs(ph).max()
+
+
+def test_troposphere_over_relief_within_a_block():
+    """Points a few hundred meters apart in height at C band with a troposphere, whose offset is not linear in height: the phase of
+    the cpu backend's float64 to a degree. (Points that shared a block were up to 5 degrees off.)"""
+    from fastsar import io, sim
+    P, K, f0, df, R0, g = 64, 128, 5.405e9, 5e5, 9e5, np.radians(55.0)
+    th = np.radians(np.linspace(-0.15, 0.15, P))
+    ant = R0 * np.stack([np.cos(g) * np.sin(th), -np.cos(g) * np.cos(th), np.full(P, np.sin(g))], 1)
+    kw = dict(troposphere=dict(delay=np.full(P, 2 * 2.4 / np.sin(g) / 299792458.0), origin=io.geodetic_to_ecf(35.0, -118.0, 0.0),
+                               R=sim.enu_axes(35.0, -118.0)))
+    f, worst = f0 + df * np.arange(K), []
+    for dh in (50.0, 150.0, 300.0):
+        q = np.array([[0.0, 0.0, 0.0], [50.0, 85.0, dh]])
+        ref = np.linalg.norm(ant - q[0], axis=1)
+        S = sum(np.exp(-4j * np.pi / 299792458.0 * (np.linalg.norm(ant - p, axis=1) - ref)[:, None] * f) for p in q).astype(np.complex64)
+        a, b = (bp.backproject(S, ant, f0, df, q, ref=ref, backend=x, window=False, **kw) for x in ('cpu', 'jax'))
+        worst.append(np.abs(np.degrees(np.angle(b / a))).max())
+    print('worst phase against the cpu, 50, 150 and 300 m of relief: ' + ', '.join(f'{w:.2f}' for w in worst), 'degrees')
+    assert max(worst) < 1.0

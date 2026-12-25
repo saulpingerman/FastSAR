@@ -255,6 +255,18 @@ def test_an_antenna_block_that_points_elsewhere():
         assert (sine is None) == off and (note is not None) == off, (name, note)
         if off:
             assert 'is not used' in note and '+0.0625' in note, note
+        else:                                             # a block that cannot be read, or not checked, is not left out in silence
+            from fastsar import rgiqe
+            frames = rgiqe.antenna_frames(*frames_of(name, meta, col))
+            for what, words in (('_parameters', 'cannot be read (KeyError'), ('_pvp', 'could not be checked')):
+                def fail(*a, **k):
+                    raise KeyError('broken')
+                with pytest.MonkeyPatch.context() as mp:
+                    mp.setattr(rgiqe, what, fail)
+                    if what == '_pvp':
+                        mp.setattr(rgiqe, 'antenna_frames', lambda *a: frames)
+                    sine, note = moving.antenna_check(name, meta, col['ant'], None, 0, half)
+                assert (sine is None) == (what == '_parameters') and words in note, note
     o = fastsar.process_cphd('elsewhere.cphd', backend='cpu', extent=EXT, weighting='uniform', autofocus=False)
     ref = fastsar.process_cphd('onbeam.cphd', backend='cpu', extent=EXT, weighting='uniform', autofocus=False)
     said = [n for n in o['notes'] if n.startswith('beam center:')]
@@ -265,6 +277,14 @@ def test_an_antenna_block_that_points_elsewhere():
           for i, j in ms.to_pixels(ref, ref['meta'], c.tg)]
     print(f'  energy of the difference {10 * np.log10(max(e, 1e-30)):.1f} dB, peaks {np.round(pk, 4)}')
     assert e < 1e-8 and np.allclose(pk, 1.0, atol=1e-3), (e, pk)
+
+
+def frames_of(path, meta, col):
+    """rgiqe.antenna_frames' arguments for every pulse of a file, as antenna_check calls it."""
+    from fastsar import rgiqe
+    r = io._open_cphd(path)
+    return (r.cphd_meta, rgiqe._parameters(r.cphd_meta, meta, 0), r.read_pvp_array(0), np.arange(len(col['ant'])), np.asarray(meta['tx_time']),
+            np.asarray(meta.get('rcv_time', meta['tx_time'])), meta['R'])
 
 
 def c_half():
@@ -498,6 +518,7 @@ def test_autofocus_recovers_an_error_on_the_default_product(rad):
     s = (np.arange(PL) - PL / 2) / (c.aperture / 2)
     ms.collection('quad_u.cphd', tg, amp, P=PL, phase=rad * s ** 2)
     blurred = responses(fastsar.process_cphd('quad_u.cphd', backend='cpu', extent=LONG, autofocus=False), c, 12, 10)
+    blurred[np.isnan(blurred[:, 0]), 0] = np.inf         # a width that does not end inside the patch
     o = fastsar.process_cphd('quad_u.cphd', backend='cpu', extent=LONG)
     info, r = o['autofocus_info'], responses(o, c, 12, 10)
     print(f'  unweighted, {rad} rad: fit {info["fit"].round(2)}, width {np.median(blurred[:, 0]):.3f} -> '

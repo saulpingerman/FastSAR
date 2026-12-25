@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+import fastsar
 from fastsar import sim, ffbp2, memory
 
 pytestmark = [pytest.mark.cuda, pytest.mark.usefixtures('jax_cpu')]
@@ -391,7 +392,7 @@ def test_no_nvcc(scene, monkeypatch):
     ref = cp.asnumpy(ffbp_cuda.make_ffbp_cuda(plan, coll)(S))
     monkeypatch.delenv('FASTSAR_FINAL')
     monkeypatch.setattr(ffbp_cuda, '_NVCC', {'path': None})
-    with pytest.warns(RuntimeWarning, match='nvcc not found'):
+    with pytest.warns(fastsar.FastSARWarning, match='nvcc not found'):
         img = cp.asnumpy(ffbp_cuda.make_ffbp_cuda(plan, coll)(S))
     assert np.array_equal(img, ref)
     with pytest.raises(RuntimeError, match='nvcc'):
@@ -439,3 +440,43 @@ def test_tensor_core_final(scene, weighted, monkeypatch):
     if e2 > e1 + 1.0 or e2 > -63:                       # measured -68.8 to -69.1 dB; the 0.1.2 kernel -56.3 weighted
         bad.append(f'float16 new kernel {e2:.1f} dB against {e1:.1f} dB')
     assert not bad, 'FAILED: ' + '; '.join(bad)
+
+
+def test_streams_where_the_upload_does_not_fit(scene, monkeypatch):
+    """A device that holds the planes of the history but no block of the upload beside them: the history is streamed, with the
+    warning that says so, where the call ended with CuPy's OutOfMemoryError."""
+    import cupy as cp
+    from fastsar import ffbp_cuda
+    col, S = scene
+    plan, coll = _plan(col, 2, T=16)
+    ref = cp.asnumpy(ffbp_cuda.make_ffbp_cuda(plan, coll)(S))
+    calls = []
+
+    def full(*a, **k):
+        calls.append(1)
+        raise cp.cuda.memory.OutOfMemoryError(1, 2, 3)
+    monkeypatch.setattr(ffbp_cuda, '_upload_planes', full)
+    with pytest.warns(fastsar.FastSARWarning, match='streams the'):
+        img = cp.asnumpy(ffbp_cuda.make_ffbp_cuda(plan, coll)(S))
+    assert calls and np.abs(img - ref).max() < 1e-4 * np.abs(ref).max()
+    bad = np.array(S)
+    bad[5, 7] = np.nan
+    with pytest.raises(ValueError, match='non-finite'):
+        ffbp_cuda.make_ffbp_cuda(plan, coll)(bad, check=True)
+
+
+def test_cached_tables_are_the_devices_own(scene, monkeypatch):
+    """The filter taps and the quick look's tables kept between calls are kept per device."""
+    import types
+    import cupy as cp
+    from fastsar import ffbp_cuda, quick
+    taps = np.hanning(9)
+    a = ffbp_cuda._dev_taps(taps)
+    assert ffbp_cuda._dev_taps(taps) is a
+    k = quick._cuda()
+    here = cp.cuda.Device
+    with monkeypatch.context() as m:
+        m.setattr(cp.cuda, 'Device', lambda *x: types.SimpleNamespace(id=7) if not x else here(*x))
+        assert ffbp_cuda._dev_taps(taps) is not a
+        assert quick._cuda()['kaiser'] is not k['kaiser']
+    assert quick._cuda()['kaiser'] is k['kaiser']

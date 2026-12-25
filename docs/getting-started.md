@@ -52,8 +52,10 @@ fastsar.process_cphd('demo_CPHD.cphd', 'demo_SIDD.nitf', product='sidd')    # a 
 ```
 
 `form_cphd` returns a dict: the image, its grid (`origin`, `e1`, `e2`, `spx`, `spy`), the collection's geometry
-(`meta`, `graze`) and the `notes` ([api.md](api.md)). `process_cphd` goes from the file to a SICD or a SIDD in one
-call, with autofocus, sidelobe weighting, the image plane and the processed area as options
+(`meta`, `graze`) and the `notes` ([api.md](api.md)). The first axis of the image, `e1`, is the direction of flight, and
+the second, `e2`, points to its left: away from a radar that looks left, toward one that looks right
+([processing-chain.md](processing-chain.md#2-form), which also crops at a latitude and longitude). `process_cphd` goes
+from the file to a SICD or a SIDD in one call, with autofocus, sidelobe weighting, the image plane and the processed area as options
 ([product-options.md](product-options.md)).
 
 ## 4. Real data
@@ -67,13 +69,15 @@ curl -o umbra_CPHD.cphd "${base}_CPHD.cphd"
 curl -o umbra_SICD.nitf "${base}_SICD.nitf"
 ```
 
-The same calls then make the same products, and with the vendor's SICD the image lands on the vendor's pixels:
+The same calls then make the same products, and with the vendor's SICD the image lands on the vendor's pixels. Umbra's
+images keep the troposphere's delay, which FastSAR removes by default, so `troposphere=False` keeps it here too; without it
+the image lies nearer the radar, by 10 to 12 pixels on [three such collections](real-data.md#umbra-spotlight):
 
 <!-- snippet: umbra -->
 ```python
 fastsar.quicklook('umbra_CPHD.cphd', 'umbra_look.png')
 fastsar.process_cphd('umbra_CPHD.cphd', 'umbra_SIDD.nitf', product='sidd')
-img = fastsar.form_image(**fastsar.io.read_cphd('umbra_CPHD.cphd', sicd='umbra_SICD.nitf'))
+img = fastsar.form_image(**fastsar.io.read_cphd('umbra_CPHD.cphd', sicd='umbra_SICD.nitf', troposphere=False))
 ```
 
 [real-data.md](real-data.md) covers each data type (Capella, ICEYE, NISAR, Sentinel-1, ALOS PALSAR, ERS) and how

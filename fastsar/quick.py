@@ -272,7 +272,7 @@ def _fft_size(n):
     return int(f(int(max(n, 2))))
 
 
-_SHARED = []
+_SHARED = {}                     # by device
 
 
 def _fft_cuda(n):
@@ -286,11 +286,12 @@ def _fft_cuda(n):
     (CUDA_CACHE_MAXSIZE), which a machine that meets many lengths reaches. The longer lengths are made of several
     kernels the library ships. So the length is a power of 2, 3 or 5 up to the
     points of a block's shared memory (12,672 on an L4), and above them the host's 2^a 3^b 5^c (pfa2._fft_size)."""
-    if not _SHARED:
-        import cupy as cp
-        _SHARED.append(int(cp.cuda.Device().attributes['MaxSharedMemoryPerBlockOptin']) // 8)
+    import cupy as cp
+    dev = cp.cuda.Device()
+    if dev.id not in _SHARED:
+        _SHARED[dev.id] = int(dev.attributes['MaxSharedMemoryPerBlockOptin']) // 8
     n = int(max(n, 2))
-    best = _fft_size(max(n, _SHARED[0] + 1))                 # beyond one kernel's points
+    best = _fft_size(max(n, _SHARED[dev.id] + 1))                 # beyond one kernel's points
     for q in (2, 3, 5):
         p = q
         while p < n:
@@ -1868,19 +1869,21 @@ def _cuda(npow=10, deg=3, ltaps=LANCZOS):
     distortion polynomial of another length or degree than the usual, or a final read of another tap count):
     dict of the kernels by name and the tables 'kaiser' and 'lanczos' (the 6-tap read's; _cuda_read gives
     another read's)."""
-    key = ('module', npow, deg, ltaps)
+    import cupy as cp
+    dev = cp.cuda.Device().id
+    key = ('module', npow, deg, ltaps, dev)
     if key not in _CUDA:
-        import cupy as cp
         from . import pfa2
         mod = cp.RawModule(code=_CUDA_SRC, options=(f'-DTAPS={TAPS}', f'-DTABN={pfa2.TABN}', f'-DLTAPS={ltaps}',
                                                     f'-DNPOW={npow}', f'-DDEG={deg}', f'-DQTAB={PHASES}'))
         k = {n: mod.get_function('ql_' + n) for n in ('weight', 'rgate', 'pulses', 'agate', 'resample_az', 'place',
                                                        'aplace', 'cut', 'gather', 'turn', 'sgate', 'sramp')}
-        if 'kaiser' not in _CUDA:
-            _CUDA['kaiser'] = cp.asarray(pfa2.kernel_table(TAPS, KAISER))
-            _CUDA['lanczos'] = cp.asarray(_polyphase('lanczos', LANCZOS, PHASES))
-            _CUDA['rows'] = pfa2._resample_kernels(TAPS)[0]
-        k.update(kaiser=_CUDA['kaiser'], lanczos=_CUDA['lanczos'], rows=_CUDA['rows'])
+        if ('tables', dev) not in _CUDA:                      # one set a device
+            tabs = dict(kaiser=cp.asarray(pfa2.kernel_table(TAPS, KAISER)),
+                        lanczos=cp.asarray(_polyphase('lanczos', LANCZOS, PHASES)), rows=pfa2._resample_kernels(TAPS)[0])
+            cp.cuda.get_current_stream().synchronize()        # complete, whatever stream a later call runs on
+            _CUDA[('tables', dev)] = tabs
+        k.update(_CUDA[('tables', dev)])
         _CUDA[key] = k
     return _CUDA[key]
 
@@ -1912,12 +1915,15 @@ def _cuda_shared_profiles(S, g, window):
 
 def _cuda_read(g):
     """The weight table of a geometry's final read on the device (kept per read; after _cuda has run)."""
+    import cupy as cp
+    dev = cp.cuda.Device().id
     if g['read'] == ('lanczos', LANCZOS, None):
-        return _CUDA['lanczos']
-    key = ('read',) + tuple(g['read'])
+        return _CUDA[('tables', dev)]['lanczos']
+    key = ('read', dev) + tuple(g['read'])
     if key not in _CUDA:
-        import cupy as cp
-        _CUDA[key] = cp.asarray(_read_table(g))
+        tab = cp.asarray(_read_table(g))
+        cp.cuda.get_current_stream().synchronize()
+        _CUDA[key] = tab
     return _CUDA[key]
 
 
@@ -2073,6 +2079,11 @@ class _Link:
             land(*pending)
         self.stats['down_bytes'] += n
 
+    def wait(self):
+        """Wait for every copy under way: before the staging buffers, or a device block a copy uses, are given up."""
+        self.up.synchronize()
+        self.down.synchronize()
+
     def report(self, history=None):
         """What crossed, for info['crossings']: for the history (the link's counts when its last block had gone up:
         `history`), for the blocks of the kept arrays that went up after it (to_device) and for those that came
@@ -2210,16 +2221,18 @@ def _pfa_cuda(S, g, window, correct, complex_image, timing, phase=None, info=Non
 
     def stage(n, work, feed=None, drain=None, names=('blocks to the device', 'blocks to the device')):
         """The n blocks of a stage. work(i) starts block i's kernels on the caller's stream. feed(i, after) brings
-        its input up, into the slot i % 2, once `after` (the kernels of block i - 2, which read that slot) is done,
-        and returns the copy's event; drain(i, after) takes its output down from the slot i % 2 once `after` (its
+        its input up, into the slot i % 2, once `after` (the kernels of block i - 2, which read that slot; for the
+        first two blocks all work queued so far, some of which may still use the memory the pool gave the slots) is
+        done, and returns the copy's event; drain(i, after) takes its output down from the slot i % 2 once `after` (its
         kernels) is done, and returns when the host has it. The feeds run on one thread and the drains on another,
         each a block or two ahead of or behind the kernels; a detailed call makes them one at a time and adds the
         host's and the link's seconds of a feed to detail under `names`."""
+        queued = main.record()
         if detail is not None or (feed is None and drain is None):
             for i in range(n):
                 if feed is not None:
                     h, w = link.stats['up_host'], link.stats['up_link']
-                    feed(i, None)
+                    feed(i, queued)
                     for name, v in zip(names, (link.stats['up_host'] - h, link.stats['up_link'] - w)):
                         detail[name] = detail.get(name, 0.0) + v
                 work(i)
@@ -2237,7 +2250,7 @@ def _pfa_cuda(S, g, window, correct, complex_image, timing, phase=None, info=Non
             try:
                 with device:
                     for i in range(n):
-                        fed[i].set_result(feed(i, worked[i - 2].result() if i >= 2 else None))
+                        fed[i].set_result(feed(i, worked[i - 2].result() if i >= 2 else queued))
             except BaseException as e:
                 for f in fed:
                     if not f.done():
@@ -2256,6 +2269,7 @@ def _pfa_cuda(S, g, window, correct, complex_image, timing, phase=None, info=Non
                    for t, on in ((feeder, feed), (drainer, drain)) if on is not None]
         for t in threads:
             t.start()
+        whole = False
         try:
             for i in range(n):
                 if fed is not None:
@@ -2270,6 +2284,7 @@ def _pfa_cuda(S, g, window, correct, complex_image, timing, phase=None, info=Non
                 worked[i].set_result(ev)
             for f in drained or ():
                 f.result()
+            whole = True
         except BaseException as e:
             for f in worked:
                 if not f.done():
@@ -2278,6 +2293,8 @@ def _pfa_cuda(S, g, window, correct, complex_image, timing, phase=None, info=Non
         finally:
             for t in threads:
                 t.join()
+            if not whole:
+                link.wait()                           # the slots go back to the pool with nothing on its way to them
 
     def take(kept, cols, slots):
         """The feed of a stage that reads the kept array `kept`: cols[i] = (lo, hi), the columns block i reads

@@ -2,11 +2,12 @@
 reader's burst path on a look-alike with a steered beam (sim.write_sentinel1_tops), and the per-pixel azimuth window
 of exact backprojection (bp.backproject's beam) on every backend."""
 import os
+import warnings
 
 import numpy as np
 import pytest
 
-from fastsar import io, sim, sentinel1 as s1
+from fastsar import FastSARWarning, io, sim, sentinel1 as s1
 from fastsar.api import available_backends
 from fastsar.bp import backproject
 
@@ -253,6 +254,28 @@ def test_large_grid_blocks():
 # ------------------------------------------------------------------------------------------------- milestone 2
 
 from fastsar import tops as ftops  # noqa: E402
+
+
+def test_leap_seconds_of_the_date(tmp_path):
+    """gps_seconds takes the leap seconds of its date, 16 in 2014 and 17 in 2016 where 0.5 took 18 throughout: the burst ID
+    counted from the manifest's ascending node (UTC) then follows the packets' times (GPS), and an SLC annotation's lines
+    lie at theirs."""
+    from fastsar import io
+    for utc, gps in (('2014-10-03T05:12:33.250000', 1096348369.25), ('2015-06-30T23:59:59', 1119744015.0), ('2015-07-01T00:00:00Z', 1119744017.0),
+                     ('2016-12-31T23:59:59', 1167264016.0), ('2017-01-01T00:00:00', 1167264018.0), ('2026-11-07T13:51:33.000000', 1478094711.0)):
+        assert io.gps_seconds(utc) == gps, utc
+        assert io._first_pulse('GPS', gps)['start'].startswith(utc.rstrip('Z'))
+    with pytest.raises(ValueError, match='2011-05-01 is before 2012-07-01'):
+        io.gps_seconds('2011-05-01')
+    ids = []
+    for day, gps in (('2014-10-03', 1096348369.25), ('2016-04-10', 1144300370.25), ('2026-06-21', 1466053971.25)):
+        d = tmp_path / f'{day}.SAFE'
+        d.mkdir()
+        (d / 'manifest.safe').write_text(f'<s1:ascendingNodeTime>{day}T05:12:33.250000</s1:ascendingNodeTime>'
+                                         '<safe:relativeOrbitNumber type="start">64</safe:relativeOrbitNumber>')
+        m = io.sentinel1_manifest(str(d))
+        ids.append([s1.burst_id(gps + dt, m['anx'], m['relative_orbit'], 'IW') for dt in np.arange(300.0, 320.0, 0.7)])
+    assert ids[0] == ids[1] == ids[2]
 
 
 def test_burst_ids_and_ew_names():
@@ -619,6 +642,64 @@ def test_slc_heights(tops):
     Y = local_to_ecf(ftops.zero_doppler_grid(meta, t, r, height=dem), meta)
     lat, lon, h = ecf_to_geodetic(Y.reshape(-1, 3))
     assert np.abs(h - dem(lat, lon)).max() < 1e-2 and np.abs(np.linalg.norm(Y - a[:, None, :], axis=-1) - r[None, :]).max() < 1e-6
+
+
+def test_slc_heights_on_steep_ground(tops):
+    """The same where the ground is steep: slopes across the track up to 0.6, where four steps left points up to hundreds of
+    meters off the surface; pixels without a height and those that show a step's face are NaN and counted."""
+    from fastsar.io import local_to_ecf, ecf_to_geodetic, geodetic_to_ecf
+    from fastsar.raw import hermite_orbit
+    _, meta = io.read_sentinel1(tops['path'], swath='IW2', burst=0, meta=True, height=h0)
+    g = ftops.native_grid(meta, height=h0)
+    t, r = g['times'][::20], g['ranges'][::7]
+    a, v = hermite_orbit(*meta['orbit'])(t)
+    m = ecf_to_geodetic(local_to_ecf(ftops.zero_doppler_grid(meta, t, r, height=h0), meta).reshape(-1, 3))
+    lat0, lon0 = np.mean(m[0]), np.mean(m[1])
+    c, s = geodetic_to_ecf(lat0, lon0, 0.0), None
+    left = np.cross(a[0] - c, v[0])
+    left /= np.linalg.norm(left)
+    x = lambda la, lo: (geodetic_to_ecf(la, lo, np.zeros(np.shape(la))) - c) @ left                 # m across the track
+    for slope in (0.1, 0.3, 0.6):
+        dem = lambda la, lo: h0 + 300.0 + slope * 200.0 * np.sin(x(la, lo) / 200.0)
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            Y = local_to_ecf(ftops.zero_doppler_grid(meta, t, r, height=dem), meta)
+        la, lo, h = ecf_to_geodetic(Y.reshape(-1, 3))
+        w = Y - a[:, None, :]
+        assert np.abs(h - dem(la, lo)).max() < 3e-3, slope
+        assert np.abs(np.linalg.norm(w, axis=-1) - r[None, :]).max() < 1e-6
+        assert np.abs(np.einsum('lnk,lk->ln', w, v)).max() / np.linalg.norm(v[0]) < 1e-4
+    # half the scene without a height; and a step of 200 m, whose face some pixels show
+    hole = lambda la, lo: np.where(x(la, lo) > 0, np.nan, h0 + 50.0)
+    with pytest.warns(FastSARWarning, match='the surface has no height') as got:
+        Y = ftops.zero_doppler_grid(meta, t, r, height=hole)
+    none = ~np.isfinite(Y).all(-1)
+    assert 0.2 < none.mean() < 0.8 and f'{none.sum()} of {none.size} points' in str(got[0].message)
+    la, lo, h = ecf_to_geodetic(local_to_ecf(Y[~none], meta))
+    assert np.abs(h - h0 - 50.0).max() < 3e-3 and x(la, lo).max() <= 0
+    seen = []
+    for sg in (1, -1):
+        step = lambda la, lo: h0 + np.where(sg * x(la, lo) > 0, 200.0, 0.0)
+        with warnings.catch_warnings(record=True) as got:
+            warnings.simplefilter('always')
+            Y = ftops.zero_doppler_grid(meta, t, r, height=step)
+        none = ~np.isfinite(Y).all(-1)
+        assert any('zero_doppler_grid' in str(q.message) and str(int(none.sum())) in str(q.message) for q in got) == bool(none.any())
+        la, lo, h = ecf_to_geodetic(local_to_ecf(Y[~none], meta))
+        assert np.abs(h - step(la, lo)).max() < 3e-3
+        seen.append(int(none.sum()))
+    assert min(seen) == 0 < max(seen)                                  # the face turned to the radar lays over; the other shows
+
+
+def test_slc_burst_leaves_points_without_a_position_empty(tops):
+    col, meta = io.read_sentinel1(tops['path'], swath='IW2', burst=0, meta=True, height=h0)
+    g = ftops.native_grid(meta, height=h0)
+    pts = ftops.zero_doppler_grid(meta, g['times'][::60], g['ranges'][:40], height=h0)
+    ref = ftops.slc_burst(col, meta, pts, ranges=g['ranges'][:40], backend='cpu')
+    pts[1, 3:9] = np.nan
+    img = ftops.slc_burst(col, meta, pts, ranges=g['ranges'][:40], backend='cpu')
+    keep = np.isfinite(pts).all(-1)
+    assert not img[~keep].any() and np.abs(img - ref)[keep].max() < 1e-4 * np.abs(ref).max() and np.isfinite(img).all()
 
 
 def test_aux_range_gain(tmp_path):

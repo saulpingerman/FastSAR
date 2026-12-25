@@ -277,14 +277,16 @@ def _to_device(a, block=64 << 20):
     st = cp.cuda.Stream(non_blocking=True)
     st.wait_event(cp.cuda.get_current_stream().record())         # d, allocated on the current stream
     done = [None, None]
-    for k, off in enumerate(range(0, a.nbytes, block)):
-        m, i = min(block, a.nbytes - off), k % 2
-        if done[i] is not None:
-            done[i].synchronize()               # its block's previous transfer is complete
-        host[i][:m] = src[off:off + m]
-        cp.cuda.runtime.memcpyAsync(d.data.ptr + off, host[i].ctypes.data, m, cp.cuda.runtime.memcpyHostToDevice, st.ptr)
-        done[i] = st.record()
-    st.synchronize()
+    try:
+        for k, off in enumerate(range(0, a.nbytes, block)):
+            m, i = min(block, a.nbytes - off), k % 2
+            if done[i] is not None:
+                done[i].synchronize()               # its block's previous transfer is complete
+            host[i][:m] = src[off:off + m]
+            cp.cuda.runtime.memcpyAsync(d.data.ptr + off, host[i].ctypes.data, m, cp.cuda.runtime.memcpyHostToDevice, st.ptr)
+            done[i] = st.record()
+    finally:
+        st.synchronize()
     return d
 
 
@@ -687,12 +689,12 @@ def choose_buckets(counts, compile_cost, step=256):
 
 
 def form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), *, patch=(128, 128), crop=0,
-                beam=None, umax=1.0, awin=None, pulses=None, margin=None, guard=None, backend='cpu', T='auto',
+                beam=None, umax=1.0, awin=None, pulses=None, margin=None, guard=None, backend='auto', T='auto',
                 levels='auto', target_db=-40.0, sub='auto', wtol_db=None, exact=False, info=None, precision='float32',
                 amask=False, receive=None, troposphere=None, pmax='auto'):
     """Complex image [nx, ny] (complex64) on the grid origin + i spx e1 + j spy e2 from the FX phase history fx
     (see echoes_to_fx and the module docstring) and the antenna positions ant [P, 3] of any track, formed patch by
-    patch with ImageFormer on backend ('cpu', 'jax', 'cuda', 'tpu').
+    patch with ImageFormer on backend ('auto', as form_image's, 'cpu', 'jax', 'cuda' or 'tpu').
     beam(idx, points) -> u [len(idx), m]: normalized azimuth coordinate of pulses idx (stripmap_beam); a pulse
     serves a patch when |u| <= umax somewhere on it. With an azimuth window awin (stripmap.window) pulse p is
     weighted at pixel x by W_a(u_p(x)/umax), the window clipped at its edges, or with amask zero where |u| > umax
@@ -981,7 +983,15 @@ def form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
     nw = nw if len(order) > 1 else 0
     from concurrent.futures import ThreadPoolExecutor
     from collections import deque
-    ex = ThreadPoolExecutor(nw) if nw else None
+    # the workers' device work goes to the caller's stream: what they prepare is then in order with the formation
+    same = {}
+    if nw and backend == 'cuda':
+        import cupy as cp
+        def join(device=cp.cuda.Device(), stream=cp.cuda.get_current_stream()):
+            device.use()
+            stream.use()
+        same = dict(initializer=join)
+    ex = ThreadPoolExecutor(nw, **same) if nw else None
     pending, nxt = deque(), 0
     spans = {}
     plan_programs = backend in ('jax', 'tpu') and not exact and len(order) > 1
@@ -1083,7 +1093,7 @@ def form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
 
 
 def form_stripmap(data, p, *, compressed=False, rwin=None, awin=None, umax=1.0, rows=None, cols=None, patch=(128, 128),
-                  crop=0, backend='cpu', **kw):
+                  crop=0, backend='auto', **kw):
     """Patch-wise factorized backprojection of stripmap echoes on the straight track, on the zero-Doppler grid of
     stripmap.focus_stripmap (rows x along track, columns slant range r), which is the plane z = 0 of straight_track.
     rows, cols: (start, stop) of the grid to form (default all). -> (image, r, x) as focus_stripmap. Further keywords

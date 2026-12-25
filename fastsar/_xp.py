@@ -7,6 +7,8 @@ image crosses to the host once, at the end.
     img = _xp.device(img, 'cuda')        # to the device of a backend ('cpu', 'cuda', 'jax', 'tpu'; 'auto' and
     out = _xp.host(img)                  # 'metal' keep these stages on the host), and back
 """
+import contextlib
+
 import numpy as np
 
 __all__ = ['kind', 'module', 'fft', 'host', 'device', 'jax_block', 'jax_budget', 'jax_cache', 'cuda_budget', 'cuda_block']
@@ -230,6 +232,32 @@ def _on_tpu(a):
         return next(iter(a.devices())).platform == 'tpu'
     except (AttributeError, StopIteration):                        # a tracer
         return False
+
+
+@contextlib.contextmanager
+def on_device(dev):
+    """with on_device(dev): the CUDA device `dev` (its number) is the current one; None: whichever is."""
+    if dev is None:
+        yield
+    else:
+        import cupy
+        with cupy.cuda.Device(dev):
+            yield
+
+
+def here(a):
+    """a, copied to the current CUDA device if it is a CuPy array on another one (a kernel given another device's memory
+    ends the process's use of its GPU)."""
+    if kind(a) != 'cupy':
+        return a
+    import cupy
+    if a.device.id == cupy.cuda.Device().id:
+        return a
+    with a.device:
+        cupy.cuda.get_current_stream().synchronize()              # what its own device still writes
+    b = a.copy()
+    cupy.cuda.get_current_stream().synchronize()
+    return b
 
 
 def device(a, backend):

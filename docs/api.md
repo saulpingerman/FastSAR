@@ -11,12 +11,13 @@ experimental warn on first use ([below](#experimental)). The calls of 0.4 that 0
 
 ## `fastsar`
 
-- `process_cphd(cphd, output=None, *, product='sicd', area='tasked', plane=None, autofocus=None, weighting=None,
+- `process_cphd(cphd, output=None, *, product='sicd', area='tasked', plane=None, autofocus='auto', weighting=None,
   remap='nrl', remap_args=None, spacing=None, extent=None, sicd=None, mode='auto', backend='auto',
   precision='float32', shadows_down=True, nesz_db=None, scene_sigma0_db=-10.0, black_sigma0_db=-10.0,
   height=None, channel=0, troposphere='auto', reader_options=None, target_db=-40.0, dem=None, geoid=None,
   grid=None, fill=False, pmax='auto')`: from a CPHD
-  file to a SICD or SIDD ([product-options.md](product-options.md)). `plane=None` is `'ground'` for every product:
+  file to a SICD or SIDD ([product-options.md](product-options.md)), a NITF file: an `output` that ends in `.tif`, `.tiff`,
+  `.png`, `.jpg` or `.jpeg` raises a `ValueError`. `plane=None` is `'ground'` for every product:
   the default SICD
   is a ground-plane SICD (`Grid.Type` PLANE, `Grid.ImagePlane` GROUND, rows along ground range away from the
   radar, columns so that the array is the view from above), the image as FastSAR forms it. Most producers deliver
@@ -28,7 +29,7 @@ experimental warn on first use ([below](#experimental)). The calls of 0.4 that 0
   sampling leaves unambiguous ([product-options.md](product-options.md#filling-the-slant-rectangle)).
   `weighting=None` is `'uniform'` for a SICD and `'sva'` for a SIDD, spotlight or moving beam; a spotlight SICD
   with `weighting='sva'` and no `plane` is on the slant plane, where apodization runs, and its notes say so.
-  `autofocus=None` is `'quadratic'`. `black_sigma0_db` is the sigma zero at which `area='black'` ends. `dem` (a
+  `autofocus='auto'` is `'quadratic'`, and `False` none. `black_sigma0_db` is the sigma zero at which `area='black'` ends. `dem` (a
   GeoTIFF path or a list of them, a function `dem(lat, lon)` of ellipsoid heights, or a number) with `geoid` (the
   geoid's height above the ellipsoid at the scene, required for a file) runs terrain-informed focusing on a
   spotlight before the autofocus, on the ground image whatever the product's plane, and adds `terrain` to the
@@ -40,8 +41,8 @@ experimental warn on first use ([below](#experimental)). The calls of 0.4 that 0
   a SIDD whose weighting was not given is Taylor weighted with a note, and a SICD carries no `Radiometric` block
   ([stack.md](stack.md#the-common-grid)). `troposphere`, `pmax`: as `form_cphd`'s. Returns the product dict
   (`form_cphd`'s entries on the product's grid) with `product`, `area`, `weighting`, `autofocus`, `autofocus_info`,
-  `radiometric` (a SICD's calibration, the content of its `Radiometric` block, or `None` where the collection
-  supports none; `notes` says which source was used or why there is none:
+  `radiometric` (of a SICD alone: a SIDD's dict has no such key; the calibration, the content of its `Radiometric` block, or
+  `None` where the collection supports none; `notes` says which source was used or why there is none:
   [product-options.md](product-options.md#radiometric-calibration)), `timing` (seconds per stage) and, when
   written, `path` and `metadata` (`io.SICDMetadata` or `sidd.SIDDMetadata`).
 - `quicklook(cphd, output=None, *, size=2048, resolution=None, correct=True, remap='nrl', backend='auto',
@@ -82,7 +83,8 @@ experimental warn on first use ([below](#experimental)). The calls of 0.4 that 0
   or WB2, level 1.0) on a north-up map grid ([real-data.md](real-data.md#alos-palsar-scansar)): each burst formed
   by `backproject` on the map pixels of its footprint, at `height` (a number, or a DEM function: the image is
   then terrain corrected), the looks of a beam combined with the azimuth antenna pattern and the beams joined.
-  `troposphere`: the reader's (`io.read_palsar`). Returns `data` (amplitude, NaN where no burst looks),
+  `troposphere`: the reader's (`io.read_palsar`). Pixels where the DEM has no height are NaN, counted in a
+  `FastSARWarning`. Returns `data` (amplitude, NaN there and where no burst looks),
   `transform`, `crs` (the arguments of `products.write_geotiff`), `looks`, `beam`, `profiles` (each beam's fitted
   range profile, leveling and measured azimuth beam center), `bursts`, `notes`, `meta`, `timing` (seconds: `read`
   waiting for the reader, `grid`, `profiles`, `kernel`, `accumulate`, `combine`, `total`) and `backend`.
@@ -129,7 +131,8 @@ experimental warn on first use ([below](#experimental)). The calls of 0.4 that 0
   `height=` given), `graze` (rad), `pulses`, `dsin` (a
   moving beam's processed spread of the sine of the look angle) and `range_window` (`width`: the period of slant range
   the file's samples hold, c / (2 df); `held`: the fraction of the grid inside it, the pixels beyond being zero).
-  `axes`: `'track'`, `'los'` (a spotlight: e2 along the line of sight on the ground) or `'auto'`. `aperture`: `'auto'`,
+  `axes`: `'track'` (e1 the direction of flight, e2 to its left: toward a radar that looks right), `'los'` (a spotlight: e2
+  along the line of sight on the ground, away from the radar) or `'auto'`. `aperture`: `'auto'`,
   `'square'`, `'full'` or the pulses (first, last + 1). `azimuth_window`: a moving beam's weighting of each pixel's
   processed azimuth band, `'hann'` (the default with `window`), `'taylor'` or `'uniform'`. `band`: the frequencies to
   use, (first, last) in Hz or one pair per pulse, weighted over that band; with `aperture`, the selection a coherent
@@ -144,7 +147,9 @@ experimental warn on first use ([below](#experimental)). The calls of 0.4 that 0
   pfa_support='union', target_db=-40.0, ref=None, interp=None, upsample=None, center=None, range_gate='auto',
   pfa_subimages=None, pfa_read=None)`: a
   spotlight image on a grid centered on the frame origin ([algorithms.md](algorithms.md)). `algorithm`: `'ffbp'`,
-  `'pfa'` or `'bp'` (exact backprojection, `ExactFormer`). `ref` [P]: the one-way range each pulse's samples are
+  `'pfa'` or `'bp'` (exact backprojection, `ExactFormer`). `window`, here and in the formers, `backproject`, `form_cphd` and
+  `form_scansar`: `True`, a Taylor window (nbar 4, 35 dB) along frequency and along the pulses (a Hann window
+  along a moving beam's track), or `False`, none; a name is refused with a `TypeError`. `ref` [P]: the one-way range each pulse's samples are
   referenced to when it is not `|ant|` (a bistatic half path, a vendor's reference point). `precision`, `T`,
   `levels`, `pmax` and `target_db` apply to `'ffbp'`, `pfa_support`, `pfa_subimages` and `pfa_read` to `'pfa'`
   (`pfa_guard` has no effect and is deprecated); every algorithm's image has backprojection's scale
@@ -232,7 +237,7 @@ first-level child, or a `jax` device that cannot hold one streamed block of puls
 Warning classes ([versioning.md](versioning.md#warnings)); filter by class, since the messages may change:
 
 - `FastSARWarning`: the base of every run-time warning, a `UserWarning`.
-- `MemoryWarning`: a former fell back to a slower path for lack of memory
+- `MemoryWarning`: a former fell back to a slower path for lack of memory, or an image needs more host memory than is free
   ([performance.md](performance.md#memory)).
 - `TerrainWarning`: a DEM disagrees with the collection's scene height (`fastsar.terrain`).
 - `DataWarning`: the input file departs from its format or from its producer's other files, and the reader
@@ -275,7 +280,8 @@ Warning classes ([versioning.md](versioning.md#warnings)); filter by class, sinc
 - `read_nisar(path, *, frequency=None, polarization=None, meta=False, height=None, band_margin=1.0, block=1024,
   range_delay=None, troposphere='model', orbit=None, reference_range=None, doppler='auto')`: a
   NISAR L0B RRSD granule as `read_cphd` returns a CPHD (range compressed, frequency domain, a moving scene
-  reference point at mid swath in the center of the beam); `meta` adds `image_area` (the swath's corners),
+  reference point at mid swath in the center of the beam); `polarization`: by default the first co-polarized one (HH or
+  VV) of the file; `meta` adds `image_area` (the swath's corners),
   `doppler` (the beam center, Hz) and `prf`. `range_delay`: the common delay
   removed, in m, by default `NISAR_RANGE_DELAY` of the frequency (`{'A': 57.125, 'B': 19.65}`). `doppler`: the
   beam center's Doppler frequency: `'auto'` from the echoes (their dithered timing resolves the PRF's ambiguity;
@@ -287,6 +293,7 @@ Warning classes ([versioning.md](versioning.md#warnings)); filter by class, sinc
 - `read_palsar(path, *, polarization=None, meta=False, height=None, band_margin=1.0, block=512,
   troposphere='model', reference_range=None, burst=None)`: an ALOS PALSAR
   level 1.0 product (CEOS directory, zip, or `IMG-` file beside its `LED-` leader) as `read_cphd` returns a CPHD.
+  `polarization`: by default the first co-polarized one (HH or VV) of the product.
   A ScanSAR product (WB1, WB2) reads one burst at a time, `burst=` the index of `palsar_bursts(path,
   polarization=None)`'s list (beam, lines, PRF, the lines left out at the burst's start); `meta['burst']` is that
   entry and `meta['mode']` is `'SCANSAR'`. `fastsar.form_scansar` forms the scene.
@@ -314,6 +321,7 @@ Warning classes ([versioning.md](versioning.md#warnings)); filter by class, sinc
   swath=None, internal_delay=None, troposphere='model', reference_range=None, orbit=None, burst=None,
   range_calibration=True, aux_ins=None)`:
   a Sentinel-1 Level-0 product (.SAFE directory, zip, or one measurement .dat file) as `read_cphd` returns a CPHD;
+  `polarization`: by default the co-polarized one, VV of a VV and VH product (SDV) and HH of an HH and HV one (SDH);
   `pulses=(first, last + 1)` reads a part. `orbit=` takes an ESA orbit file (`sentinel1.orbit_from_file`). An IW
   or EW product is read one burst at a time: `swath='IW2'`, `burst=k` (`sentinel1_bursts(path,
   polarization=None)` lists the bursts of each subswath); `meta` then holds `burst` and `beam`, the beam center of
@@ -323,7 +331,8 @@ Warning classes ([versioning.md](versioning.md#warnings)); filter by class, sinc
   `fastsar.form_sentinel1` forms the product.
 - `sentinel1_manifest(path)`: the fields of a Sentinel-1 product's `manifest.safe`, `dict(anx, relative_orbit,
   absolute_orbit, mode, pass)` (`anx`: GPS seconds of the ascending node). `gps_seconds(utc)`: the GPS seconds of
-  a UTC time `'YYYY-MM-DDThh:mm:ss.ffffff'` (the packets' time scale).
+  a UTC time `'YYYY-MM-DDThh:mm:ss.ffffff'` (the packets' time scale), with the leap seconds of its date; `ValueError` before
+  2012-07-01.
 - `troposphere_delay(tx, rcv, srp)`: two-way delay [P] (s) of a standard atmosphere at the scene reference point
   (Saastamoinen hydrostatic zenith delay, cosecant mapping); what `read_cphd(troposphere='model')` removes.
 - `sicd_points(sicd, rows, cols, meta, hae=None)`: local positions of SICD pixels on any grid type.
@@ -358,15 +367,19 @@ Warning classes ([versioning.md](versioning.md#warnings)); filter by class, sinc
   w1=5, w2=5)`, `pauli(hh, hv, vv, vh=None, ...)`.
 - `geolocate(out, i, j, height=None, iterations=10, tol=1e-4)`: latitude, longitude, ellipsoid height of pixels of
   a `form_cphd` output, on the image plane or on a surface (number or `dem(lat, lon)`).
-- `locate(out, lat, lon, height=0.0)`: fractional pixel coordinates [..., 2] of ground points.
-- `geocode_image(out, data=None, *, spacing=None, crs=None, height=None, order=1)`: data on a north-up map grid
+- `locate(out, lat, lon, height=None)`: fractional pixel coordinates [..., 2] of ground points at `height` above the
+  ellipsoid (a number or an array), or on the image plane (`None`), where it undoes `geolocate` without a height.
+- `geocode_image(out, data=None, *, spacing=None, crs=None, height=None, order=1, looks=None)`: data on a north-up map grid
   (default the scene's UTM zone) as `dict(data, transform, crs)`, the arguments of `write_geotiff`.
 - `read_dem(path, offset=0.0)`: a DEM GeoTIFF, or a list of tiles, as `dem(lat, lon)`; `offset` adds the geoid
   height. Tiles on one grid (adjacent Copernicus tiles) are joined into one raster, interpolated across their seams.
 - `project(points, ant, nx, ny, spx, spy, e1, e2)`, `sample(img, ij, order=1)`, `geocode(img, grid, ant, points,
   order=1)`: the same model on a `form_image` grid (`grid`: a dict of `nx, ny, spx, spy, e1, e2`).
-- `write_sicd(path, img, template=None, transpose=None)`: a SICD of a `form_cphd` output (`img` the product dict),
-  or of an image on a template SICD's grid. `sicd_meta(out)`: the metadata (`io.SICDMetadata`) and the
+- `write_sicd(path, img, template=None, transpose=None, *, radiometric='auto')`: a SICD of a `form_cphd` output (`img`
+  the product dict), or of an image on a template SICD's grid, with what the template says of the collection and the grid
+  and not of its own pixels ([products.md](products.md#sicd-output)); `radiometric`: a calibration of the image
+  (`rgiqe.calibration`'s), `'template'` for the template's block, `None` for none; `'auto'` is none, with a warning where the
+  template has one. `sicd_meta(out)`: the metadata (`io.SICDMetadata`) and the
   SICD-ordered array.
 - `write_geotiff(path, data, transform, crs='EPSG:4326', nodata=nan)`: [rows, cols] or [bands, rows, cols].
 
@@ -379,7 +392,8 @@ Several collections of one scene ([stack.md](stack.md)). The functions work wher
 JAX) and return arrays of the same kind.
 
 - `ground_grid(center, extent, spacing, azimuth=0.0)`: an Earth-fixed ground grid, horizontal at `center`
-  (latitude, longitude, height): `dict(origin, e1, e2, spx, spy, shape, center, lat, lon, height, azimuth)`, ECEF.
+  (latitude, longitude, height; without the height 0 m, with a `FastSARWarning`): `dict(origin, e1, e2, spx, spy, shape,
+  center, lat, lon, height, azimuth)`, ECEF.
   `as_grid(grid)`: the same from a dict under other names or from a product.
 - `register(products, reference=0, *, apply='fourier', max_shift=64, tiles=4, box=5, highpass=32.0,
   coherent=False, form=None)`: one translation per image against the reference; each product gets `registration`
@@ -408,7 +422,9 @@ JAX) and return arrays of the same kind.
   collection that covers what both have, `pulses` and `bands` (`form_cphd`'s `aperture=` and `band=`), with
   `phi`, `rho`, `azimuth_deg`, `azimuth_available_deg`, `azimuth_needed_deg`, `overlap_range`, `d_graze`,
   `critical_graze`, `height_of_ambiguity`, `resolution`.
-  `geometry(source, channel=0)`: a collection's antenna positions, band and start without its samples.
+  `geometry(source, channel=0, *, pulses=None)`: a collection's antenna and scene reference positions (`ant`, `srp_pulses`),
+  whether its beam moves (`moving`), its band and start without its samples, for the
+  pulses `read_cphd` makes of the file, so that `common_support`'s `pulses` are those of `form_cphd(aperture=)`.
 - `write_geotiff(path, out, bands=None)`: a stack product on its grid as a GeoTIFF in its UTM zone.
 - `process_stack`: as `fastsar.process_stack`.
 
@@ -589,9 +605,9 @@ this release), and `'auto'` takes the GPU where CuPy has one and otherwise the C
   `sentinel1.replica_delay(pulses, combo, nominal, fs, up=8)`: the internal delay of a reconstructed replica.
   `sentinel1.echo_delay_correction(mission)`: the delay `io.read_sentinel1` adds to the echoes in every mode (stripmap
   since 1.0).
-- Radiometry: `sentinel1.beta_constant(mission, mode)`, `beam_gain(aux_pp1, swath, polarisation)`,
+- Radiometry: `sentinel1.beta_constant(mission, mode)`, `beam_gain(aux_pp1, swath, polarization)`,
   `elevation_nadir(mission, aux_pp1=None, mode='IW')`, `element_gain(psi, pattern=None)`, `range_gain(meta, points,
-  aux_cal, aux_ins, polarisation, *, reference_range=800000.0, spreading=True, height=None, nadir=None)` and
+  aux_cal, aux_ins, polarization, *, reference_range=800000.0, spreading=True, height=None, nadir=None)` and
   `receiver_gain(coefficients, swst, pulse_length, n, fs)`: ESA's calibration constants and gains.
   `sentinel1.BETA_CALIBRATION` (the beta nought constants per mission and mode), `sentinel1.ESA_PROCESSING` (ESA's
   processed band and windows per subswath) and `sentinel1.DN_SCALE` (the scale of ESA's digital numbers per mode).
@@ -599,7 +615,7 @@ this release), and `'auto'` takes the GPU where CuPy has one and otherwise the C
 ## `fastsar.patches`
 
 - `form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), *, patch=(128, 128),
-  crop=0, beam=None, umax=1.0, awin=None, ..., backend='cpu', ..., exact=False, ..., amask=False, receive=None,
+  crop=0, beam=None, umax=1.0, awin=None, ..., backend='auto', ..., exact=False, ..., amask=False, receive=None,
   troposphere=None, pmax='auto')`: image on the
   grid `origin + i spx e1 + j spy e2`. `fx`:
   `dict(S, fmin, df, ref, band)`. `beam(idx, points) -> u`: normalized azimuth coordinate; pulses with |u| <=
@@ -656,7 +672,8 @@ or given on an orbit ([stripmap-burst.md](stripmap-burst.md)).
 
 ## `fastsar.quality`, `fastsar.sim`
 
-- `quality.point_target(img, ij, d_az=1.0, d_rg=1.0, *, ...)`: resolution, PSLR, ISLR, peak.
+- `quality.point_target(img, ij, d_az=1.0, d_rg=1.0, *, ...)`: resolution, PSLR, ISLR, peak, in clutter too (within about 3% of
+  the widths of the point alone where it stands 30 dB over the clutter, 10% at 20 dB).
   `quality.upsample(patch, up=16)`.
 - `sim.make_collect(*, ...)` builds a `sim.Collect`; `sim.simulate(col, pos, amp, eps=1e-12, nthreads=0)` (needs
   finufft), `sim.simulate_brute(col, pos, amp)`, `sim.add_noise(S, sigma, rng)`.
@@ -798,7 +815,7 @@ release ([versioning.md](versioning.md#experimental-features)):
   `patches.backproject`, `form_stripmap` and `form_mosaic` (after `e2`); of `quality.point_target` after `d_rg`;
   of `products.geocode_image` after `data`; of `sim.make_collect` and of the `sim` writers after `heading`; of
   `remap.amplitude_to_density`; of `rgiqe.area_bounds` after `tasked_rniirs`; of `sentinel1.tops_beam` and of
-  `sentinel1.range_gain` after `polarisation`. They raise `TypeError`.
+  `sentinel1.range_gain` after `polarization`. They raise `TypeError`.
 - `troposphere=None`, in every function that takes `troposphere`, and `troposphere=True` in `io.read_cphd`: they
   raise `ValueError`.
 - The order (data, path) of `tops.write_ground` and `tops.write_slc`.

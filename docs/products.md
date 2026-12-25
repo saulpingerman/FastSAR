@@ -23,8 +23,12 @@ double-bounce, volume and surface powers. Test results (`tests/test_insar.py`, X
 A point off the image plane appears where the plane has its range and Doppler cone angle at the aperture center.
 `project` solves the two conditions in closed form; under this model the terrain correction has no approximation error.
 It also holds for moving-beam mosaics on a straight track, and on an orbit while the track over the image is close to a
-line. `geolocate` inverts it by Newton iteration. `geocode_image` projects every map pixel center into the image and
-samples there, NaN outside. DEM heights are often above the geoid (Copernicus DEM: EGM2008); `read_dem`'s `offset`
+line. The aperture is that of the pulses formed (`form_cphd(aperture=)`), as in the SICD written from the same product.
+There is one center of aperture for the whole image. Over a strip or a sliding spotlight each ground point has its own, so points
+off the image plane near the ends of a collection of 16 to 19 s are placed 0.5 to 0.9 m off along the track per 100 m of height.
+`geolocate` inverts the model by Newton iteration, and follows points that need more steps until they are on the surface.
+`geocode_image` projects every map pixel center into the image and
+samples there, NaN outside; give it `looks=(la, lr)` for data of many looks, whose shape does not tell them. DEM heights are often above the geoid (Copernicus DEM: EGM2008); `read_dem`'s `offset`
 converts them to ellipsoid heights.
 
 Test results:
@@ -76,7 +80,16 @@ with sarpy and sarkit. ImageFormAlgo is OTHER, which sarpy's `is_valid` rejects;
 `tests/test_chain.py` the round trip keeps every pixel, and sarpy's projection of the peaks agrees with
 `geolocate` to better than a micrometer.
 
-`write_sicd(path, img, template)` keeps a vendor SICD's metadata, with ImageFormAlgo OTHER and Grid.Type PLANE. A
+`write_sicd(path, img, template)` writes an image formed on a vendor SICD's grid with what that SICD says of the
+collection and the grid, ImageFormAlgo OTHER and Grid.Type PLANE. What it says of the vendor's own pixels is left out:
+the `Radiometric` block (its factors do not hold for FastSAR's pixels; `radiometric=` takes a calibration of the image, or
+`'template'` to keep the block), their weighting, valid area, processing
+steps and compensations. The place of the spectrum (`DeltaKCOAPoly`) is written for backprojection's phase at the template's center of
+aperture: where the image was made of other pulses than the vendor's, its column band lies 0.04 to 0.4 cycles per pixel from
+where the file says. The impulse response widths and bands stay the template's, which hold for an image of the same
+pulses and band under the same weighting. An RGZERO template keeps its grid type, for an image backprojected onto
+`io.sicd_points`; an image formed on a polar-format template's points in that way, not on its plane, is up to 6 m from where
+PLANE puts its corners. A
 round trip of the Umbra Panama SICD keeps every pixel. As with `write_sicd(path, out)`, sarpy 2.1's `is_valid`
 rejects ImageFormAlgo OTHER. The projection matches the vendor's at the center and differs by up to about 6 m at
 the corners. There the vendor's polar-format image carries a distortion that its own projection model includes.
