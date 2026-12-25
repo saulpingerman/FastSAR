@@ -778,6 +778,7 @@ def _to_device_now(dst, src):
     pulses in both places."""
     cp.cuda.get_current_stream().synchronize()
     dst.data.copy_from_host(src.ctypes.data, src.nbytes)
+    cp.cuda.Stream.null.synchronize()              # (from ordinary memory the last part may still be on its way)
 
 
 def _row_check(x, stride):

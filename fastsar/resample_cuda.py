@@ -108,11 +108,13 @@ def upload(a):
     into a page-locked block of its own size first) and before this returns (ndarray.set leaves a copy from
     page-locked memory in flight, and the caller goes on to write the host block). The current stream is waited for
     first: d may be a block of the pool that a queued kernel still uses, and a synchronous copy is in order with the
-    default stream's work only."""
+    default stream's work only. And the default stream after it: a copy from ordinary memory may return while its last part
+    is still on its way to the device, which only that stream's work waits for."""
     d = cp.empty(a.shape, a.dtype)
     if a.size:
         cp.cuda.get_current_stream().synchronize()
         d.data.copy_from_host(a.ctypes.data, a.nbytes)
+        cp.cuda.Stream.null.synchronize()
     return d
 
 
