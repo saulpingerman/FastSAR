@@ -256,6 +256,28 @@ def test_large_grid_blocks():
 from fastsar import tops as ftops  # noqa: E402
 
 
+def test_leap_seconds_of_the_date(tmp_path):
+    """gps_seconds takes the leap seconds of its date, 16 in 2014 and 17 in 2016 where 0.5 took 18 throughout: the burst ID
+    counted from the manifest's ascending node (UTC) then follows the packets' times (GPS), and an SLC annotation's lines
+    lie at theirs."""
+    from fastsar import io
+    for utc, gps in (('2014-10-03T05:12:33.250000', 1096348369.25), ('2015-06-30T23:59:59', 1119744015.0), ('2015-07-01T00:00:00Z', 1119744017.0),
+                     ('2016-12-31T23:59:59', 1167264016.0), ('2017-01-01T00:00:00', 1167264018.0), ('2026-11-07T13:51:33.000000', 1478094711.0)):
+        assert io.gps_seconds(utc) == gps, utc
+        assert io._first_pulse('GPS', gps)['start'].startswith(utc.rstrip('Z'))
+    with pytest.raises(ValueError, match='2011-05-01 is before 2012-07-01'):
+        io.gps_seconds('2011-05-01')
+    ids = []
+    for day, gps in (('2014-10-03', 1096348369.25), ('2016-04-10', 1144300370.25), ('2026-06-21', 1466053971.25)):
+        d = tmp_path / f'{day}.SAFE'
+        d.mkdir()
+        (d / 'manifest.safe').write_text(f'<s1:ascendingNodeTime>{day}T05:12:33.250000</s1:ascendingNodeTime>'
+                                         '<safe:relativeOrbitNumber type="start">64</safe:relativeOrbitNumber>')
+        m = io.sentinel1_manifest(str(d))
+        ids.append([s1.burst_id(gps + dt, m['anx'], m['relative_orbit'], 'IW') for dt in np.arange(300.0, 320.0, 0.7)])
+    assert ids[0] == ids[1] == ids[2]
+
+
 def test_burst_ids_and_ew_names():
     """ESA's burst IDs of two real bursts (an S1D IW3 burst over Oklahoma, an S1C EW1 burst over Svalbard; mid sensing
     time and ascending node in GPS seconds, relative orbit) and one more per burst cycle; the EW subswaths' names."""

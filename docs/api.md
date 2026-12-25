@@ -83,7 +83,8 @@ experimental warn on first use ([below](#experimental)). The calls of 0.4 that 0
   or WB2, level 1.0) on a north-up map grid ([real-data.md](real-data.md#alos-palsar-scansar)): each burst formed
   by `backproject` on the map pixels of its footprint, at `height` (a number, or a DEM function: the image is
   then terrain corrected), the looks of a beam combined with the azimuth antenna pattern and the beams joined.
-  `troposphere`: the reader's (`io.read_palsar`). Returns `data` (amplitude, NaN where no burst looks),
+  `troposphere`: the reader's (`io.read_palsar`). Pixels where the DEM has no height are NaN, counted in a
+  `FastSARWarning`. Returns `data` (amplitude, NaN there and where no burst looks),
   `transform`, `crs` (the arguments of `products.write_geotiff`), `looks`, `beam`, `profiles` (each beam's fitted
   range profile, leveling and measured azimuth beam center), `bursts`, `notes`, `meta`, `timing` (seconds: `read`
   waiting for the reader, `grid`, `profiles`, `kernel`, `accumulate`, `combine`, `total`) and `backend`.
@@ -279,7 +280,8 @@ Warning classes ([versioning.md](versioning.md#warnings)); filter by class, sinc
 - `read_nisar(path, *, frequency=None, polarization=None, meta=False, height=None, band_margin=1.0, block=1024,
   range_delay=None, troposphere='model', orbit=None, reference_range=None, doppler='auto')`: a
   NISAR L0B RRSD granule as `read_cphd` returns a CPHD (range compressed, frequency domain, a moving scene
-  reference point at mid swath in the center of the beam); `meta` adds `image_area` (the swath's corners),
+  reference point at mid swath in the center of the beam); `polarization`: by default the first co-polarized one (HH or
+  VV) of the file; `meta` adds `image_area` (the swath's corners),
   `doppler` (the beam center, Hz) and `prf`. `range_delay`: the common delay
   removed, in m, by default `NISAR_RANGE_DELAY` of the frequency (`{'A': 57.125, 'B': 19.65}`). `doppler`: the
   beam center's Doppler frequency: `'auto'` from the echoes (their dithered timing resolves the PRF's ambiguity;
@@ -291,6 +293,7 @@ Warning classes ([versioning.md](versioning.md#warnings)); filter by class, sinc
 - `read_palsar(path, *, polarization=None, meta=False, height=None, band_margin=1.0, block=512,
   troposphere='model', reference_range=None, burst=None)`: an ALOS PALSAR
   level 1.0 product (CEOS directory, zip, or `IMG-` file beside its `LED-` leader) as `read_cphd` returns a CPHD.
+  `polarization`: by default the first co-polarized one (HH or VV) of the product.
   A ScanSAR product (WB1, WB2) reads one burst at a time, `burst=` the index of `palsar_bursts(path,
   polarization=None)`'s list (beam, lines, PRF, the lines left out at the burst's start); `meta['burst']` is that
   entry and `meta['mode']` is `'SCANSAR'`. `fastsar.form_scansar` forms the scene.
@@ -318,6 +321,7 @@ Warning classes ([versioning.md](versioning.md#warnings)); filter by class, sinc
   swath=None, internal_delay=None, troposphere='model', reference_range=None, orbit=None, burst=None,
   range_calibration=True, aux_ins=None)`:
   a Sentinel-1 Level-0 product (.SAFE directory, zip, or one measurement .dat file) as `read_cphd` returns a CPHD;
+  `polarization`: by default the co-polarized one, VV of a VV and VH product (SDV) and HH of an HH and HV one (SDH);
   `pulses=(first, last + 1)` reads a part. `orbit=` takes an ESA orbit file (`sentinel1.orbit_from_file`). An IW
   or EW product is read one burst at a time: `swath='IW2'`, `burst=k` (`sentinel1_bursts(path,
   polarization=None)` lists the bursts of each subswath); `meta` then holds `burst` and `beam`, the beam center of
@@ -327,7 +331,8 @@ Warning classes ([versioning.md](versioning.md#warnings)); filter by class, sinc
   `fastsar.form_sentinel1` forms the product.
 - `sentinel1_manifest(path)`: the fields of a Sentinel-1 product's `manifest.safe`, `dict(anx, relative_orbit,
   absolute_orbit, mode, pass)` (`anx`: GPS seconds of the ascending node). `gps_seconds(utc)`: the GPS seconds of
-  a UTC time `'YYYY-MM-DDThh:mm:ss.ffffff'` (the packets' time scale).
+  a UTC time `'YYYY-MM-DDThh:mm:ss.ffffff'` (the packets' time scale), with the leap seconds of its date; `ValueError` before
+  2012-07-01.
 - `troposphere_delay(tx, rcv, srp)`: two-way delay [P] (s) of a standard atmosphere at the scene reference point
   (Saastamoinen hydrostatic zenith delay, cosecant mapping); what `read_cphd(troposphere='model')` removes.
 - `sicd_points(sicd, rows, cols, meta, hae=None)`: local positions of SICD pixels on any grid type.
@@ -417,7 +422,9 @@ JAX) and return arrays of the same kind.
   collection that covers what both have, `pulses` and `bands` (`form_cphd`'s `aperture=` and `band=`), with
   `phi`, `rho`, `azimuth_deg`, `azimuth_available_deg`, `azimuth_needed_deg`, `overlap_range`, `d_graze`,
   `critical_graze`, `height_of_ambiguity`, `resolution`.
-  `geometry(source, channel=0)`: a collection's antenna positions, band and start without its samples.
+  `geometry(source, channel=0, *, pulses=None)`: a collection's antenna and scene reference positions (`ant`, `srp_pulses`),
+  whether its beam moves (`moving`), its band and start without its samples, for the
+  pulses `read_cphd` makes of the file, so that `common_support`'s `pulses` are those of `form_cphd(aperture=)`.
 - `write_geotiff(path, out, bands=None)`: a stack product on its grid as a GeoTIFF in its UTM zone.
 - `process_stack`: as `fastsar.process_stack`.
 

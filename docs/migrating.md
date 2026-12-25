@@ -63,14 +63,37 @@ Behavior that changes without a change of call (the
   the tangent of the grazing angle away (279 m on a squinted scene at 265 m); `height=0.0` still gives it.
   `stack.ground_grid((lat, lon), ...)` still takes 0 m where the center has no height, now with a `FastSARWarning`: give
   `(lat, lon, height)`.
+- `products.geolocate(height=)` follows each pixel until its point is on the surface, where 0.5 returned the point it had reached after
+  ten steps, up to hundreds of meters off. A pixel that shows no point of the surface (no height off a DEM, a height out
+  of reach, the face of a step) is NaN, with a `FastSARWarning` that counts them. `tops.zero_doppler_grid` and
+  `form_sentinel1(grid='slc', height=dem)` do the same, and such pixels are 0 in the image; 0.5 took the height at the start
+  there. In `stack.interferogram(dem=)` they hold no phase.
+- `io.read_cphd` takes the samples that hold the band where a file fills 95% or less of its sample grid with it: ICEYE's files, whose
+  images, resolutions and calibration change. `samples=(0, K)` with the file's sample count K reads them all, as 0.5.
+- `products.write_sicd(path, img, template)` writes the image's own weighting, valid area and place of the spectrum, and leaves the
+  template's `Radiometric` block out with a `FastSARWarning`; `radiometric='template'` keeps it, as 0.5.
 - `meta['start']` of the raw readers is ISO 8601 UTC, as `read_cphd`'s, no longer `'<day> + <s> s'` or `'GPS <s> s'`.
 - `io.read_nisar` places each pulse's reference point at the beam's center (`doppler='auto'`); `doppler=None` keeps
   0.5's zero Doppler.
+- A CPHD whose `Channel/Parameters` blocks are in another order than its channels gives each channel its own polarization.
 - The raw readers' troposphere delay is taken at each pixel by `backproject(troposphere=meta['troposphere'])`,
   `form_cphd` and `form_sentinel1`.
+- `stack.geometry` and `stack.common_support` number the pulses of a file that leaves vectors out of its pulse train as `read_cphd`
+  makes them, so that a pair with such a file is formed from slightly different pulses than 0.5's, and is more coherent.
 - `stripmap.omegak`, `rda`, `focus_stripmap` and `burst.focus_burst` take `backend='auto'` (a GPU or a TPU where
   there is one) and run wholly on the device.
+- `process_stack`'s coherent pairs with a channel given by its name and a grid are formed from their common support, as with its
+  index: 0.5 left the support out and did not say so. A planning error it hid is now raised.
 - `quicklook(backend='auto')` and polar format's `'auto'` choose the device by a cost model.
+- The raw readers' default polarization is the co-polarized one. `io.read_sentinel1`, `form_sentinel1` and
+  `io.sentinel1_bursts` take VV of a VV and VH product (0.5 took VH, whose file comes first by name), and `io.read_nisar`,
+  `io.read_palsar` and `form_scansar` likewise where the transmitter is V. Products with H transmitted read as before;
+  `polarization='VH'` gives 0.5's.
+- The burst IDs of Sentinel-1 data from before 2017 (`meta['burst']['burst_id']`, `form_sentinel1`'s `burst_ids`) differ from 0.5's in more than a
+  third of the bursts: 0.5 counted their ascending node 1 or 2 s late. `io.gps_seconds` raises `ValueError` before 2012-07-01.
+- `form_scansar` with a DEM: pixels where the DEM has no height are NaN, with a warning that counts them; 0.5 formed them at height 0,
+  kilometres from their place in high terrain. Over the sea, where many DEMs have no tile, give a function that returns
+  the sea's height there: `lambda lat, lon: np.nan_to_num(dem(lat, lon), nan=geoid)`.
 - Sentinel-1 EW bursts no longer warn with `ExperimentalWarning`: EW is supported in 1.0.
 - Sentinel-1 stripmap images lie about 1.1 m farther in slant range than 0.5's: `read_sentinel1` takes ESA's SWST
   bias out and adds the range calibration in stripmap as it does in IW and EW, which places them where ESA's current

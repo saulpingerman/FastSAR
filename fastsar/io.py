@@ -1027,6 +1027,24 @@ def _fill_rows(x, sl):
     return np.stack([np.interp(u, sl, x[:, c].astype(np.float64)) for c in range(x.shape[1])], 1)
 
 
+def _rows_read(r, m, arrays, channel, v03, tg, t, good, pulses=None):
+    """The rows _read_cphd makes of a channel's vectors, from their parameters and the samples of a few at either end: the ends
+    of the aperture without positions or samples trimmed (_scan_beyond), and an empty row in each slot of the pulse train the
+    file leaves out (_pulse_slots). t [P]: the transmit times; good [P]: the vectors with finite positions; pulses: a selection
+    of the vectors, (first, last + 1). -> (lo, hi): the vectors kept, first and last + 1; the row of each [hi - lo]."""
+    P = len(t)
+    pa, pb = _selection(pulses, P, 'pulses')
+    try:
+        ends = [_scan_beyond(r, m, arrays, channel, v03, tg, int(arrays[channel].NumSamples), *s)['kept'] for s in ((0, P, 1), (P - 1, -1, -1))]
+    except (ValueError, OSError):                  # no samples to look at: a compressed block, a file cut after its parameters
+        ends = [None if not good.any() else int(k) for k in (np.argmax(good), P - 1 - np.argmax(good[::-1]))]
+    lo, hi = (pa, pb) if None in ends else (max(pa, ends[0]), min(pb, ends[1] + 1))
+    if hi - lo < 2:
+        lo, hi = pa, pb
+    slots = _pulse_slots(t[pa:pb])
+    return (lo, hi), np.arange(hi - lo) if slots is None else slots[lo - pa:hi - pa] - slots[lo - pa]
+
+
 def range_window(toa1, toa2, df, P):
     """The slant range the frequency samples of each pulse hold. Samples df apart are periodic in range with the
     period c / (2 df): they hold one period of slant range and do not say which, and an echo from beyond it would
@@ -1204,8 +1222,13 @@ def _cphd_channel(r, m, v03, channel):
     else:
         arrays = list(m.Data.Channels)
         ids = [c.Identifier for c in arrays]
-        pols = [f'{p.Polarization.TxPol}{p.Polarization.RcvPol}' if getattr(p, 'Polarization', None) is not None else None
-                for p in m.Channel.Parameters]
+        # the parameters of a channel are those of its identifier: the standard gives them no order. A file whose identifiers
+        # do not match is read by position
+        prm = list(m.Channel.Parameters)
+        names = [getattr(p, 'Identifier', None) for p in prm]
+        at = [names.index(i) if i in names else k if k < len(prm) and names[k] not in ids else None for k, i in enumerate(ids)]
+        pols = [None if k is None or getattr(prm[k], 'Polarization', None) is None else
+                f'{prm[k].Polarization.TxPol}{prm[k].Polarization.RcvPol}' for k in at]
     if isinstance(channel, str):
         if channel in ids:
             channel = ids.index(channel)
@@ -1658,22 +1681,10 @@ def _ceos_mission(path):
     return led[720 + 396:720 + 412].decode('ascii', 'replace').strip().upper() if len(led) >= 1132 else ''
 
 
-def read_collection(path, **kw):
-    """read_nisar for a NISAR L0B (HDF5, .h5) file, read_sentinel1 for a Sentinel-1 Level-0 product (a name starting
-    with s1 that is raw or .SAFE); for a CEOS product (a zip, a directory, or a data file beside its leader) the
-    reader of the mission its leader names: read_ers (ERS-1, ERS-2), read_palsar (ALOS, and any zip, directory or
-    IMG-/LED- file otherwise); read_cphd for anything else. A RADARSAT-1 product is refused with a ValueError: its
-    reader has never run on a real frame and is not part of 1.0. With the keyword arguments the reader called
-    accepts: one that only another format's reader takes is dropped, with a note in meta when it was set, so that one call
-    serves a folder of several formats; one that no reader takes raises TypeError."""
-    import difflib
-    import inspect
+def _reader_of(path):
+    """The reader of a collection by the name of its file and, for a CEOS product, the mission its leader names -> (read_nisar,
+    read_sentinel1, read_ers, read_palsar or read_cphd, what the file is, in words). No sample is read."""
     import os
-    known = {k for f in (read_cphd, read_nisar, read_sentinel1, read_ers, read_palsar) for k in list(inspect.signature(f).parameters)[1:]}
-    for k in kw:
-        if k not in known:
-            near = difflib.get_close_matches(k, sorted(known), 1, 0.0)[0]
-            raise TypeError(f'read_collection() got an unexpected keyword argument {k!r}: no reader takes it. Did you mean {near!r}?')
     s = str(path).lower()
     base = os.path.basename(s.rstrip('/'))
     ceos = s.endswith(('.zip', '.raw', '.dat', '.001', '.ldr')) or os.path.isdir(path) or base.startswith(('img-', 'led-', 'dat_', 'lea_'))
@@ -1691,6 +1702,25 @@ def read_collection(path, **kw):
         reader, kind = read_palsar, 'an ALOS PALSAR product'
     else:
         reader, kind = read_cphd, 'a CPHD file'
+    return reader, kind
+
+
+def read_collection(path, **kw):
+    """read_nisar for a NISAR L0B (HDF5, .h5) file, read_sentinel1 for a Sentinel-1 Level-0 product (a name starting
+    with s1 that is raw or .SAFE); for a CEOS product (a zip, a directory, or a data file beside its leader) the
+    reader of the mission its leader names: read_ers (ERS-1, ERS-2), read_palsar (ALOS, and any zip, directory or
+    IMG-/LED- file otherwise); read_cphd for anything else. A RADARSAT-1 product is refused with a ValueError: its
+    reader has never run on a real frame and is not part of 1.0. With the keyword arguments the reader called
+    accepts: one that only another format's reader takes is dropped, with a note in meta when it was set, so that one call
+    serves a folder of several formats; one that no reader takes raises TypeError."""
+    import difflib
+    import inspect
+    known = {k for f in (read_cphd, read_nisar, read_sentinel1, read_ers, read_palsar) for k in list(inspect.signature(f).parameters)[1:]}
+    for k in kw:
+        if k not in known:
+            near = difflib.get_close_matches(k, sorted(known), 1, 0.0)[0]
+            raise TypeError(f'read_collection() got an unexpected keyword argument {k!r}: no reader takes it. Did you mean {near!r}?')
+    reader, kind = _reader_of(path)
     allowed = set(inspect.signature(reader).parameters)
     dropped = sorted(k for k in kw if k not in allowed and kw[k] not in (None, 0, False))
     out = reader(path, **{k: v for k, v in kw.items() if k in allowed})
@@ -1917,7 +1947,8 @@ def _orbit_given(orbit, epoch):
 def read_nisar(path, *, frequency=None, polarization=None, meta=False, height=None, band_margin=1.0, block=1024, range_delay=None,
                troposphere='model', orbit=None, reference_range=None, doppler='auto'):
     """A NISAR L0B RRSD granule (HDF5) as read_cphd returns a CPHD: dict(S, ant, fmin, df) with the raw echoes of one
-    frequency ('A' or 'B', default the file's first) and polarization ('HH', 'HV', 'VH', 'VV', default the first)
+    frequency ('A' or 'B', default the file's first) and polarization ('HH', 'HV', 'VH', 'VV', default the file's first
+    co-polarized one, HH or VV, else its first)
     range compressed with the file's chirp replica and taken to the frequency domain (fastsar.raw), compensated to
     each pulse's ground point at mid swath at the given height above the ellipsoid (default 0) in the center of the
     beam (a moving scene reference point, so the collection forms with form_cphd's moving mode, which centers each
@@ -1967,7 +1998,7 @@ def read_nisar(path, *, frequency=None, polarization=None, meta=False, height=No
             for rx in [k for k in sw[tx] if k.startswith('rx')]:
                 pols.append((tx[2:] + rx[2:], tx, rx))
         if polarization is None:
-            polarization = pols[0][0]
+            polarization = _default_polarization([p[0] for p in pols])
         match = [p for p in pols if p[0] == polarization.upper()]
         if not match:
             raise ValueError(f'polarization {polarization!r} not in the file ({[p[0] for p in pols]})')
@@ -2203,9 +2234,9 @@ def _palsar_open(path, polarization=None):
         if not want:
             raise ValueError(f'polarization {polarization!r} not in the product ({[k.split("-")[1] for k in imgs]})')
         imgs = want
-    pol = imgs[0].split('-')[1]
+    pol = _default_polarization([k.split('-')[1] for k in imgs])
     lead = raw.palsar_leader(get(members[leds[0]]))
-    data = get(members[imgs[0]], whole=False)
+    data = get(members[next(k for k in imgs if k.split('-')[1] == pol)], whole=False)
     hdr = raw.palsar_image_header(bytes(data[:720]))
     if hdr['bytes_per_group'] != 2 or hdr['bits_per_sample'] != 8:
         raise ValueError(f"expected 8-bit I and Q samples (2 bytes per pixel), the file has {hdr['bits_per_sample']} bits and "
@@ -2257,7 +2288,8 @@ def read_palsar(path, *, polarization=None, meta=False, height=None, band_margin
                 burst=None):
     """An ALOS PALSAR level 1.0 product (raw signal data in CEOS format: a directory or zip holding the LED- leader
     and IMG- image files, or one IMG- file beside its leader) as read_cphd returns a CPHD: the 8-bit I and Q samples
-    of one polarization (default the first image file), DC bias removed, range compressed with a linear FM replica
+    of one polarization (default the first co-polarized image file, HH or VV, else the first), DC bias removed, range
+    compressed with a linear FM replica
     built from the leader's chirp rate and pulse length, taken to the frequency domain over the chirp's band
     (fastsar.raw) and compensated to each pulse's zero-Doppler ground point at mid swath at the given height
     (default the leader's terrain height); the antenna positions interpolated (Hermite) from the leader's
@@ -2721,11 +2753,18 @@ def sentinel1_manifest(path):
     return out
 
 
+_GPS_LESS_UTC = (('2012-07-01', 16), ('2015-07-01', 17), ('2017-01-01', 18))      # s, from each date on (none announced since)
+
+
 def gps_seconds(utc):
-    """GPS seconds (the packets' time scale, from 1980-01-06) of a UTC time 'YYYY-MM-DDThh:mm:ss.ffffff[Z]' after
-    2017 (GPS - UTC = 18 s)."""
+    """GPS seconds (the packets' time scale, from 1980-01-06) of a UTC time 'YYYY-MM-DDThh:mm:ss.ffffff[Z]', with the leap
+    seconds of its date (GPS less UTC: 16 s from 2012-07-01, 17 from 2015-07-01, 18 from 2017-01-01). ValueError before
+    2012-07-01, two years before the first Sentinel-1 data, where the table begins."""
     t = np.datetime64(str(utc).rstrip('Z'), 'ns')
-    return float((t - np.datetime64('1980-01-06T00:00:00', 'ns')) / np.timedelta64(1, 's')) + 18.0
+    leap = [s for day, s in _GPS_LESS_UTC if t >= np.datetime64(day, 'ns')]
+    if not leap:
+        raise ValueError(f'gps_seconds: {utc} is before {_GPS_LESS_UTC[0][0]}, where the table of leap seconds begins')
+    return float((t - np.datetime64('1980-01-06T00:00:00', 'ns')) / np.timedelta64(1, 's')) + leap[-1]
 
 
 def sentinel1_slc_delay(annotation):
@@ -2758,8 +2797,8 @@ def read_sentinel1(path, *, polarization=None, meta=False, height=None, band_mar
                    internal_delay=None, troposphere='model', reference_range=None, orbit=None, burst=None,
                    range_calibration=True, aux_ins=None):
     """A Sentinel-1 Level-0 product (a .SAFE directory or its zip, or one measurement .dat file) as read_cphd returns
-    a CPHD: the echo packets of one polarization (default the first measurement file; 'HH', 'HV', 'VV' or 'VH'
-    picks the file), decoded (fastsar.sentinel1: FDBAQ, BAQ or bypass), range compressed with the replica of the
+    a CPHD: the echo packets of one polarization ('HH', 'HV', 'VV' or 'VH' picks the measurement file; default the
+    co-polarized one, VV of a VV and VH product (SDV) and HH of an HH and HV one (SDH), or the only file there is), decoded (fastsar.sentinel1: FDBAQ, BAQ or bypass), range compressed with the replica of the
     transmitted pulse built from the packet headers (start frequency, ramp rate, length), taken to the frequency
     domain over the chirp's band and compensated to each pulse's zero-Doppler ground point at mid swath at the
     given height, the antenna positions interpolated (Hermite) from the position and velocity records
@@ -3307,15 +3346,25 @@ def _sentinel1_packet_polarization(hdr):
     return ('H' if code < 4 else 'V') + ('H' if rx == 1 else 'V')
 
 
+def _default_polarization(pols):
+    """The one of the polarizations `pols` ('HH', 'HV', ...; None: not known) that the raw readers take where none is asked
+    for: the first co-polarized one ('HH' or 'VV'), whatever the order the product lists them in, else the first."""
+    return next((q for q in pols if q is not None and len(q) == 2 and q[0] == q[1]), pols[0])
+
+
 def _pick_measurement(names, polarization):
-    import os
     """The measurement file of a polarization among a Level-0 product's .dat files (names like
-    s1a-s3-raw-s-hh-...dat), default the first in name order."""
+    s1a-s3-raw-s-hh-...dat); default the co-polarized one (_default_polarization: VV of a VV and VH product, whose VH
+    file comes first by name)."""
+    import os
+    import re
     names = sorted(names)
     if not names:
         raise ValueError('no measurement .dat file in the product')
     if polarization is None:
-        return names[0]
+        pols = [re.search('-(hh|hv|vh|vv)-', os.path.basename(n).lower()) for n in names]
+        pols = [None if q is None else q.group(1).upper() for q in pols]
+        return names[pols.index(_default_polarization(pols))]
     want = [n for n in names if f'-{polarization.lower()}-' in n.lower()]
     if not want:
         raise ValueError(f'polarization {polarization!r} not in the product (measurement files {[os.path.basename(n) for n in names]})')

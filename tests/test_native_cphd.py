@@ -322,6 +322,32 @@ def test_two_channels(files, need, monkeypatch, fmt):
     print(f'two channels, {fmt}: {n} values equal to sarpy; sarkit: no errors' + (f', warnings {warn}' if warn else ''))
 
 
+def test_a_channels_parameters_are_found_by_its_identifier(files):
+    """The Channel/Parameters blocks in another order than the channels of the Data block, which the standard allows: each channel
+    keeps its own polarization, and a channel asked for by its polarization is that channel."""
+    tmp, col, S, spot, _ = files
+    r = _cphdxml.open_cphd(spot)
+    root = ET.fromstring(rich_xml(r.cphd_details.get_cphd_bytes(), *S.shape, 'CF8'))
+    chan = root.find(f'{{{NS11}}}Channel')
+    blocks = chan.findall(f'{{{NS11}}}Parameters')
+    v = np.zeros(len(S), _cphdxml.pvp_dtype(root.find(f'{{{NS11}}}PVP'), r.cphd_meta.Data.NumBytesPVP + 40, '='))
+    for n in r.read_pvp_array(0).dtype.names:
+        v[n] = r.read_pvp_array(0)[n]
+    v['AmpSF'], v['SIGNAL'] = 1.0, 1
+    for swap in (False, True):
+        if swap:
+            for b in blocks:
+                chan.remove(b)
+            chan.extend(blocks[::-1])
+        path = str(tmp / f'order_{swap}.cphd')
+        xml = ET.tostring(root).replace(b'ns0:', b'').replace(b'xmlns:ns0=', b'xmlns=')
+        _cphdxml.write_cphd(path, xml, [v, v], [S, 2 * S], support=bytes(5 * 7 * 8))
+        for channel, index, pol in ((0, 0, 'VV'), (1, 1, 'VH'), ('second', 1, 'VH'), ('VH', 1, 'VH'), ('vv', 0, 'VV')):
+            c, m = io.read_cphd(path, channel=channel, meta=True)
+            assert (m['channel_index'], m['polarization']) == (index, pol), (swap, channel)
+            assert np.array_equal(c['S'], io.read_cphd(path, channel=index)['S'])
+
+
 def test_radiometry_reads_the_antenna(files):
     """The radiometric model finds the antenna, the gain array and the reference levels through the native reader
     as it does through sarpy's."""

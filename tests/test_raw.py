@@ -402,6 +402,56 @@ def test_sentinel1_polarization_from_packets(sentinel1, tmp_path):
     assert sm.ImageFormation.TxRcvPolarizationProc == 'H:H' and arr.size > 0
 
 
+@pytest.mark.parametrize('files, taken', [(('vh', 'vv'), 'VV'), (('hh', 'hv'), 'HH'), (('vh',), 'VH')])
+def test_sentinel1_default_polarization(sentinel1, tmp_path, files, taken):
+    """Without polarization= a Level-0 product gives its co-polarized channel: ESA's names put VH before VV, and 0.5 took the
+    first. A product with a cross-polarized file alone gives that one. Each file holds a scatterer at a place of its own."""
+    import zipfile
+    d = tmp_path / 'S1Z_IW_RAW__0SDV_SIM.SAFE'
+    d.mkdir()
+    for k, pol in enumerate(files):
+        sim.write_sentinel1(str(d / f's1z-s1-raw-s-{pol}-sim.dat'), sentinel1['col'], np.array([[25.0 * k, 0.0, 0.0]]), np.ones(1), lat0, lon0, h0,
+                            heading=heading, pol=pol.upper())
+        (d / f's1z-s1-raw-s-{pol}-sim-annot.dat').write_bytes(b'0')
+    z = str(tmp_path / 'S1Z_IW_RAW__0SDV_SIM.zip')
+    with zipfile.ZipFile(z, 'w') as f:
+        for n in sorted(os.listdir(d)):
+            f.write(d / n, f'{d.name}/{n}')
+    for path in (str(d), z):
+        S = {pol: io.read_sentinel1(path, meta=True, height=h0, polarization=pol) for pol in (None,) + files}
+        assert S[None][1]['polarization'] == taken and all(S[pol][1]['polarization'] == pol.upper() for pol in files)
+        for pol in files:
+            assert np.array_equal(S[None][0]['S'], S[pol][0]['S']) == (pol.upper() == taken)
+        assert len(io.sentinel1_bursts(path)) == 1 and io._sentinel1_open(path, None)['pick'].endswith(f'-{taken.lower()}-sim.dat')
+    io.sentinel1_release()
+
+
+def test_nisar_and_palsar_default_polarization(tmp_path):
+    """The same rule for a transmitter that is V: the co-polarized channel, though H comes before V in both products."""
+    import h5py
+    import shutil
+    col = sim.make_collect(res=2.0, scene=60.0, r0=20e3)
+    kw = dict(heading=heading, pol='VV')
+    path = str(tmp_path / 'vv_vh.h5')
+    sim.write_nisar(path, col, np.zeros((1, 3)), np.ones(1), lat0, lon0, h0, **kw)
+    with h5py.File(path, 'a') as f:
+        g = f['science/LSAR/RRSD/swaths/frequencyA/txV']
+        g.copy('rxV', 'rxH')
+        g['rxH'].move('VV', 'VH')
+    for pol in (None, 'VV', 'VH'):
+        _, meta = io.read_nisar(path, meta=True, height=h0, doppler=None, polarization=pol)
+        assert meta['polarization'] == (pol or 'VV') and meta['channel_index'] == (0 if pol == 'VH' else 1)
+    d = str(tmp_path / 'palsar')
+    os.mkdir(d)
+    sim.write_palsar(d, col, np.zeros((1, 3)), np.ones(1), lat0, lon0, h0, **kw)
+    vv = next(n for n in os.listdir(d) if n.startswith('IMG-VV-'))
+    shutil.copy(os.path.join(d, vv), os.path.join(d, vv.replace('IMG-VV-', 'IMG-VH-')))
+    for pol in (None, 'VV', 'VH'):
+        assert io.read_palsar(d, meta=True, height=h0, polarization=pol)[1]['polarization'] == (pol or 'VV')
+    os.remove(os.path.join(d, vv))
+    assert io.read_palsar(d, meta=True, height=h0)[1]['polarization'] == 'VH'
+
+
 def test_sentinel1_wave_is_experimental(sentinel1, tmp_path):
     """A wave-mode Level-0 file (ESA's measurement name s1a-wv1-raw-...) reads with an ExperimentalWarning, once per
     process; a stripmap file reads without one."""
@@ -626,6 +676,32 @@ def test_form_scansar(scansar):
     r3, c3 = int(round(rows[3])), int(round(cols[3]))                                   # beam 2's own scatterer: not in beam 1's image
     w = one['data'][r3 - 12:r3 + 13, c3 - 12:c3 + 13]
     assert not np.isfinite(w).any() or np.nanmax(w) ** 2 < 1e-2 * pk[3]
+
+
+@pytest.mark.parametrize('backend', ['cpu', 'jax', pytest.param('cuda', marks=pytest.mark.cuda)])
+def test_form_scansar_off_the_dem(scansar, backend, request):
+    """A DEM with a gap, and one that ends inside the map: the pixels without a height are NaN and counted in a warning, the
+    others those of the whole surface, and a surface that covers the map says nothing."""
+    import warnings
+    if backend == 'jax':
+        request.getfixturevalue('jax_cpu')
+    sx, sy = 25.0 / (111320.0 * np.cos(np.radians(lat0))), 25.0 / 111132.0
+    la, lo = np.median(scansar['truth'][0]), np.median(scansar['truth'][1])
+    kw = dict(spacing=(sx, sy), crs='EPSG:4326', bounds=(lo - 60 * sx, la - 50 * sy, lo + 60 * sx, la + 50 * sy), backend=backend, flatten=False)
+    flat = lambda lat, lon: np.full(np.shape(lat), h0)
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', fastsar.FastSARWarning)
+        whole = fastsar.form_scansar(scansar['dir'], height=flat, **kw)
+    T, seen = tuple(whole['transform'])[:6], np.isfinite(whole['data'])
+    lon, lat = np.meshgrid(T[2] + (np.arange(seen.shape[1]) + 0.5) * T[0], T[5] + (np.arange(seen.shape[0]) + 0.5) * T[4])
+    for gone in (np.hypot((lon - lo) / sx + 10, (lat - la) / sy) < 15.3, lon > lo + 20.3 * sx):
+        hole = lambda la_, lo_: np.where(np.hypot((lo_ - lo) / sx + 10, (la_ - la) / sy) < 15.3, np.nan, h0) if gone[50, 50] else np.where(
+            lo_ > lo + 20.3 * sx, np.nan, h0)
+        with pytest.warns(fastsar.FastSARWarning, match=f'{int((gone & seen).sum())} of {gone.size} points have no position on the surface given'):
+            out = fastsar.form_scansar(scansar['dir'], height=hole, **kw)
+        assert np.array_equal(np.isfinite(out['data']), seen & ~gone) and not out['looks'][gone].any() and not out['beam'][gone].any()
+        assert np.allclose(out['data'][seen & ~gone], whole['data'][seen & ~gone], rtol=2e-3, atol=1e-3 * np.nanmax(whole['data']))
+        assert any('form_scansar' in n and 'no height' in n for n in out['notes'])
 
 
 def _beam_sums(rows=240, cols=250, beams=(1, 2, 3), seed=3):

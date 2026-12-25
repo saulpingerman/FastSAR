@@ -546,6 +546,119 @@ def test_trimming_restores_coherence(pairs, which):
     assert width(r) <= width(own)
 
 
+def rewritten(path, out, drop=(), zero=()):
+    """The CPHD of a single channel without the vectors `drop`, the samples of the vectors `zero` 0."""
+    from fastsar import _cphdxml
+    r = io._open_cphd(path)
+    v, S = np.array(r.read_pvp_array(0)), r.read_chip()
+    S[np.asarray(zero, int)] = 0
+    keep, b = np.setdiff1d(np.arange(len(v)), drop), open(path, 'rb').read()
+    x = b[b.index(b'<CPHD'):b.index(b'</CPHD>') + 7].decode()
+    for tag in ('NumVectors', 'RefVectorIndex'):
+        x = x.replace(f'<{tag}>{len(v) // (1 if tag == "NumVectors" else 2)}</{tag}>', f'<{tag}>{len(keep) // (1 if tag == "NumVectors" else 2)}</{tag}>')
+    _cphdxml.write_cphd(str(out), x, [v[keep]], [S[keep]])
+    return str(out)
+
+
+def test_common_support_counts_the_pulses_read(pairs, tmp_path):
+    """common_support's pulses are those form_cphd(aperture=) counts, where a file leaves vectors out of its pulse train (the
+    reader fills the slots) and where its first vectors hold no samples (the reader trims them): the two apertures cover one
+    interval of look directions, and the pair has the coherence of files that hold every vector, those with samples of 0."""
+    P = len(stack.geometry(pairs.az[0])['ant'])
+    early = np.arange(P // 4, 3 * P // 4, 4)                          # an eighth of the train, in the part that is common
+    a = rewritten(pairs.az[0], tmp_path / 'a.cphd', drop=early, zero=np.arange(17))
+    b = rewritten(pairs.az[1], tmp_path / 'b.cphd', zero=np.arange(9))
+    whole = rewritten(pairs.az[0], tmp_path / 'whole.cphd', zero=early)
+    for f, n, k in ((a, P - 17, 17), (b, P - 9, 9)):
+        g, m = stack.geometry(f), io.read_cphd(f, meta=True)[1]
+        assert len(g['ant']) == n and np.allclose(io.ecf_to_local(g['ant'], m), m['tx'], atol=1e-6)
+        assert np.allclose(g['times'], m['tx_time'], atol=1e-9) and np.allclose(g['srp'], m['srp'], atol=1e-6)
+        assert np.allclose(g['ant'], stack.geometry(pairs.az[0 if f == a else 1])['ant'][k:], atol=1e-6)
+        part, mp = stack.geometry(f, pulses=(5, 200)), io.read_cphd(f, meta=True, pulses=(5, 200))[1]
+        assert len(part['ant']) == len(mp['tx']) and np.allclose(io.ecf_to_local(part['ant'], mp), mp['tx'], atol=1e-6)
+    (oa, ob), cs = on_support((a, b), pairs.grid)
+    look = []
+    for o in (oa, ob):
+        u = pairs.grid['center'] - io.local_to_ecf(o['meta']['tx'], o['meta'])[list(np.subtract(o['pulses'], (0, 1)))]
+        look.append(np.degrees(np.arctan2(u @ pairs.grid['e1'], u @ pairs.grid['e2'])))
+    step = abs(look[0][1] - look[0][0]) / (cs['pulses'][0][1] - cs['pulses'][0][0])
+    med = [np.median(fastsar.process_stack(p, product='coherence', grid=pairs.grid, backend='cpu')['image'][24:-24, 24:-24])
+           for p in ((whole, pairs.az[1]), (a, b))]
+    print(f'{len(early)} of {P} vectors left out: apertures {np.round(look, 3).tolist()} degrees (a pulse is {step:.4f}), coherence '
+          f'{med[1]:.4f} against {med[0]:.4f} with every vector in the files')
+    assert np.abs(np.sort(look[0]) - np.sort(look[1])).max() < 1.5 * step
+    assert abs(med[1] - med[0]) < 0.004
+
+
+def test_a_pair_never_loses_its_support_in_silence(pairs, tmp_path, monkeypatch):
+    """The channel of a pair by its name is the channel by its index, common support included: 0.5 took the name's failure in the
+    planning for a file that is not a CPHD, and with a grid given formed each collection alone. A file whose parameters
+    cannot be read is an error, and raw files, which have no plan, say so."""
+    kw = dict(product='coherence', grid=pairs.grid, backend='cpu')
+    r, named = (fastsar.process_stack(pairs.az, channel=c, **kw) for c in (0, 'VV'))
+    assert named['support']['trimmed'] and np.array_equal(named['image'], r['image']) and named['baseline'] == r['baseline']
+    assert fastsar.process_stack(pairs.az, product='coherence', channel='VV', extent=(40.0, 40.0), backend='cpu')['support']['trimmed']
+    assert np.array_equal(stack.geometry(pairs.az[0], 'vv')['ant'], stack.geometry(pairs.az[0])['ant'])
+    with pytest.raises(ValueError, match="channel 'HH' not among"):
+        fastsar.process_stack(pairs.az, channel='HH', **kw)
+
+    def broken(*a, **k):
+        raise RuntimeError('unreadable parameters')
+    with monkeypatch.context() as m:
+        m.setattr(stack, 'geometry', broken)
+        with pytest.raises(RuntimeError, match='unreadable'):
+            fastsar.process_stack(pairs.az, **kw)
+    raw = []
+    col = sim.make_collect(res=2.0, scene=60.0, r0=20e3)
+    for k in range(2):
+        d = tmp_path / f'palsar{k}'
+        d.mkdir()
+        sim.write_palsar(str(d), col, np.zeros((1, 3)), np.ones(1), LAT, LON, H0, heading=30.0)
+        raw.append(str(d))
+    small = stack.ground_grid((LAT, LON, H0), 60.0, 2.0, azimuth=120.0)
+    with pytest.warns(fastsar.FastSARWarning, match='no common support was planned.*PALSAR'):
+        r = fastsar.process_stack(raw, product='coherence', grid=small, backend='cpu')
+    assert 'support' not in r and any('no common support was planned' in n for n in r['notes'])
+    with pytest.raises(ValueError, match='the default grid is planned.*PALSAR.*give grid='):
+        fastsar.process_stack(raw, product='mean', backend='cpu')
+
+
+def test_a_pair_of_moving_beams(tmp_path):
+    """Two stripmap collections (the scene reference point follows the antenna) of stable clutter at grazing angles 0.6 degrees
+    apart, the second with an orbit error: process_stack's defaults, which took no moving beam before 1.0, form them from
+    the band both have on the ground, and the pair is coherent; each formed alone it is not. A selection of pulses
+    is refused in words that name the way."""
+    rng = np.random.default_rng(4)
+    n = 9000
+    pos, amp = np.c_[rng.uniform(-34, 34, (n, 2)), np.zeros(n)], rng.standard_normal(n) + 1j * rng.standard_normal(n)
+    files = []
+    for k, (graze, err) in enumerate(((35.0, (0.0, 0.0)), (35.6, (0.9, -0.7)))):
+        col = sim.make_collect(res=0.5, scene=70.0, r0=6e3, graze_deg=graze)
+        srp = np.zeros_like(col.ant)
+        srp[:, 1] = col.ant[:, 1]
+        back = np.linalg.norm(srp - col.ant, axis=1) - np.linalg.norm(col.ant, axis=1)
+        S = sim.simulate(col, pos, amp, eps=1e-6) * np.exp(4j * np.pi / sim.C * np.outer(back, col.freqs))
+        E, N, U = sim.enu_axes(LAT, LON)
+        lat, lon, h = (float(v) for v in io.ecf_to_geodetic(io.geodetic_to_ecf(LAT, LON, H0) + err[0] * E + err[1] * N))
+        files.append(str(tmp_path / f'strip{k}.cphd'))
+        sim.write_cphd(files[-1], col, S.astype(np.complex64), lat, lon, h, heading=30.0, srp=srp, start=f'2026-01-0{k + 1}T00:00:00.000000Z')
+    grid = stack.ground_grid((LAT, LON, H0), 44.0, 0.4, azimuth=120.0)
+    assert stack.geometry(files[0])['moving'] and stack.geometry(files[0])['srp_pulses'].shape == (col.Np, 3)
+    kw = dict(product='coherence', grid=grid, backend='cpu')
+    r, own = fastsar.process_stack(files, **kw), fastsar.process_stack(files, aperture='full', **kw)
+    med = [float(np.median(q['image'][20:-20, 20:-20])) for q in (r, own)]
+    share = 1 - 0.6 / stack.baseline(*files)['critical_graze']
+    print(f"moving pair: coherence {med[0]:.3f} from the common band ({r['support']['overlap_range']}, by the angles {share:.3f}), {med[1]:.3f} from "
+          'the images cut to it')
+    assert med[0] > 0.97 and med[1] < med[0] - 0.1
+    assert r['support']['trimmed'] and r['support']['pulses'] is None and np.allclose(r['support']['overlap_range'], share, atol=0.02)
+    assert not own['support']['trimmed'] and min(r['overlap']) > 0.98 and any('whose beam sees each pixel' in q for q in r['notes'])
+    ph = fastsar.process_stack(files, product='interferogram', grid=grid, backend='cpu')
+    assert ph['phase_std'] < 0.2 and ph['height_of_ambiguity'] < 0
+    with pytest.raises(ValueError, match="a selection of pulses is for a spotlight.*aperture='full'"):
+        fastsar.form_cphd(files[0], grid=grid, aperture=(10, 200), backend='cpu')
+
+
 @pytest.mark.parametrize('what, amount', [('toward', 0.003), ('toward', -0.003), ('height', 0.15), ('height', -0.15)])
 def test_the_signs_of_motion_and_height(tmp_path, what, amount):
     """The phase of an interferogram times its factors: the middle of a scene that lies 3 mm nearer the radar (or

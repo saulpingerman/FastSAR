@@ -132,6 +132,8 @@ was published on PyPI.
   image lies within 0.2 m in slant range with the replica's internal-delay estimate (0.46 and 0.64 m with 0.3.1's),
   and the Sentinel-1 and NISAR timings, Umbra's registration on its own grid and the per-pulse frequency resampling
   on Panama are given as measured at 0.5.0.
+- Documentation: stack.md and `fastsar.stack` say where ground below a grid's plane appears: away from the radar by its depth times the
+  tangent of the grazing angle, and at squint to the side as well. They had said toward the radar, and divided by it.
 - `io.read_nisar`'s reference points, and so the swath footprint it gives (`image_area`), lie at the beam center
   instead of zero Doppler; `doppler=None` gives 0.5.0's. A dithered NISAR history resampled onto uniform pulses
   holds the band of one PRF about the beam's center, so a window of pulses about a target's zero Doppler, which the
@@ -139,6 +141,10 @@ was published on PyPI.
   round 27's window about zero Doppler gave the reflectors 1.0 m of spread along the track, one about the beam
   0.06 m). `read_ers` and `read_radarsat1` take their centroid's fraction of the PRF from the same estimator
   (unchanged in value).
+- The raw readers' default polarization is the co-polarized one: `io.read_sentinel1`, `form_sentinel1` and `io.sentinel1_bursts`
+  take VV of a VV and VH product (SDV, what Sentinel-1 acquires over most land) and HH of an HH and HV one. 0.5 took the first file by
+  name, which is VH of an SDV product. `io.read_nisar`, `io.read_palsar` and `form_scansar` follow the same rule, which changes what they read
+  where the transmitter is V. `polarization=` picks another.
 - Sentinel-1 EW is supported, no longer experimental, on its bursts' agreement with ESA's SLCs: `form_sentinel1`
   and `io.read_sentinel1` read EW bursts without an `ExperimentalWarning`. No EW corner reflector has been measured,
   and Sentinel-1A EW seams at high latitude are still open ([sentinel1.md](docs/sentinel1.md#status-and-known-limits)).
@@ -219,6 +225,27 @@ unchanged.
   band, row by row. The edge is now one line through all rows. A lone unweighted point sampled at 0.96 of its band is within 1% of
   its true widths and peak, where it was up to 10% off; a lone Taylor-weighted one measures as before, bit for bit. Where the band fills the
   sampling rate, so that there is no gap to find, the line is level.
+- `process_stack` with a channel given by its name (`channel='VV'`) and a grid formed a coherent pair without its common support and did
+  not say so: a simulated pair with its apertures 30% apart came out at a coherence of 0.60 where the channel by its index gave 1.00. The
+  planning failed on the name, and any failure was taken for a file that is not a CPHD. `stack.geometry` takes a channel as
+  `read_cphd` does, an error in the planning is raised, and a pair of raw files, for which no support is planned, warns.
+- `stack.common_support` numbered the pulses of a file, `form_cphd(aperture=)` those `read_cphd` makes of it, which fill the slots a file
+  leaves out of its pulse train and lack the ends without samples. A pair of which one file leaves out 9% of its train (two of 61 real
+  files leave out 4 and 9%) was formed from apertures a tenth of their width apart, at a coherence of 0.96 where 1.00 was there.
+  `stack.geometry` now counts the pulses as read (`pulses=`: of a selection), and `process_stack` plans on the pulses its `reader_options` select.
+- `io.gps_seconds` added 18 leap seconds whatever the date: 1 s too many from July 2015 to 2016 and 2 s before. Sentinel-1 bursts of
+  those years had the wrong burst ID (`meta['burst']['burst_id']`: 37% and 76% of them in a simulation), and `form_sentinel1(annotation=)` found
+  no burst in ESA's SLC. It takes the leap seconds of the date, and refuses one before 2012-07-01.
+- The polarization of a CPHD channel is that of the `Channel/Parameters` block with its identifier. It was taken by the block's position, so that
+  a file with its blocks in another order than its channels gave the wrong polarization in `meta` and in the SICD, and
+  `channel='VV'` read the other channel. No such file is known.
+- `form_scansar(height=dem)` formed the pixels without a height, off the DEM or in a gap of it, at height 0 and did not say so: with one
+  tile of a DEM missing over ground 1,000 to 1,600 m high, that part of a PALSAR WB1 image lay 1.7 to 3 km from its place. They are NaN, with
+  a warning that counts them. A function that returns the sea's height where the DEM has none keeps the sea.
+- `process_stack` raised a `ValueError` for every coherent pair of moving-beam collections (stripmap, sliding spotlight) unless given
+  `aperture='full'`: it selected pulses, which a moving beam does not take. Such a pair is now formed from the frequencies both collections
+  have on the ground, each pixel from the pulses that see it. On simulated strips of stable ground at grazing angles 0.35 degrees apart the
+  coherence is 1.00, where `aperture='full'` gives 0.82. No pair of two real passes has been tried.
 - The filter taps and the quick look's tables that `cuda` keeps between calls are kept per device: on a second GPU of the process they
   were the first one's arrays.
 - `ImageFormer` on `cuda` where the GPU holds the history but no block of the upload beside it (2.5 to 2.9 GB free for a history of

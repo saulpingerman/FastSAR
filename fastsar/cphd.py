@@ -361,7 +361,11 @@ def _form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spa
     used = (0, P)
     if not isinstance(aperture, str):                 # the pulses given (a pair on one azimuth interval: fastsar.stack)
         lo_, hi_ = (int(v) for v in aperture)
-        if not spot or not 0 <= lo_ < hi_ - 1 < P:
+        if not spot:
+            raise ValueError(f"aperture={aperture!r}: a selection of pulses is for a spotlight collection. A moving beam forms each pixel "
+                             "from the pulses that see it: give aperture='full' (the same as 'auto' there), and pulses= in "
+                             'reader_options to read a part of the collection')
+        if not 0 <= lo_ < hi_ - 1 < P:
             raise ValueError(f'aperture={aperture!r}: pulses (first, last + 1) of the {P} of a spotlight collection')
         S, ant, srp, ref_r = S[lo_:hi_], ant[lo_:hi_], srp[lo_:hi_], ref_r[lo_:hi_]
         wcen = None if wcen is None else wcen[lo_:hi_]

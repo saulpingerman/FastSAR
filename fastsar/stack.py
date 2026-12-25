@@ -17,9 +17,9 @@ spacing and the azimuth of e2; as_grid takes that dict, the same things under ot
 form_cphd or process_cphd (the same pixels as that product). form_cphd(grid=) and process_cphd(grid=) form a
 collection directly on the grid, in the collection's own local frame. The plane is flat: a distance d from the
 center it stands d^2 / (2 R) above the surface of the center's height (0.7 m at 3 km, 8 m at 10 km, 71 m at 30
-km), and ground at the center's height there appears displaced toward the radar by that height times the tangent
-of the grazing angle, differently for each look direction. Over tens of kilometers a stack is therefore better
-cut into grids of a few kilometers each.
+km), and ground at the center's height, below the plane there, appears displaced away from the radar by that height times
+the tangent of the grazing angle, at squint to the side as well, and so differently for each look direction. Over tens
+of kilometers a stack is therefore better cut into grids of a few kilometers each.
 
 Registration. Collections formed on one grid agree only as well as their orbits and timing are known, which for
 the small satellites measured is 9 to 22 m (docs/stack.md). register finds one translation per image
@@ -236,28 +236,34 @@ def _grid_of(out):
 
 
 # ---------------------------------------------------------------------------------------------- geometry of a pair
-def geometry(source, channel=0):
+def geometry(source, channel=0, *, pulses=None):
     """The collection geometry a stack is planned from, without the phase history: from a CPHD file (its
     per-pulse parameters alone are read, and 16 pulses' samples of a Capella file whose grid is wider than its band:
-    io.band_over_samples) or a product of form_cphd.
+    io.band_over_samples) or a product of form_cphd. channel: of a file, as read_cphd's: an index, an identifier or a
+    polarization. pulses: of a file, the vectors to read, as read_cphd's. The pulses of a file are those read_cphd makes of
+    it and form_cphd(aperture=) counts: without the vectors at the ends of the aperture that have no positions or samples
+    (a few vectors' samples are read there), and with an empty pulse in each slot of the pulse train the file leaves out.
 
     -> dict(ant [P, 3] (antenna phase centers, ECEF: the mean of the transmit and receive positions), srp [3] (the
-    mid-aperture scene reference point, ECEF), band (first, last frequency, Hz), times [P] (transmit, s from the
-    start), start (the collection start as the file gives it), name, collector, path)."""
+    mid-aperture scene reference point, ECEF), srp_pulses [P, 3] (every pulse's), moving (whether it moves with the
+    beam, by form_cphd's rule: more than a range resolution), band (first, last frequency, Hz), times [P] (transmit, s
+    from the start), start (the collection start as the file gives it), name, collector, path)."""
     if isinstance(source, dict):
         m = source['meta']
         ant = 0.5 * (np.asarray(m['tx'], np.float64) + np.asarray(m['rcv'], np.float64))
-        return dict(ant=io.local_to_ecf(ant, m), srp=np.asarray(m['srp'], np.float64),
+        return dict(ant=io.local_to_ecf(ant, m), srp=np.asarray(m['srp'], np.float64), moving=source.get('mode') == 'moving',
+                    srp_pulses=None if m.get('srp_pulses') is None else io.local_to_ecf(m['srp_pulses'], m),
                     band=tuple(float(v) for v in source['band']), times=np.asarray(m['tx_time'], np.float64),
                     start=str(m.get('start')), name=m.get('core_name'), collector=m.get('collector'), path=None,
                     pulses=tuple(source['pulses']) if source.get('pulses') is not None else None)
     r = io._open_cphd(source)
     m = r.cphd_meta
     v03 = str(getattr(r, 'cphd_version', '') or '').startswith('0.3')
+    channel, arrays = io._cphd_channel(r, m, v03, channel)[:2]
     vb = r.read_pvp_array(channel)
     tx, rcv, srp = (np.asarray(vb[k], np.float64) for k in ('TxPos', 'RcvPos', 'SRPPos'))
     f0, fs = (np.asarray(vb[k], np.float64) for k in (('Fx0', 'Fx_SS') if v03 else ('SC0', 'SCSS')))
-    K = int((m.Data.ArraySize if v03 else m.Data.Channels)[channel].NumSamples)
+    K, tg = int(arrays[channel].NumSamples), None
     if not v03 and str(getattr(m.Global, 'DomainType', 'FX')) == 'TOA':       # the frequencies the reader makes of it
         tg = io._toa_grid(r, channel, K)
         f0, fs, K = tg['f0'], tg['df'], tg['K']
@@ -272,11 +278,20 @@ def geometry(source, channel=0):
             f0 = io.band_on_grid(f0, fs, np.asarray(vb['FX1'], np.float64), np.asarray(vb['FX2'], np.float64), K,
                                  part['power'])[0]
             f0, K = f0 + part['samples'][0] * fs, part['samples'][1] - part['samples'][0]
-    P = len(tx)
+    t = np.asarray(vb['TxTime'], np.float64)
+    good = np.isfinite(np.concatenate([tx, rcv, srp], 1)).all(1)
+    (lo, hi), rows = io._rows_read(r, m, arrays, channel, v03, tg, t, good, pulses)
+    ok, mid = good[lo:hi], (lo + hi) // 2
+    if not ok.any():
+        raise ValueError(f'{source}: no pulse has valid positions')
+    u = np.arange(rows[-1] + 1)                                      # interior vectors without positions and empty slots
+    tx, rcv, srp = (np.stack([np.interp(u, rows[ok], v[lo:hi][ok, c]) for c in range(3)], 1) for v in (tx, rcv, srp))
     coll = getattr(m, 'CollectionID', None) or getattr(m, 'CollectionInfo', None)
     start = io._opt(m, 'Global.Timeline.CollectionStart') or io._opt(m, 'Global.CollectStart')
-    return dict(ant=0.5 * (tx + rcv), srp=srp[P // 2], band=(float(f0[P // 2]), float(f0[P // 2] + (K - 1) * fs[P // 2])),
-                times=np.asarray(vb['TxTime'], np.float64), start=None if start is None else io._start(start),
+    return dict(ant=0.5 * (tx + rcv), srp=srp[len(srp) // 2], srp_pulses=srp,
+                moving=bool(np.linalg.norm(np.ptp(srp, axis=0)) > C / (2 * K * fs[mid])),
+                band=(float(f0[mid]), float(f0[mid] + (K - 1) * fs[mid])),
+                times=io._fill_rows(t[lo:hi], rows), start=None if start is None else io._start(start),
                 name=getattr(coll, 'CoreName', None), collector=getattr(coll, 'CollectorName', None),
                 path=str(source), pulses=None)
 
@@ -351,13 +366,24 @@ def _directions(geo, point):
     return np.unwrap(np.arctan2(u @ east, u @ north)), np.hypot(u @ east, u @ north)
 
 
+def _moving_bands(ga, gb, point):
+    """The frequencies at which two collections whose beams move sample the ground-range wavenumbers both have at a ground
+    point (ECEF), seen from the pulse of each whose scene reference point passes nearest it: ((first, last) of each, Hz), and
+    the fractions of their bands."""
+    cg = [_directions(dict(ant=g['ant'][[int(np.argmin(np.linalg.norm(g['srp_pulses'] - point, axis=1)))]]), point)[1][0] for g in (ga, gb)]
+    lo, hi = (f(g['band'][k] * c for g, c in zip((ga, gb), cg)) for k, f in ((0, max), (1, min)))
+    return (tuple((float(lo / c), float(hi / c)) for c in cg),
+            tuple(float(max(0.0, (hi - lo) / (g['band'][1] - g['band'][0]) / c)) for g, c in zip((ga, gb), cg)))
+
+
 def common_support(a, b, point=None):
     """The part of the ground spectrum that two collections of one scene both have, and the selection of each
     collection's phase history that covers it: what a coherent pair is formed from.
 
     a, b: CPHD files (their per-pulse parameters alone are read) or products of form_cphd (the whole collection
-    each came from is considered, not the pulses it used). point: the ground point (ECEF, or (latitude, longitude,
-    height)) the geometry is taken at, default a's scene reference point.
+    each came from is considered, not the pulses it used; the pulses of a file are numbered as read_cphd reads them,
+    geometry). point: the ground point (ECEF, or (latitude, longitude, height)) the geometry is taken at, default a's
+    scene reference point.
 
     A pulse that looks at the point from the direction phi samples, at frequency f, the ground wavenumber of
     radius 2 f cos(graze) / c in that direction. The common support is the interval of directions both apertures
@@ -365,7 +391,8 @@ def common_support(a, b, point=None):
     over its center radius), and in each direction the radii both bands reach: the grazing angle changes along a
     squinted aperture, so the radial limits follow the direction, and a difference in grazing angle or in band
     between the collections moves them. Each collection covers it with the pulses in the interval and, on every
-    pulse, the frequencies between the limits over its own cos(graze).
+    pulse, the frequencies between the limits over its own cos(graze). (A moving beam forms each pixel from the pulses that
+    see it, and form_cphd takes no selection of pulses for it: process_stack forms such a pair from the common band.)
 
     -> dict(inside (bool: there is a common support), pulses ((first, last + 1) of each collection), bands (for
     each, [pulses, 2]: the first and last frequency of every pulse, Hz): the aperture= and band= of form_cphd;
@@ -2002,7 +2029,10 @@ def process_stack(cphds, output=None, *, product='mean', grid=None, reference=0,
         two collections of a coherent pair are formed from their common support (stack.common_support): the
         pulses that look from the interval of azimuth both apertures cover and, on each pulse, the frequencies
         whose ground-range wavenumbers both bands hold, under one weighting of that support. What one collection
-        has alone only lowers the coherence, and it is removed from the phase history, not from the image.
+        has alone only lowers the coherence, and it is removed from the phase history, not from the image. For a moving
+        beam, whose pixels are formed from the pulses that see them, the frequencies alone are cut, to the band both
+        collections have on the ground at the grid's center. The support
+        is planned from CPHD files: a pair of raw files is formed as each would be alone, with a FastSARWarning.
     dem: an interferogram's surface (stack.interferogram's), whose topographic phase is removed. It does not
         focus anything: terrain-informed focusing (fastsar.terrain, process_cphd(dem=)) corrects an image on a
         collection's own axes along its line of sight, and the collections of a stack share one grid.
@@ -2061,13 +2091,15 @@ def process_stack(cphds, output=None, *, product='mean', grid=None, reference=0,
     t_start = time.perf_counter()
     timing = dict(read=0.0, form=0.0, register=0.0, combine=0.0, write=0.0)
     notes = []
-    geos = None
-    try:
-        geos = [geometry(p, channel) for p in paths]
-    except Exception as e:                                           # not CPHD files: no plan from their pulses
-        if grid is None:
-            raise ValueError(f'the default grid is planned from the per-pulse parameters of CPHD files ({e}): '
-                             'give grid= (fastsar.stack.ground_grid)') from e
+    # what is planned from the per-pulse parameters of CPHD files: the default grid, and a pair's common support
+    geos, raw = None, None
+    if grid is None or product != 'mean':
+        raw = next((f'{p} is {kind}' for p, (reader, kind) in zip(paths, map(io._reader_of, paths)) if reader is not io.read_cphd), None)
+        if raw is None:
+            geos = [geometry(p, channel, pulses=(reader_options or {}).get('pulses')) for p in paths]
+        elif grid is None:
+            raise ValueError(f'the default grid is planned from the per-pulse parameters of CPHD files, and {raw}: give grid= '
+                             '(fastsar.stack.ground_grid)')
     g = _default_grid(paths[reference], geos, reference, spacing, extent) if grid is None else as_grid(grid)
     mpx = g['shape'][0] * g['shape'][1] / 1e6
 
@@ -2080,10 +2112,19 @@ def process_stack(cphds, output=None, *, product='mean', grid=None, reference=0,
 
     order = [reference] + [k for k in range(n) if k != reference]
     select, support, bl = {}, None, None
+    if product != 'mean' and raw is not None:
+        notes.append(f'no common support was planned for the pair, which takes CPHD files, and {raw}: each collection was formed '
+                     'as it would be alone, and what one has alone lowers the coherence')
+        _warnings.warn('process_stack: ' + notes[-1])
     if product != 'mean' and geos is not None:                       # the pair on its common support
         cs = common_support(geos[order[0]], geos[order[1]], g['center'])
         bl = baseline(geos[order[0]], geos[order[1]], g['center'])
         support = {k: v for k, v in cs.items() if k != 'bands'}
+        moving = any(geos[k]['moving'] for k in order)
+        if moving and cs['inside']:                                  # each pixel's pulses are the beam's: the band alone is cut
+            cs['bands'], cs['overlap_range'] = _moving_bands(geos[order[0]], geos[order[1]], g['center'])
+            cs['pulses'] = (aperture, aperture)
+            support.update(pulses=None, overlap_range=cs['overlap_range'])
         # a fifth of a square cell's aperture, or a tenth of a band, is too little to form an image from
         enough = (cs['inside'] and cs['azimuth_deg'] >= 0.2 * cs['azimuth_needed_deg']
                   and min(cs['overlap_range']) >= 0.1)
@@ -2094,8 +2135,9 @@ def process_stack(cphds, output=None, *, product='mean', grid=None, reference=0,
                          'band: too little to form from, each was formed as it would be alone')
         if support['trimmed']:
             select = {order[0]: (cs['pulses'][0], cs['bands'][0]), order[1]: (cs['pulses'][1], cs['bands'][1])}
-            notes.append(f"the two collections were formed from their common support: {cs['azimuth_deg']:.2f} degrees "
-                         f"of azimuth ({cs['azimuth_available_deg']:.2f} common), "
+            notes.append('the two collections were formed from their common support: '
+                         + ('the pulses whose beam sees each pixel, ' if moving else f"{cs['azimuth_deg']:.2f} degrees "
+                            f"of azimuth ({cs['azimuth_available_deg']:.2f} common), ") +
                          f"{100 * cs['overlap_range'][0]:.0f}% and {100 * cs['overlap_range'][1]:.0f}% of their bands")
         elif not cs['inside']:
             notes.append('the two collections have no common support (outside the critical baseline): each was '
