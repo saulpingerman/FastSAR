@@ -81,6 +81,12 @@ def _pair(v, name):
     return float(a[0]), float(a[-1])
 
 
+def _no_height(give):
+    _warnings.warn('no height given, so the grid lies on the WGS-84 ellipsoid (0 m), and a scene at another height appears '
+                   'displaced on it by about the difference times the tangent of the grazing angle. Give '
+                   f'{give}, in meters above the ellipsoid (products.geolocate gives the height of a form_cphd image)')
+
+
 def ground_grid(center, extent, spacing, azimuth=0.0):
     """An Earth-fixed ground grid, horizontal at its center.
 
@@ -99,10 +105,7 @@ def ground_grid(center, extent, spacing, azimuth=0.0):
         raise ValueError(f'center must be (latitude, longitude[, height]) in degrees and meters, got {center!r}')
     lat, lon, h = float(c[0]), float(c[1]), float(c[2]) if c.size == 3 else 0.0
     if c.size == 2:
-        _warnings.warn('ground_grid: no height given, so the grid lies on the WGS-84 ellipsoid (0 m), and a scene at another '
-                       'height appears displaced on it by about the difference times the tangent of the grazing angle. Give '
-                       'center=(latitude, longitude, height), in meters above the ellipsoid (products.geolocate gives the '
-                       'height of a form_cphd image)')
+        _no_height('center=(latitude, longitude, height)')
     (L1, L2), (spx, spy) = _pair(extent, 'extent'), _pair(spacing, 'spacing')
     east, north, up = _enu(lat, lon)
     a = np.radians(float(azimuth))
@@ -154,6 +157,8 @@ def as_grid(grid):
             if 'center' in g:
                 cen = np.ravel(np.asarray(g['center'], np.float64))
             elif 'lat' in g and 'lon' in g:
+                if g.get('height') is None:
+                    g.pop('height', None), _no_height('height')
                 cen = np.ravel(io.geodetic_to_ecf(float(g['lat']), float(g['lon']), float(g.get('height', 0.0))))
             else:
                 raise ValueError('grid: give origin (ECEF of pixel (0, 0)), center (ECEF), or lat and lon')

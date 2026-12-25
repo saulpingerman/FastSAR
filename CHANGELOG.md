@@ -12,6 +12,13 @@ was published on PyPI.
 - [platforms.md](docs/platforms.md#threads-and-processes) says which objects threads may share, and that worker processes
   are started with `spawn`: a process forked after a call of FastSAR that starts threads, a read or a remap among them,
   can hang at its first call.
+- An image that needs more than the machine's memory is refused with a `MemoryError` before any work, with both numbers, in
+  `form_image`, the formers and `patches.form_mosaic`: the process was killed when the memory ran out. One that needs more than is
+  free warns with a `MemoryWarning`.
+- Two warnings (`FastSARWarning`): a `form_cphd` or `process_cphd` grid that misses the scene, whose image is all zero, and
+  frequencies under 1 MHz, which are GHz given for Hz.
+- Notes: `form_cphd(spacing=)` coarser than the band allows says that the image is aliased, as `process_cphd` does, and
+  `process_cphd` says why an autofocus was not applied.
 - Three warnings (`FastSARWarning`) where a call gave a poorer image in silence: `rwin=` with `compressed=True` in the omega-k,
   range-Doppler, orbit, burst and patch focusers, which do not apply it; polar format on a pulse train with more than 5% of
   its slots empty or with unevenly spaced pulses, where its error passes -32 dB; and a factorized image on a grid deeper
@@ -176,6 +183,11 @@ unchanged.
 
 ### Fixed
 
+- `python -m fastsar.doctor --install` on a machine whose GPU is hidden (`CUDA_VISIBLE_DEVICES=`) under a CUDA 13 driver would have
+  installed `cupy-cuda13x` beside FastSAR's `cupy-cuda12x`, which cannot share an environment. The doctor now says that the GPU is
+  hidden.
+- Messages that name the mistake: `sim.simulate` without finufft, `products.write_sicd` given a bare array or its arguments in the
+  other order, and `products.multilook` with fewer than one look or more looks than pixels (which returned an empty image).
 - Documentation: getting-started.md and `examples/form_umbra.py` form an Umbra image with `troposphere=False`, which puts it on the
   pixels of Umbra's SICD as they say. They took the default, which removes the troposphere's delay that Umbra's images keep, 10 to
   12 pixels nearer the radar on three 2023 collections.

@@ -411,7 +411,15 @@ def _check_grid(nx, ny, spx, spy, e1, e2):
         raise ValueError(f'e1 and e2 must be 3-vectors, got shapes {e1.shape} and {e2.shape}')
     if abs(e1 @ e1 - 1) > 1e-6 or abs(e2 @ e2 - 1) > 1e-6 or abs(e1 @ e2) > 1e-6:
         raise ValueError(f'e1 and e2 must be orthonormal (unit length, perpendicular), got {e1.tolist()} and {e2.tolist()}')
+    _mem.check_image(nx, ny)
     return int(nx), int(ny), e1, e2
+
+
+def _warn_if_low(fmin, df, K):
+    """A FastSARWarning for a band under 1 MHz: no radar's, but frequencies given in GHz or MHz for Hz."""
+    if float(fmin) + float(df) * K < 1e6:
+        _warnings.warn(f'the band runs from {float(fmin):g} to {float(fmin) + float(df) * (K - 1):g} Hz: fmin and df are in Hz '
+                       '(9.6 GHz is 9.6e9); the image of a band given in GHz or MHz is meaningless')
 
 
 def _tpu_caps(plan):
@@ -708,6 +716,7 @@ class ImageFormer:
             raise ValueError(f'K must be at least 2 frequency samples, got {K}')
         if not (np.isfinite(fmin) and np.isfinite(df) and fmin > 0 and df > 0):
             raise ValueError(f'fmin and df must be positive frequencies in Hz, got {fmin!r} and {df!r}')
+        _warn_if_low(fmin, df, self.K)
         self.window = window
         col = Collect(fmin=float(fmin), df=float(df), K=self.K, ant=self.ant, res=0.5)
         nx, ny, e1, e2 = _check_grid(nx, ny, spx, spy, e1, e2)
@@ -1505,6 +1514,7 @@ def form_image(S, ant, fmin, df, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
     if algorithm == 'pfa':
         nx, ny, e1, e2 = _check_grid(nx, ny, spx, spy, e1, e2)
         P, K = S.shape
+        _warn_if_low(fmin, df, K)
         col = Collect(fmin=float(fmin), df=float(df), K=K, ant=np.asarray(ant, np.float64), res=0.5)
         if ref is not None:               # polar format needs the samples referenced to |ant|: move them there
             from .io import rereference

@@ -747,6 +747,8 @@ def _spotlight(out, st, product, area, spacing, lap, cuda, jaxdev=False, black_s
         except ValueError as e:                                      # an image too small for the estimate
             info = dict(mode=st['autofocus'], applied=False, reason=str(e))
             out['notes'].append(f'autofocus skipped: {e}')
+        if not info.get('applied', True) and not out['notes'][-1:] == [f"autofocus skipped: {info['reason']}"]:
+            out['notes'].append(f"autofocus: {st['autofocus']!r} was not applied: {info['reason']}")
         out.update(autofocus=st['autofocus'] if info.get('applied', True) else None, autofocus_info=info)
         release()
         lap('autofocus', out['image'])

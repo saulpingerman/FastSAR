@@ -1595,6 +1595,8 @@ def stages(out, st, product, lap, backend):
         except ValueError as e:                                      # an image too small for the estimate
             info = dict(mode=af, applied=False, reason=str(e))
             out['notes'].append(f'autofocus skipped: {e}')
+        if not info.get('applied') and not out['notes'][-1:] == [f"autofocus skipped: {info['reason']}"]:
+            out['notes'].append(f"autofocus: {af!r} was not applied: {info['reason']}")
         out.update(autofocus=af if info.get('applied') else None, autofocus_info=info)
         release()
         lap('autofocus', out['image'])

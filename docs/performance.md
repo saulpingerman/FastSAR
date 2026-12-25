@@ -239,7 +239,9 @@ pinned pool is emptied.
 
 ## Memory
 
-When device or host memory is short, a former takes a slower path and issues a `fastsar.MemoryWarning`.
+When device or host memory is short, a former takes a slower path and issues a `fastsar.MemoryWarning`. An image that
+needs more than the whole of the host's memory raises a `MemoryError` before any work, and one that needs more than is free
+warns: form such a scene in parts ([processing-chain.md](processing-chain.md#a-large-scene-in-parts)).
 `former.memory()` reports the requirement in advance, in about 15 µs.
 
 At full speed the phase history stays on the device and the first level runs in groups of 8 children (4 on a TPU).

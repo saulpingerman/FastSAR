@@ -235,7 +235,7 @@ first-level child, or a `jax` device that cannot hold one streamed block of puls
 Warning classes ([versioning.md](versioning.md#warnings)); filter by class, since the messages may change:
 
 - `FastSARWarning`: the base of every run-time warning, a `UserWarning`.
-- `MemoryWarning`: a former fell back to a slower path for lack of memory
+- `MemoryWarning`: a former fell back to a slower path for lack of memory, or an image needs more host memory than is free
   ([performance.md](performance.md#memory)).
 - `TerrainWarning`: a DEM disagrees with the collection's scene height (`fastsar.terrain`).
 - `DataWarning`: the input file departs from its format or from its producer's other files, and the reader

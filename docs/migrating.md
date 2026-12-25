@@ -54,6 +54,10 @@ Behavior that changes without a change of call (the
   file, and did so under those names.
 - `patches.form_mosaic` and `form_stripmap` take `backend='auto'` by default, as `form_image`, a GPU or a TPU where there is one;
   `backend='cpu'` gives 0.5's default.
+- An image larger than the machine's memory raises a `MemoryError` before any work; 0.5 began it, and the process was killed.
+- New `FastSARWarning`s for a grid that misses the scene (an all-zero image), a `stack.ground_grid` center without a height and
+  frequencies under 1 MHz, and a `MemoryWarning` for an image larger than the free memory. Where warnings are turned into errors
+  these calls now stop.
 - `products.locate(out, lat, lon)` without a height takes the point of the image plane at that latitude and longitude, so that
   it undoes `geolocate(out, i, j)`. 0.5 took a point at 0 m on the ellipsoid, which appears about the scene's height times
   the tangent of the grazing angle away (279 m on a squinted scene at 265 m); `height=0.0` still gives it. `stack.ground_grid((lat, lon), ...)` still

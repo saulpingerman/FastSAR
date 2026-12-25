@@ -167,6 +167,8 @@ def test_grid_forms():
     with warnings.catch_warnings():
         warnings.simplefilter('error')
         assert stack.ground_grid((LAT, LON, 0.0), 10, 1)['height'] == 0               # a height of 0 m given is no mistake
+    with pytest.warns(fastsar.FastSARWarning, match='no height given.*Give height, in meters'):
+        stack.as_grid(dict(lat=LAT, lon=LON, azimuth=0.0, extent=10, spacing=1))
     same = [dict(lat=LAT, lon=LON, height=H0, azimuth=120.0, spx=0.4, spy=0.3, extent=(96.0, 60.0)),
             dict(center=g['center'], e1=g['e1'], e2=g['e2'], spacing=(0.4, 0.3), shape=(241, 201)),
             dict(origin=g['origin'], e1=g['e1'], e2=g['e2'], spx=0.4, spy=0.3, shape=(241, 201)), g]

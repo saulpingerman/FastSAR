@@ -98,11 +98,11 @@ Every warning FastSAR raises at run time is a `fastsar.FastSARWarning`, a `UserW
 
 | Class | Raised when |
 |---|---|
-| `fastsar.MemoryWarning` | a former falls back to a slower path for lack of memory |
+| `fastsar.MemoryWarning` | a former falls back to a slower path for lack of memory, or an image needs more host memory than is free |
 | `fastsar.TerrainWarning` | a DEM disagrees with the collection's scene height |
 | `fastsar.DataWarning` | the input file departs from its format or from its producer's other files, and the reader works around it (a band off its sample grid, a grid wider than the band its samples hold, a delay window wider than the frequency spacing allows, a Capella moving beam of processor 3.10 to 3.19, an ERS-2 Doppler centroid that may lie beyond half a PRF, an orbit far from the pulses) |
 | `fastsar.ExperimentalWarning` | the first use in a process of an experimental feature |
-| `fastsar.FastSARWarning` itself | other conditions worth a look: a tile size that misses its predicted error, a polar-format grid whose range axis is far from the line of sight, a pulse train too uneven for polar format, a factorized image's grid deeper than the range period c / (2 df), a range window given with range-compressed data, a track that `stripmap.focus_orbit` finds uneven |
+| `fastsar.FastSARWarning` itself | other conditions worth a look: a tile size that misses its predicted error, a polar-format grid whose range axis is far from the line of sight, a pulse train too uneven for polar format, a factorized image's grid deeper than the range period c / (2 df), a range window given with range-compressed data, a track that `stripmap.focus_orbit` finds uneven, a grid that misses the scene, a `stack.ground_grid` center without a height, frequencies under 1 MHz |
 
 `fastsar.FastSARDeprecationWarning` is not a `FastSARWarning`, so that silencing the run-time warnings leaves the
 deprecations visible:

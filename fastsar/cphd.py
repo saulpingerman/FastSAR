@@ -462,6 +462,10 @@ def _form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spa
     elif spacing is not None:
         sp_ = np.ravel(np.asarray(spacing, np.float64))
         spx, spy = (float(sp_[0]), float(sp_[0])) if sp_.size == 1 else (float(sp_[0]), float(sp_[1]))
+        rg = C / (2 * bwid * np.cos(graze))
+        if spx > 1.0001 * ares or spy > 1.0001 * rg:
+            notes.append(f'spacing {spx:.3f} x {spy:.3f} m is coarser than the band of the data allows ({ares:.3f} x {rg:.3f} m): '
+                         'the image is aliased')
     elif sm is not None:
         spx, spy = _sicd_spacing(sm)
     else:
@@ -565,6 +569,10 @@ def _form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spa
     held = None
     if wcen is not None:
         held = _range_window(img, wcen, wwid, ant, origin, nx, ny, spx, spy, e1, e2, center_pulse, notes, offset=woff)
+        if held == 0:
+            _warnings.warn(f"the grid misses the scene: every pixel lies beyond the {wwid:.0f} m of slant range that the samples hold "
+                           "about each pulse's reference point, and the image is all zero. Check the grid's latitude, longitude "
+                           'and height (meters above the ellipsoid), or height= and extent=')
     # on a grid: the grid, and what forms the collection again on it displaced (stack.register)
     on_grid = {} if gl is None else dict(grid=gl['grid'], shift=gl['shift'], source=cphd, form_options=dict(
         sicd=sicd, mode=mode, backend=backend, window=window, channel=channel, patch=patch,

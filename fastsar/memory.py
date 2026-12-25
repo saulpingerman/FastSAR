@@ -17,7 +17,7 @@ from ._warnings import FastSARWarning
 
 
 class MemoryWarning(FastSARWarning):
-    """FastSAR fell back to a slower path because the device or host lacked memory."""
+    """FastSAR fell back to a slower path because the device or host lacked memory, or an image needs more than is free."""
 
 
 def _gb(n):
@@ -108,8 +108,8 @@ def _cgroup_file_cache(stat):
         return 0
 
 
-def _cgroup_available():
-    """Bytes this process may still use under its control group's memory limit (a container, a systemd scope, a
+def _cgroup_available(limit=False):
+    """limit: the least limit itself (bytes). Else bytes this process may still use under its control group's memory limit (a container, a systemd scope, a
     batch job), or None where there is no limit: the least of limit minus usage over the group and its ancestors
     (cgroup v2, else v1). The usage is taken without the group's page cache: the kernel charges a group for the
     cache of the files it reads (a phase history just read counts twice, once in the process and once as cache)
@@ -138,7 +138,7 @@ def _cgroup_available():
                 if v != 'max' and int(v) < 1 << 60:                 # (v1 writes a huge number for no limit)
                     with open(f'{base}{d}/{use}') as fh:
                         used = int(fh.read().strip())
-                    left = int(v) - max(used - _cgroup_file_cache(f'{base}{d}/memory.stat'), 0)
+                    left = int(v) - (0 if limit else max(used - _cgroup_file_cache(f'{base}{d}/memory.stat'), 0))
                     best = left if best is None else min(best, left)
             except (OSError, ValueError):
                 pass
@@ -164,6 +164,33 @@ def host_available():
         return os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES')
     except (ValueError, OSError, AttributeError):
         return 64e9
+
+
+def host_total():
+    """Bytes of host memory this process can ever have: the machine's, or the control group's limit where that is less."""
+    try:
+        total = os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES')
+    except (ValueError, OSError, AttributeError):
+        return float('inf')
+    cg = _cgroup_available(limit=True)
+    return total if cg is None else min(total, cg)
+
+
+def check_image(nx, ny):
+    """A complex64 image [nx, ny] against the host's memory, before any work on it: MemoryError where it needs more than the
+    process can ever have, a MemoryWarning where it needs more than is free now. Images under 256 MB are not looked at."""
+    need = 8 * int(nx) * int(ny)
+    if need < 1 << 28:
+        return
+    total = host_total()
+    if need > total:
+        raise MemoryError(f'the {nx} x {ny} pixel image takes {_gb(need)}, and this machine (or the limit this process runs '
+                          f'under) has {_gb(total)} of memory: take a coarser spacing or a smaller grid, or form the scene '
+                          'in parts (form_cphd(grid=), one part at a time)')
+    free = host_available()
+    if need > free:
+        _warn(f'the {nx} x {ny} pixel image takes {_gb(need)} and {_gb(free)} of host memory is free: the process may be '
+              'killed when it runs out. Form the scene in parts, or on a coarser spacing')
 
 
 def cuda_release():
