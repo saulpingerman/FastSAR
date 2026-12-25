@@ -817,7 +817,8 @@ def backproject(S, ant, fmin, df, points, *, rcv=None, ref=None, backend='auto',
     it 100 km beyond them. On 'cuda' and 'jax' the offset is taken per block of 256 points, at the block's center
     with its first-order change across the block (io._troposphere_blocks), on the device (on 'jax' the centers' part
     on the host); on 'cpu' per point."""
-    from .api import _backend, _check_history, _check_positions
+    from .api import _backend, _check_flag, _check_history, _check_positions
+    window = _check_flag('window', window)
     backend = 'jax' if backend == 'tpu' else _backend(backend)
     S = _check_history(np.asarray(S))
     P, K = S.shape

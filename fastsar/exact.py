@@ -416,7 +416,8 @@ class ExactFormer:
 
     def __init__(self, ant, fmin, df, K, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), *, backend='auto',
                  window=True, interp='cubic', upsample=None, ref=None, center=None, chunk=1024, profiles='auto'):
-        from .api import _backend, _check_positions, _check_grid, _window, _Turn
+        from .api import _backend, _check_flag, _check_positions, _check_grid, _window, _Turn
+        window = _check_flag('window', window)
         self._turn = _Turn()                 # calls of this former take turns (__call__)
         if interp not in ('cubic', 'linear'):
             raise ValueError(f"interp must be 'cubic' or 'linear', got {interp!r}")

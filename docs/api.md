@@ -144,7 +144,9 @@ experimental warn on first use ([below](#experimental)). The calls of 0.4 that 0
   pfa_support='union', target_db=-40.0, ref=None, interp=None, upsample=None, center=None, range_gate='auto',
   pfa_subimages=None, pfa_read=None)`: a
   spotlight image on a grid centered on the frame origin ([algorithms.md](algorithms.md)). `algorithm`: `'ffbp'`,
-  `'pfa'` or `'bp'` (exact backprojection, `ExactFormer`). `ref` [P]: the one-way range each pulse's samples are
+  `'pfa'` or `'bp'` (exact backprojection, `ExactFormer`). `window`, here and in the formers, `backproject`, `form_cphd` and
+  `form_scansar`: `True`, a Taylor window (nbar 4, 35 dB) along frequency and along the pulses, or `False`, none; a name is
+  refused with a `TypeError`. `ref` [P]: the one-way range each pulse's samples are
   referenced to when it is not `|ant|` (a bistatic half path, a vendor's reference point). `precision`, `T`,
   `levels`, `pmax` and `target_db` apply to `'ffbp'`, `pfa_support`, `pfa_subimages` and `pfa_read` to `'pfa'`
   (`pfa_guard` has no effect and is deprecated); every algorithm's image has backprojection's scale

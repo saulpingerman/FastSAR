@@ -35,6 +35,8 @@ Behavior that changes without a change of call (the
   corrects the wavefront curvature.
 - `stack.interferogram`'s `displacement_per_radian` is negative: the phase times it is motion toward the radar.
   Displacements computed with it since 0.3.0 have the wrong sign: multiply them by -1.
+- `window=` takes `True` (a Taylor window) or `False` (none) and raises a `TypeError` for anything else. `None`, 0 and an empty
+  string counted as `False`, and every name, `'uniform'` and `'none'` too, as `True`: images formed that way have the Taylor window.
 - `products.locate(out, lat, lon)` without a height takes the point of the image plane at that latitude and longitude, so that
   it undoes `geolocate(out, i, j)`. 0.5 took a point at 0 m on the ellipsoid, which appears about the scene's height times
   the tangent of the grazing angle away (279 m on a squinted scene at 265 m); `height=0.0` still gives it. `stack.ground_grid((lat, lon), ...)` still

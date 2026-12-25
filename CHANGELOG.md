@@ -66,6 +66,9 @@ was published on PyPI.
 
 ### Changed
 
+- `window=` of `form_image`, `ImageFormer`, `ExactFormer`, `backproject`, `form_cphd` and `form_scansar` takes `True` or `False`
+  alone; anything else is a `TypeError`. A name counted as `True`, so that `window='uniform'` or `'none'` gave the Taylor window
+  in silence.
 - `form_image(algorithm='pfa')` returns pixels far larger than 0.5's: 84,000 to 905,000 times on three spaceborne
   spotlights, 276 to 1,341 times on small simulated scenes (the factor follows the collection, the grid's size and
   spacing and `pfa_guard`). It now has backprojection's scale. To keep a threshold set on the old pixels, multiply it

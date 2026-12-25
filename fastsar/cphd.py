@@ -251,8 +251,9 @@ def _form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spa
                azimuth_window=None, band=None, grid=None, shift=None, range_gate='auto', pmax='auto', _plan=None):
     """form_cphd's work. _plan: a caller's own grid (process_cphd, stack.process_stack): a function of the
     collection's geometry returning a dict of the grid's settings, or None."""
-    from .api import ImageFormer, _backend, _beyond_is_cut, _pmax_arg, _plans_note
+    from .api import ImageFormer, _backend, _beyond_is_cut, _check_flag, _pmax_arg, _plans_note
     from . import patches
+    window = _check_flag('window', window, "Taylor windows, a Hann window along a moving beam's track", 'none')
     pmax = _pmax_arg(pmax)
     if mode not in ('auto', 'spotlight', 'moving'):
         raise ValueError("mode must be 'auto', 'spotlight' or 'moving'")
