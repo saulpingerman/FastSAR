@@ -642,12 +642,19 @@ def test_topographic_phase_against_a_simulation(tmp_path, squint):
         return H0 + hill(x @ E, x @ N)
     a = fastsar.form_cphd(files[0], backend='cpu', aperture='full')
     b = fastsar.form_cphd(files[1], backend='cpu', aperture='full', grid=stack.as_grid(a))
+    nx, ny = a['image'].shape
+    flat = stack.interferogram(a, b, window=5, fringe=False, dem=dem)
+    raw = stack.interferogram(a, b, window=5, fringe=False)
+    core = (slice(nx // 6, -(nx // 6)), slice(ny // 6, -(ny // 6)))
+    good = flat['coherence'][core] > 0.7
+    rms = lambda r: float(np.std(np.angle(np.exp(1j * (r['image'][core][good] - np.angle(np.exp(1j * r['image'][core][good]).mean()))))))
+    print(f'height of ambiguity {raw["height_of_ambiguity"]:.1f} m; phase {rms(raw):.2f} rad rms, with the surface removed {rms(flat):.2f}')
+    assert good.mean() > 0.6 and rms(raw) > 1.0 and rms(flat) < 0.25
     # the heights the pixels show: at the surface point of each, the range and Doppler are the pixel's
     step = 8
     ground, grid = stack._ground(a, dem, step)
     g = stack.as_grid(a)
     h = (ground - g['origin']) @ np.cross(g['e1'], g['e2'])
-    nx, ny = a['image'].shape
     i, j = np.arange(0, nx + step, step), np.arange(0, ny + step, step)
     P = a['origin'] + (i * a['spx'])[:, None, None] * a['e1'] + (j * a['spy'])[None, :, None] * a['e2']
     q = 0.5 * (a['meta']['tx'] + a['meta']['rcv'])[a['pulses'][0]:a['pulses'][1]]
@@ -657,13 +664,6 @@ def test_topographic_phase_against_a_simulation(tmp_path, squint):
     X = io.ecf_to_local(io.geodetic_to_ecf(*llh), a['meta'])
     assert np.abs(np.linalg.norm(X - A, axis=-1) - np.linalg.norm(P - A, axis=-1)).max() < 0.01 and np.abs((X - P) @ v).max() < 0.01
     assert np.abs(X[..., 2] - P[..., 2] - h).max() < 0.02 and np.ptp(h) > 8
-    flat = stack.interferogram(a, b, window=5, fringe=False, dem=dem)
-    raw = stack.interferogram(a, b, window=5, fringe=False)
-    core = (slice(nx // 6, -(nx // 6)), slice(ny // 6, -(ny // 6)))
-    good = flat['coherence'][core] > 0.7
-    rms = lambda r: float(np.std(np.angle(np.exp(1j * (r['image'][core][good] - np.angle(np.exp(1j * r['image'][core][good]).mean()))))))
-    print(f'height of ambiguity {raw["height_of_ambiguity"]:.1f} m; phase {rms(raw):.2f} rad rms, with the surface removed {rms(flat):.2f}')
-    assert good.mean() > 0.6 and rms(raw) > 1.0 and rms(flat) < 0.25
     # sign and size: the simulated echoes' phase is 1.00 times the phase of the surface, by the factor that lines it up best
     model = 2 * np.pi * stack._topography(a, b, ground, grid)[:-1, :-1]
     at = (slice(0, step * model.shape[0], step), slice(0, step * model.shape[1], step))

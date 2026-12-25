@@ -222,9 +222,10 @@ def test_no_good_point_is_lost_beside_gaps(mask):
         return np.where(known, h, np.nan)
     (la, lo, h), said = _said(lambda: products.geolocate(out, i, j, height=dem))
     ok, want = np.isfinite(la), full_search(out, i, j, dem)
-    assert np.abs(h - dem(la, lo))[ok].max() < 2.1e-3 and len(said) == 1
+    assert np.abs(h - dem(la, lo))[ok].max() < 2.1e-3
     print(f'{mask}: {want.sum()} of {want.size} pixels have a ground point; lost {(want & ~ok).sum()}, found beyond the full search {(ok & ~want).sum()}')
     assert (want & ~ok).sum() == 0                          # (those found beyond the search, in cells it stepped over, are on the surface too)
+    assert len(said) == 1
 
 
 @pytest.mark.needs('rasterio')
