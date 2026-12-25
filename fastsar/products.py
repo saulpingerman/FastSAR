@@ -429,12 +429,19 @@ def _valid_data(sm, out, a):
     hull of the pixels that are not exactly 0 (sidd._hull, clockwise from the vertex of least row, then least
     column), its geographic vertices at the scene center point's height. A collection whose samples hold less slant
     range than the grid (the 2022 Capella dynamic stripmap: 1.3 km of the vendor's 2.4 km) leaves the pixels beyond
-    them 0, and so does a quality area (process_cphd's area other than 'tasked'). Nothing where fewer than a
-    thousandth of the pixels are 0, nor where all are."""
+    them 0, and so does a quality area (process_cphd's area other than 'tasked'). Where fewer than a thousandth of the
+    pixels are 0 nothing, or, for a chip of a larger image, the chip (a file without the element is valid all over the full
+    image); nothing where all are 0."""
     from . import _sicdxml
     from .sidd import _hull
     v = np.asarray(a) != 0
-    if not v.any() or np.count_nonzero(~v) < 1e-3 * v.size:     # (a few stray zeros are not a region left empty)
+    if not v.any():
+        return
+    if np.count_nonzero(~v) < 1e-3 * v.size:                    # (a few stray zeros are not a region left empty)
+        full = sm.ImageData.FullImage
+        n0, n1 = v.shape
+        if full is not None and (int(full.NumRows), int(full.NumCols)) != (n0, n1):
+            _sicdxml.valid_data(sm, [(0, 0), (0, n1 - 1), (n0 - 1, n1 - 1), (n0 - 1, 0)])
         return
     _sicdxml.valid_data(sm, _hull(v))
 

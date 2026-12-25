@@ -119,9 +119,10 @@ def test_a_template_that_is_a_chip(vendor):
 def test_sarkit_accepts_the_place_of_the_spectrum(vendor):
     import lxml.etree
     from sarkit.verification import SicdConsistency
-    for first in ((0, 0), (300, 700)):
+    for first in ((0, 0), (300, 700), (30000, 70000)):
         t = vendor['sm'].copy()
         t.ImageData.FirstRow, t.ImageData.FirstCol = first
+        t.ImageData.FullImage.NumRows, t.ImageData.FullImage.NumCols = (n + 2 * f for n, f in zip(vendor['a'].shape, first))
         t.ImageData.SCPPixel.Row = int(t.ImageData.SCPPixel.Row) + first[0]
         t.ImageData.SCPPixel.Col = int(t.ImageData.SCPPixel.Col) + first[1]
         t.GeoData.ImageCorners = None
@@ -130,3 +131,7 @@ def test_sarkit_accepts_the_place_of_the_spectrum(vendor):
         con.check()
         bad = [f for f in con.failures() if any(q in f for q in ('deltak', 'corner', 'valid'))]
         assert not bad, bad
+        v = w.ImageData.ValidData                           # a chip is valid over the chip, not over the full image
+        n0, n1 = vendor['a'].shape
+        assert first == (0, 0) or [tuple(p) for p in v.get_array().tolist()] == [
+            (first[0] + i, first[1] + j) for i, j in ((0, 0), (0, n1 - 1), (n0 - 1, n1 - 1), (n0 - 1, 0))]

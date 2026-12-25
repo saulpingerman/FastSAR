@@ -207,7 +207,7 @@ unchanged.
   `ImageCreation` names FastSAR. An RGZERO template keeps its grid type, which PLANE put 1.7 m off at the corners of a 5 km
   stripmap.
 - SICDs written with a template that is a chip of a larger image (`FirstRow` or `FirstCol` not 0): the corners and the valid area
-  were placed as far off as the chip lies from the image's first pixel (3.9 km in one case).
+  were placed as far off as the chip lies from the image's first pixel (3.9 km in one case). A chip states its own area as the valid one.
 - `io.read_cphd` takes the samples that hold the band where a file states one (FX1 to FX2) narrower than its sample grid by 5% or
   more and the power falls at both of its edges, with a note; `samples=(0, K)` reads them all. ICEYE's files are the ones known:
   their bands fill 63% (dwell) or 90% (spot) of the samples, and the empty ones counted as band in the Taylor window (range sidelobes
