@@ -76,11 +76,11 @@ What else differs:
 The README and the docs carry the 1.0.0 release records: the three Umbra collections and the five Capella collections
 on the six devices. Every factorized and exact image is bit for bit that of the 0.5.0 records. Float16 on the `cuda`
 backend is again faster than float32 on every GPU (Fixed, below): the Panama image takes 2.5 s on the L4, 1.10 s on
-the A100 and 0.56 s on the H100, against 2.7, 1.30 and 0.70 s in 0.5.0. Polar format is slower, by 0.07 to 0.08 s on
-the L4 (0.79 s on Panama), up to 0.02 s on the A100, 0.01 s on the H100 and 0.12 s on the CPU, for its larger raster
+the A100 and 0.56 s on the H100, against 2.7, 1.30 and 0.70 s in 0.5.0. Polar format is slower, by 0.06 to 0.08 s on
+the L4 (0.79 s on Panama), up to 0.02 s on the A100, 0.01 s on the H100 and 0.05 s on the CPU, for its larger raster
 and its fitted displacement (Changed, below). Polar format in subimages, and omega-k and RDA at 16384 by 4096, are
 recorded on every device for the first time. [docs/performance.md](docs/performance.md#time-and-cost-per-image) gives
-the other times against 0.5.0's; two Capella stripmaps are more than 5% slower with unchanged code and images.
+the other times against 0.5.0's; one Capella stripmap is more than 5% slower with unchanged code and images.
 
 ### Added
 
