@@ -15,7 +15,8 @@ Sentinel-1A EW seams at high latitude are open ([status and known limits](#statu
 
 - Missions: Sentinel-1A, 1C and 1D, checked on their datatakes; Sentinel-1B's packets follow Sentinel-1A's format
   but no datatake of it has been formed and it has no beta-nought constant (its images are then uncalibrated).
-  Modes: IW (IW1 to IW3) and EW (EW1 to EW5), one polarization per call.
+  Modes: IW (IW1 to IW3) and EW (EW1 to EW5), one polarization per call: `polarization='VH'` picks one, and the
+  default is the co-polarized one, VV of a VV and VH product (SDV) and HH of an HH and HV one (SDH).
 - Backends: `cpu` and `cuda` (`tops.BurstFormer`). The `jax` and `tpu` backends have no burst former.
 - Outputs:
   - one ground plane under the whole datatake (`grid='ground'`), each pixel from the burst and subswath that sees

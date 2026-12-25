@@ -119,6 +119,10 @@ was published on PyPI.
   round 27's window about zero Doppler gave the reflectors 1.0 m of spread along the track, one about the beam
   0.06 m). `read_ers` and `read_radarsat1` take their centroid's fraction of the PRF from the same estimator
   (unchanged in value).
+- The raw readers' default polarization is the co-polarized one: `io.read_sentinel1`, `form_sentinel1` and `io.sentinel1_bursts`
+  take VV of a VV and VH product (SDV, what Sentinel-1 acquires over most land) and HH of an HH and HV one. 0.5 took the first file by
+  name, which is VH of an SDV product. `io.read_nisar`, `io.read_palsar` and `form_scansar` follow the same rule, which changes what they read
+  where the transmitter is V. `polarization=` picks another.
 - Sentinel-1 EW is supported, no longer experimental, on its bursts' agreement with ESA's SLCs: `form_sentinel1`
   and `io.read_sentinel1` read EW bursts without an `ExperimentalWarning`. No EW corner reflector has been measured,
   and Sentinel-1A EW seams at high latitude are still open ([sentinel1.md](docs/sentinel1.md#status-and-known-limits)).

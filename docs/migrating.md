@@ -43,6 +43,10 @@ Behavior that changes without a change of call (the
 - `stripmap.omegak`, `rda`, `focus_stripmap` and `burst.focus_burst` take `backend='auto'` (a GPU or a TPU where
   there is one) and run wholly on the device.
 - `quicklook(backend='auto')` and polar format's `'auto'` choose the device by a cost model.
+- The raw readers' default polarization is the co-polarized one. `io.read_sentinel1`, `form_sentinel1` and
+  `io.sentinel1_bursts` take VV of a VV and VH product (0.5 took VH, whose file comes first by name), and `io.read_nisar`,
+  `io.read_palsar` and `form_scansar` likewise where the transmitter is V. Products with H transmitted read as before;
+  `polarization='VH'` gives 0.5's.
 - Sentinel-1 EW bursts no longer warn with `ExperimentalWarning`: EW is supported in 1.0.
 - Sentinel-1 stripmap images lie about 1.1 m farther in slant range than 0.5's: `read_sentinel1` takes ESA's SWST
   bias out and adds the range calibration in stripmap as it does in IW and EW, which places them where ESA's current

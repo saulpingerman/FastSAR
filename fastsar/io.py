@@ -1916,7 +1916,8 @@ def _orbit_given(orbit, epoch):
 def read_nisar(path, *, frequency=None, polarization=None, meta=False, height=None, band_margin=1.0, block=1024, range_delay=None,
                troposphere='model', orbit=None, reference_range=None, doppler='auto'):
     """A NISAR L0B RRSD granule (HDF5) as read_cphd returns a CPHD: dict(S, ant, fmin, df) with the raw echoes of one
-    frequency ('A' or 'B', default the file's first) and polarization ('HH', 'HV', 'VH', 'VV', default the first)
+    frequency ('A' or 'B', default the file's first) and polarization ('HH', 'HV', 'VH', 'VV', default the file's first
+    co-polarized one, HH or VV, else its first)
     range compressed with the file's chirp replica and taken to the frequency domain (fastsar.raw), compensated to
     each pulse's ground point at mid swath at the given height above the ellipsoid (default 0) in the center of the
     beam (a moving scene reference point, so the collection forms with form_cphd's moving mode, which centers each
@@ -1966,7 +1967,7 @@ def read_nisar(path, *, frequency=None, polarization=None, meta=False, height=No
             for rx in [k for k in sw[tx] if k.startswith('rx')]:
                 pols.append((tx[2:] + rx[2:], tx, rx))
         if polarization is None:
-            polarization = pols[0][0]
+            polarization = _default_polarization([p[0] for p in pols])
         match = [p for p in pols if p[0] == polarization.upper()]
         if not match:
             raise ValueError(f'polarization {polarization!r} not in the file ({[p[0] for p in pols]})')
@@ -2202,9 +2203,9 @@ def _palsar_open(path, polarization=None):
         if not want:
             raise ValueError(f'polarization {polarization!r} not in the product ({[k.split("-")[1] for k in imgs]})')
         imgs = want
-    pol = imgs[0].split('-')[1]
+    pol = _default_polarization([k.split('-')[1] for k in imgs])
     lead = raw.palsar_leader(get(members[leds[0]]))
-    data = get(members[imgs[0]], whole=False)
+    data = get(members[next(k for k in imgs if k.split('-')[1] == pol)], whole=False)
     hdr = raw.palsar_image_header(bytes(data[:720]))
     if hdr['bytes_per_group'] != 2 or hdr['bits_per_sample'] != 8:
         raise ValueError(f"expected 8-bit I and Q samples (2 bytes per pixel), the file has {hdr['bits_per_sample']} bits and "
@@ -2256,7 +2257,8 @@ def read_palsar(path, *, polarization=None, meta=False, height=None, band_margin
                 burst=None):
     """An ALOS PALSAR level 1.0 product (raw signal data in CEOS format: a directory or zip holding the LED- leader
     and IMG- image files, or one IMG- file beside its leader) as read_cphd returns a CPHD: the 8-bit I and Q samples
-    of one polarization (default the first image file), DC bias removed, range compressed with a linear FM replica
+    of one polarization (default the first co-polarized image file, HH or VV, else the first), DC bias removed, range
+    compressed with a linear FM replica
     built from the leader's chirp rate and pulse length, taken to the frequency domain over the chirp's band
     (fastsar.raw) and compensated to each pulse's zero-Doppler ground point at mid swath at the given height
     (default the leader's terrain height); the antenna positions interpolated (Hermite) from the leader's
@@ -2757,8 +2759,8 @@ def read_sentinel1(path, *, polarization=None, meta=False, height=None, band_mar
                    internal_delay=None, troposphere='model', reference_range=None, orbit=None, burst=None,
                    range_calibration=True, aux_ins=None):
     """A Sentinel-1 Level-0 product (a .SAFE directory or its zip, or one measurement .dat file) as read_cphd returns
-    a CPHD: the echo packets of one polarization (default the first measurement file; 'HH', 'HV', 'VV' or 'VH'
-    picks the file), decoded (fastsar.sentinel1: FDBAQ, BAQ or bypass), range compressed with the replica of the
+    a CPHD: the echo packets of one polarization ('HH', 'HV', 'VV' or 'VH' picks the measurement file; default the
+    co-polarized one, VV of a VV and VH product (SDV) and HH of an HH and HV one (SDH), or the only file there is), decoded (fastsar.sentinel1: FDBAQ, BAQ or bypass), range compressed with the replica of the
     transmitted pulse built from the packet headers (start frequency, ramp rate, length), taken to the frequency
     domain over the chirp's band and compensated to each pulse's zero-Doppler ground point at mid swath at the
     given height, the antenna positions interpolated (Hermite) from the position and velocity records
@@ -3306,15 +3308,25 @@ def _sentinel1_packet_polarization(hdr):
     return ('H' if code < 4 else 'V') + ('H' if rx == 1 else 'V')
 
 
+def _default_polarization(pols):
+    """The one of the polarizations `pols` ('HH', 'HV', ...; None: not known) that the raw readers take where none is asked
+    for: the first co-polarized one ('HH' or 'VV'), whatever the order the product lists them in, else the first."""
+    return next((q for q in pols if q is not None and len(q) == 2 and q[0] == q[1]), pols[0])
+
+
 def _pick_measurement(names, polarization):
-    import os
     """The measurement file of a polarization among a Level-0 product's .dat files (names like
-    s1a-s3-raw-s-hh-...dat), default the first in name order."""
+    s1a-s3-raw-s-hh-...dat); default the co-polarized one (_default_polarization: VV of a VV and VH product, whose VH
+    file comes first by name)."""
+    import os
+    import re
     names = sorted(names)
     if not names:
         raise ValueError('no measurement .dat file in the product')
     if polarization is None:
-        return names[0]
+        pols = [re.search('-(hh|hv|vh|vv)-', os.path.basename(n).lower()) for n in names]
+        pols = [None if q is None else q.group(1).upper() for q in pols]
+        return names[pols.index(_default_polarization(pols))]
     want = [n for n in names if f'-{polarization.lower()}-' in n.lower()]
     if not want:
         raise ValueError(f'polarization {polarization!r} not in the product (measurement files {[os.path.basename(n) for n in names]})')
