@@ -47,7 +47,7 @@ was published on PyPI.
   the residual curvature along every tile's edges to -48 dB, with windows inside the pulse train's unambiguous
   azimuth extent; a count `k` or a pair `(kx, ky)` sets the layout. Every tile, a lone one too, is formed on a
   window 128 pixels wider than its part on each side, which brings the sidelobes of the scene beyond the part to
-  its edges: on the 1,024 pixels (170 m) of the North Dakota Umbra spotlight's grid in the release checks the one
+  its edges: on the 1,024 pixels (170 m) of the North Dakota Umbra spotlight's grid the one
   tile of `'auto'` comes within -54.1 dB of exact backprojection, the amplitude ratio to 0.055 dB and the phase to
   0.08 degrees (formed on the grid alone: -47.9 dB and 0.137 dB, short of the grade).
   On the Umbra Panama collection the 5 by 3 tiles of `'auto'` come within -54.7 dB of the float64 reference
@@ -138,7 +138,7 @@ was published on PyPI.
   instead of zero Doppler; `doppler=None` gives 0.5.0's. A dithered NISAR history resampled onto uniform pulses
   holds the band of one PRF about the beam's center, so a window of pulses about a target's zero Doppler, which the
   beam has passed, keeps less of its echoes than before: take windows about the beam (on 2026-12-12 at Rosamond,
-  round 27's window about zero Doppler gave the reflectors 1.0 m of spread along the track, one about the beam
+  a window about zero Doppler gave the reflectors 1.0 m of spread along the track, one about the beam
   0.06 m). `read_ers` and `read_radarsat1` take their centroid's fraction of the PRF from the same estimator
   (unchanged in value).
 - The raw readers' default polarization is the co-polarized one: `io.read_sentinel1`, `form_sentinel1` and `io.sentinel1_bursts`
@@ -168,7 +168,7 @@ was published on PyPI.
 
 Every call that 0.5.0 deprecated, as [versioning.md](docs/versioning.md) said 1.0.0 would; [migrating.md](docs/migrating.md#from-05-to-10)
 gives the line to write instead of each. Code that ran under 0.5 without a `FastSARDeprecationWarning` runs
-unchanged.
+but for the changes of behavior that migrating.md lists.
 
 - Options given by position to the functions whose options 0.5.0 made keyword-only (the readers after the path,
   the simulators, `autofocus`, `stripmap`, `burst`, `patches`, `quality.point_target`, `products.geocode_image`,
@@ -328,7 +328,7 @@ unchanged.
   raises a `FastSARDeprecationWarning` ([migrating.md](docs/migrating.md)).
 - `stack.interferogram`'s `displacement_per_radian` had the wrong sign: motion toward the radar came back as motion away
   from it. It is now -wavelength / (4 pi), so that the phase times it is the motion from the first collection to the
-  second, positive toward the radar. The phase itself and the height's factor do not change
+  second, positive toward the radar. The phase and the height's factor do not change by this
   ([stack.md](docs/stack.md)).
 - `rgiqe.Radiometry` kept an antenna pattern that the file points off the scene, as unverified, with a flat gain:
   predicted RNIIRS too high away from the reference point and an empty `'black'` area. Most Capella files of

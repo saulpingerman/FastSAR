@@ -35,6 +35,14 @@ took in silence and 1.0 refuses or reads otherwise:
 - an `output` of `process_cphd` named as a GeoTIFF or a picture;
 - an image larger than the machine's memory, which raises a `MemoryError`.
 
+What to make again, if it was made with 0.5 or earlier:
+
+- interferograms with `dem=` of pairs seen at a squint, and those with `dem=` on steep ground;
+- SICDs written with `products.write_sicd` on a vendor's template, and SICDs of raw data (their metadata; the pixels hold);
+- images that several threads formed at the same time with one `ImageFormer` or `ExactFormer`;
+- resolutions and sidelobes measured with `quality.point_target` on unweighted images;
+- images of ICEYE's CPHDs, and what was calibrated or measured on them.
+
 Behavior that changes without a change of call (the
 [changelog](https://github.com/saulpingerman/FastSAR/blob/main/CHANGELOG.md) gives the measurements):
 
@@ -70,8 +78,9 @@ Behavior that changes without a change of call (the
   there. In `stack.interferogram(dem=)` they hold no phase.
 - `io.read_cphd` takes the samples that hold the band where a file fills 95% or less of its sample grid with it: ICEYE's files, whose
   images, resolutions and calibration change. `samples=(0, K)` with the file's sample count K reads them all, as 0.5.
-- `products.write_sicd(path, img, template)` writes the image's own weighting, valid area and place of the spectrum, and leaves the
-  template's `Radiometric` block out with a `FastSARWarning`; `radiometric='template'` keeps it, as 0.5.
+- `products.write_sicd(path, img, template)` writes the image's own valid area and place of the spectrum, and leaves out what the
+  template says of its own pixels: the weighting, and the `Radiometric` block with a `FastSARWarning`; `radiometric='template'` keeps
+  that block, as 0.5.
 - `meta['start']` of the raw readers is ISO 8601 UTC, as `read_cphd`'s, no longer `'<day> + <s> s'` or `'GPS <s> s'`.
 - `io.read_nisar` places each pulse's reference point at the beam's center (`doppler='auto'`); `doppler=None` keeps
   0.5's zero Doppler.
