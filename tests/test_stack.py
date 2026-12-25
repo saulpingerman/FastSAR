@@ -615,6 +615,42 @@ def test_a_pair_never_loses_its_support_in_silence(pairs, tmp_path, monkeypatch)
         fastsar.process_stack(raw, product='mean', backend='cpu')
 
 
+def test_a_pair_of_moving_beams(tmp_path):
+    """Two stripmap collections (the scene reference point follows the antenna) of stable clutter at grazing angles 0.6 degrees
+    apart, the second with an orbit error: process_stack's defaults, which took no moving beam before 1.0, form them from
+    the band both have on the ground, and the pair is coherent; each formed alone it is not. A selection of pulses
+    is refused in words that name the way."""
+    rng = np.random.default_rng(4)
+    n = 9000
+    pos, amp = np.c_[rng.uniform(-34, 34, (n, 2)), np.zeros(n)], rng.standard_normal(n) + 1j * rng.standard_normal(n)
+    files = []
+    for k, (graze, err) in enumerate(((35.0, (0.0, 0.0)), (35.6, (0.9, -0.7)))):
+        col = sim.make_collect(res=0.5, scene=70.0, r0=6e3, graze_deg=graze)
+        srp = np.zeros_like(col.ant)
+        srp[:, 1] = col.ant[:, 1]
+        back = np.linalg.norm(srp - col.ant, axis=1) - np.linalg.norm(col.ant, axis=1)
+        S = sim.simulate(col, pos, amp, eps=1e-6) * np.exp(4j * np.pi / sim.C * np.outer(back, col.freqs))
+        E, N, U = sim.enu_axes(LAT, LON)
+        lat, lon, h = (float(v) for v in io.ecf_to_geodetic(io.geodetic_to_ecf(LAT, LON, H0) + err[0] * E + err[1] * N))
+        files.append(str(tmp_path / f'strip{k}.cphd'))
+        sim.write_cphd(files[-1], col, S.astype(np.complex64), lat, lon, h, heading=30.0, srp=srp, start=f'2026-01-0{k + 1}T00:00:00.000000Z')
+    grid = stack.ground_grid((LAT, LON, H0), 44.0, 0.4, azimuth=120.0)
+    assert stack.geometry(files[0])['moving'] and stack.geometry(files[0])['srp_pulses'].shape == (col.Np, 3)
+    kw = dict(product='coherence', grid=grid, backend='cpu')
+    r, own = fastsar.process_stack(files, **kw), fastsar.process_stack(files, aperture='full', **kw)
+    med = [float(np.median(q['image'][20:-20, 20:-20])) for q in (r, own)]
+    share = 1 - 0.6 / stack.baseline(*files)['critical_graze']
+    print(f"moving pair: coherence {med[0]:.3f} from the common band ({r['support']['overlap_range']}, by the angles {share:.3f}), {med[1]:.3f} from "
+          'the images cut to it')
+    assert med[0] > 0.97 and med[1] < med[0] - 0.1
+    assert r['support']['trimmed'] and r['support']['pulses'] is None and np.allclose(r['support']['overlap_range'], share, atol=0.02)
+    assert not own['support']['trimmed'] and min(r['overlap']) > 0.98 and any('whose beam sees each pixel' in q for q in r['notes'])
+    ph = fastsar.process_stack(files, product='interferogram', grid=grid, backend='cpu')
+    assert ph['phase_std'] < 0.2 and ph['height_of_ambiguity'] < 0
+    with pytest.raises(ValueError, match="a selection of pulses is for a spotlight.*aperture='full'"):
+        fastsar.form_cphd(files[0], grid=grid, aperture=(10, 200), backend='cpu')
+
+
 @pytest.mark.parametrize('what, amount', [('toward', 0.003), ('toward', -0.003), ('height', 0.15), ('height', -0.15)])
 def test_the_signs_of_motion_and_height(tmp_path, what, amount):
     """The phase of an interferogram times its factors: the middle of a scene that lies 3 mm nearer the radar (or

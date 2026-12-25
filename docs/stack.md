@@ -225,6 +225,11 @@ the limits follow the pulse. `form_cphd(band=)` gives the samples outside no wei
 window over the band of each pulse, and along the aperture as a function of the look direction, so that two
 collections cut to one support carry one weighting of it.
 
+The pulses of a file are numbered as `read_cphd` reads them, with an empty pulse in each slot the file leaves out of its
+pulse train. A moving beam (stripmap, sliding spotlight) forms each pixel from the pulses that see it, and `form_cphd`
+takes no selection of pulses there: `process_stack` cuts the two bands alone, to the ground-range wavenumbers both
+have at the grid's center.
+
 That last point is why the cut belongs in the phase history. Cutting the two images to their common band
 afterwards (`coherence(common_band=True)`) removes what one has alone, but each image was weighted over its own
 aperture, and the same part of the spectrum then carries the left side of one window and the right side of the
@@ -346,7 +351,8 @@ of the window.
   collection's own axes along its line of sight, and the common grid follows one collection's at most.
 - The two collections of a pair product are formed from their common support (`aperture='auto'`; `'square'`
   forms each as it would be alone), and their translation is refined on the complex images. The product has
-  `support` (`common_support`'s figures) and `baseline`.
+  `support` (`common_support`'s figures; `pulses` is `None` for moving beams) and `baseline`. The support is planned from
+  CPHD files: a pair of raw files is formed as each would be alone, with a `FastSARWarning`.
 - The average and the coherent sum are written as a SIDD (`remap='nrl'`, shadows down). Coherence is written as
   a GeoTIFF of one band, change as one of two bands (coherence, intensity ratio) and the interferogram as one of
   two (phase, coherence), in the UTM zone of the grid's center. The grid is written without resampling, with

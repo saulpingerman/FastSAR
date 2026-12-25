@@ -416,7 +416,8 @@ JAX) and return arrays of the same kind.
   collection that covers what both have, `pulses` and `bands` (`form_cphd`'s `aperture=` and `band=`), with
   `phi`, `rho`, `azimuth_deg`, `azimuth_available_deg`, `azimuth_needed_deg`, `overlap_range`, `d_graze`,
   `critical_graze`, `height_of_ambiguity`, `resolution`.
-  `geometry(source, channel=0, *, pulses=None)`: a collection's antenna positions, band and start without its samples, for the
+  `geometry(source, channel=0, *, pulses=None)`: a collection's antenna and scene reference positions (`ant`, `srp_pulses`),
+  whether its beam moves (`moving`), its band and start without its samples, for the
   pulses `read_cphd` makes of the file, so that `common_support`'s `pulses` are those of `form_cphd(aperture=)`.
 - `write_geotiff(path, out, bands=None)`: a stack product on its grid as a GeoTIFF in its UTM zone.
 - `process_stack`: as `fastsar.process_stack`.

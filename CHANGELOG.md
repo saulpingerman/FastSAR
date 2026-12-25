@@ -203,6 +203,10 @@ unchanged.
 - `form_scansar(height=dem)` formed the pixels without a height, off the DEM or in a gap of it, at height 0 and did not say so: with one
   tile of a DEM missing over ground 1,000 to 1,600 m high, that part of a PALSAR WB1 image lay 1.7 to 3 km from its place. They are NaN, with
   a warning that counts them. A function that returns the sea's height where the DEM has none keeps the sea.
+- `process_stack` raised a `ValueError` for every coherent pair of moving-beam collections (stripmap, sliding spotlight) unless given
+  `aperture='full'`: it selected pulses, which a moving beam does not take. Such a pair is now formed from the frequencies both collections
+  have on the ground, each pixel from the pulses that see it. On simulated strips of stable ground at grazing angles 0.35 degrees apart the
+  coherence is 1.00, where `aperture='full'` gives 0.82. No pair of two real passes has been tried.
 - The filter taps and the quick look's tables that `cuda` keeps between calls are kept per device: on a second GPU of the process they
   were the first one's arrays.
 - `ImageFormer` on `cuda` where the GPU holds the history but no block of the upload beside it (2.5 to 2.9 GB free for a history of
