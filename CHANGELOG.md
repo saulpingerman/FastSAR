@@ -225,6 +225,9 @@ unchanged.
   band, row by row. The edge is now one line through all rows. A lone unweighted point sampled at 0.96 of its band is within 1% of
   its true widths and peak, where it was up to 10% off; a lone Taylor-weighted one measures as before, bit for bit. Where the band fills the
   sampling rate, so that there is no gap to find, the line is level.
+- `quality.point_target` on an unweighted image on axes along the track of a squinted collection, whose band lies turned on those axes: widths up
+  to 1.6 times too wide and peaks up to 1.7 dB low, 8 of 32 returns over 10% off in width on an Umbra spotlight at 12 degrees;
+  now 1 of 31, and 0.1% in the median. A width is NaN, no longer negative, where the response does not fall by 3 dB inside the patch.
 - `process_stack` with a channel given by its name (`channel='VV'`) and a grid formed a coherent pair without its common support and did
   not say so: a simulated pair with its apertures 30% apart came out at a coherence of 0.60 where the channel by its index gave 1.00. The
   planning failed on the name, and any failure was taken for a file that is not a CPHD. `stack.geometry` takes a channel as
