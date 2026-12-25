@@ -947,7 +947,7 @@ def _tiles(sx, sy):
 
 def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams=None, bursts=None, polarization=None,
                  range_looks=4, azimuth_fraction=0.8, squint=0.0, antenna_length=None, window=True, flatten=True,
-                 backend='auto', troposphere='model', upsample=8, reader=None, progress=None):
+                 backend='auto', troposphere='model', upsample=8, reader=None, progress=None, carrier_notch=False):
     """Form a ScanSAR scene from raw data on a north-up map grid (see the module docstring).
 
     path: an ALOS PALSAR WB1 or WB2 level 1.0 product (directory, zip or IMG- file). spacing: the map pixel in crs
@@ -965,7 +965,8 @@ def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams
     on a GPU) or 'auto' (the GPU where CuPy has one, else the CPU, a TPU host's included); 'tpu', and 'jax' where
     JAX's device is a TPU, are refused before reading: no ScanSAR kernel for the TPU in this release (planned for 1.1).
     troposphere: the reader's. reader: (bursts(path), read(path, index)) in place of PALSAR's. progress: a function
-    called with (bursts done, bursts) after each burst.
+    called with (bursts done, bursts) after each burst. carrier_notch: the reader's (io.read_palsar): True cuts a
+    band of interference at PALSAR's carrier out.
 
     -> dict(data [rows, cols] float32 (amplitude: the square root of the multilooked power; NaN where no burst
     looks or the surface has no height; row 0 north), transform (affine: rasterio's Affine, or its six coefficients
@@ -978,11 +979,13 @@ def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams
     window = _check_flag('window', window)
     t_start = time.time()
     timing = dict(read=0.0, grid=0.0, profiles=0.0, kernel=0.0, accumulate=0.0, combine=0.0)
+    if reader is not None and carrier_notch:
+        raise ValueError("carrier_notch= is an option of PALSAR's own reader: with reader=, cut the band out in the caller's read(path, index)")
     backend = _scansar_backend(backend)
     if reader is None:
         scene = io._PalsarScene(path, polarization)          # the file parsed once for all its bursts
         list_bursts = lambda p: io._palsar_burst_list(scene)
-        read = lambda p, i: io._read_palsar(scene, burst=i, meta=True, troposphere=troposphere)
+        read = lambda p, i: io._read_palsar(scene, burst=i, meta=True, troposphere=troposphere, carrier_notch=carrier_notch)
     else:
         list_bursts, read = reader
     table = list_bursts(path)

@@ -79,11 +79,11 @@ experimental warn on first use ([below](#experimental)). The calls of 0.4 that 0
   `metadata`.
 - `form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams=None, bursts=None, polarization=None,
   range_looks=4, azimuth_fraction=0.8, squint=0.0, antenna_length=None, window=True, flatten=True, backend='auto',
-  troposphere='model', upsample=8, reader=None, progress=None)`: a ScanSAR scene from raw data (ALOS PALSAR WB1
+  troposphere='model', upsample=8, reader=None, progress=None, carrier_notch=False)`: a ScanSAR scene from raw data (ALOS PALSAR WB1
   or WB2, level 1.0) on a north-up map grid ([real-data.md](real-data.md#alos-palsar-scansar)): each burst formed
   by `backproject` on the map pixels of its footprint, at `height` (a number, or a DEM function: the image is
   then terrain corrected), the looks of a beam combined with the azimuth antenna pattern and the beams joined.
-  `troposphere`: the reader's (`io.read_palsar`). Pixels where the DEM has no height are NaN, counted in a
+  `troposphere`, `carrier_notch`: the reader's (`io.read_palsar`). Pixels where the DEM has no height are NaN, counted in a
   `FastSARWarning`. Returns `data` (amplitude, NaN there and where no burst looks),
   `transform`, `crs` (the arguments of `products.write_geotiff`), `looks`, `beam`, `profiles` (each beam's fitted
   range profile, leveling and measured azimuth beam center), `bursts`, `notes`, `meta`, `timing` (seconds: `read`
@@ -291,12 +291,15 @@ Warning classes ([versioning.md](versioning.md#warnings)); filter by class, sinc
   JPL's Doppler centroid per frequency (time by slant range) of an RSLC, GSLC or GCOV product, for
   `read_nisar(orbit=, range_delay=, doppler=)`.
 - `read_palsar(path, *, polarization=None, meta=False, height=None, band_margin=1.0, block=512,
-  troposphere='model', reference_range=None, burst=None)`: an ALOS PALSAR
+  troposphere='model', reference_range=None, burst=None, carrier_notch=False)`: an ALOS PALSAR
   level 1.0 product (CEOS directory, zip, or `IMG-` file beside its `LED-` leader) as `read_cphd` returns a CPHD.
   `polarization`: by default the first co-polarized one (HH or VV) of the product.
   A ScanSAR product (WB1, WB2) reads one burst at a time, `burst=` the index of `palsar_bursts(path,
   polarization=None)`'s list (beam, lines, PRF, the lines left out at the burst's start); `meta['burst']` is that
   entry and `meta['mode']` is `'SCANSAR'`. `fastsar.form_scansar` forms the scene.
+  `carrier_notch=True` cuts out the band within 0.15 MHz of the carrier, where interference from the ground can stand; a
+  `DataWarning` says when it does ([real-data.md](real-data.md#alos-palsar-level-10)). Each line states its count of
+  pixels; stripmap lines hold 8 to 16 more samples of echo past it, which are kept, and then filling (I = Q = 0), which weighs nothing.
 - `read_ers(path, *, meta=False, height=None, band_margin=1.0, block=1024, troposphere='model', reference_range=None,
   pulses=None, range_delay=None, time_bias=0.0, doppler='auto', orbit=None, chirp_rate=None)` (experimental):
   an ERS-1 or ERS-2 SAR raw product in CEOS format (ESA's `DAT_01.001` and `LEA_01.001`, ASF's `.raw` and `.ldr`

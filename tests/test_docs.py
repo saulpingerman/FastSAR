@@ -67,6 +67,12 @@ STANDINS = {
               [("'umbra_CPHD.cphd'", "'scene_CPHD.cphd'"), ("'umbra_SICD.nitf'", "'scene_SICD.nitf'")]),
     'former': ('an ImageFormer of the scene\'s collection', "col = fastsar.io.read_cphd('scene_CPHD.cphd', "
                "sicd='scene_SICD.nitf')", []),
+    'palsar': ('small look-alikes of an FBD and a WB1 level 1.0 product', (
+        "from fastsar import sim\n"
+        "o = np.zeros((1, 3))\n"
+        "sim.write_palsar('fbd', sim.make_collect(res=0.5, scene=60.0, r0=20e3), o, np.ones(1), 35.0, -118.0, 700.0)\n"
+        "sim.write_palsar_scansar('wb1', o, np.ones(1), 35.0, -118.0, 700.0, cycles=2)"),
+               [("'ALPSRP241880680-L1.0'", "'fbd'"), ("'ALPSRS210882900-L1.0'", "'wb1'")]),
     'uneven-orbit': ('range-compressed echoes, antenna positions and measured pulse times of a collection whose pulse '
                      'interval changes partway', "from docs_data import uneven_orbit\n"
                      "echoes, p, ant, meta, _ = uneven_orbit()", []),
