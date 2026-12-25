@@ -208,8 +208,9 @@ def test_slant_sidd(cphd, weighting):
     assert o['spx'] == o['spy'] and 'regrid' in o['timing'] and 'to_ground' not in o['timing']
     sl = fastsar.process_cphd(str(d / 'c.cphd'), str(d / 'slant_sicd.nitf'), plane='slant', weighting='uniform',
                               backend='cpu')
-    res = 0.886 / max(sl['bandwidth'])                               # the finer resolution of the slant plane
+    res = 0.886 / max(o['bandwidth'])                                # the finer resolution, by the extents of the slant spectrum
     assert abs(o['spx'] / (0.7 * res) - 1) < 0.03, (o['spx'], res)
+    assert 1.0 < max(o['bandwidth']) / max(sl['bandwidth']) < 1.08   # the SICD states the band at the center of the aperture
     assert np.allclose(o['scp'], sl['scp']) and np.allclose(o['e1'], sl['e1']) and np.allclose(o['e2'], sl['e2'])
     rd = open_product(str(f))
     sd = rd.sidd_meta[0] if isinstance(rd.sidd_meta, (list, tuple)) else rd.sidd_meta

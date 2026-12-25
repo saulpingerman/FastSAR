@@ -246,6 +246,30 @@ def form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spac
     return _form_cphd(**locals())
 
 
+def _warn_folded(out, fr, ant, notes):
+    """Warn where form_cphd's own default spacing folds 1% or more of a spotlight's spectrum, which a squint shears and turned axes
+    spread: every pixel is right, but what resamples the image takes the folded part for something else."""
+    from . import planes
+    band, e1, e2 = out['band'], np.asarray(out['e1'], np.float64), np.asarray(out['e2'], np.float64)
+    share = planes._folded(fr, ant, band, e1, e2, (out['spx'], out['spy']), out['window'])
+    if share < 0.01:
+        return
+    nx, ny = np.shape(out['image'])
+    ij = np.array([(i, j) for i in (0, nx // 2, nx) for j in (0, ny // 2, ny)], np.float64)
+    pts = out['origin'] + ij * (out['spx'], out['spy']) @ np.stack([e1, e2])
+    s = planes.sampling(fr, ant, band, pts, e1, e2)
+    # rounded down to the millimeter, so that what is printed holds the spectrum; the aperture is named because spacing= takes all of it
+    hold = [np.floor(960.0 / v) / 1000 for v in (s['bx'], s['by_full'])]
+    msg = (f"the default spacing, {out['spx']:.3f} x {out['spy']:.3f} m, folds {100 * share:.1f}% of this image's spectrum: its pixels are right, "
+           "but resampling it (planes.to_slant, stack.register, quality.point_target) is not exact. "
+           f"spacing=({hold[0]:.3f}, {hold[1]:.3f}) with aperture='square' holds it")
+    look = np.array([fr['e2'][0], fr['e2'][1], 0.0]) / np.hypot(fr['e2'][0], fr['e2'][1])
+    if out['axes'] != 'los' and planes._folded(fr, ant, band, np.array([look[1], -look[0], 0.0]), look, (out['spx'], out['spy']), out['window']) < 0.01:
+        msg += "; so does axes='los' at the default spacing"
+    notes.append(msg)
+    _warnings.warn(msg + '.', _warnings.FastSARWarning)
+
+
 def _form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spacing=None, channel=0, patch=1024,
                azimuth_fraction=0.8, extent=None, height=None, precision='float32', target_db=-40.0, info=None,
                autofocus=False, troposphere='auto', reader_options=None, axes='track', aperture='auto',
@@ -584,10 +608,17 @@ def _form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spa
         azimuth_fraction=azimuth_fraction, precision=precision, target_db=target_db, autofocus=autofocus,
         troposphere=troposphere, reader_options=reader_options, aperture=aperture, azimuth_window=azimuth_window,
         band=band, range_gate=range_gate, pmax=pmax))
-    return dict(image=img, origin=origin, e1=e1, e2=e2, spx=float(spx), spy=float(spy), mode=mode,
-                band=bd, bandwidth=(1.0 / ares, 2 * bwid * np.cos(graze) / C),
-                window=(('taylor', 'taylor') if window else None) if spot else (
-                    (awin, 'taylor' if window else 'uniform') if awin else None),
-                phase_error=phi if autofocus else None, meta=meta, notes=notes, plane='ground', axes=axes,
-                center=origin + (nx / 2.0) * spx * e1 + (ny / 2.0) * spy * e2, height=float(hz), graze=float(graze),
-                pulses=used, dsin=dsin, range_window=None if wcen is None else dict(width=wwid, held=held), **on_grid)
+    res = dict(image=img, origin=origin, e1=e1, e2=e2, spx=float(spx), spy=float(spy), mode=mode,
+               band=bd, bandwidth=(1.0 / ares, 2 * bwid * np.cos(graze) / C),
+               window=(('taylor', 'taylor') if window else None) if spot else (
+                   (awin, 'taylor' if window else 'uniform') if awin else None),
+               phase_error=phi if autofocus else None, meta=meta, notes=notes, plane='ground', axes=axes,
+               center=origin + (nx / 2.0) * spx * e1 + (ny / 2.0) * spy * e2, height=float(hz), graze=float(graze),
+               pulses=used, dsin=dsin, range_window=None if wcen is None else dict(width=wwid, held=held), **on_grid)
+    if spot:                                         # what it states of its resolution: along the grid's own axes
+        from . import planes
+        fr, pulses = planes._frame(res), planes._used(res)
+        res.update(planes._stated(fr, pulses, bd, e1, e2, res['window']))
+        if gl is None and sm is None and spacing is None and plan.get('spacing') is None:         # the default spacing
+            _warn_folded(res, fr, pulses, notes)
+    return res

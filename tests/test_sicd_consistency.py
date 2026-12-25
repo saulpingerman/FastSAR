@@ -12,6 +12,7 @@ Needs sarpy only through sarkit's own dependencies."""
 import dataclasses
 import io as _io
 import os
+import re
 import sys
 import warnings
 
@@ -19,7 +20,7 @@ import numpy as np
 import pytest
 
 import fastsar
-from fastsar import products, sim, terrain
+from fastsar import planes, products, quality, sim, terrain
 
 LAT, LON, H0, HEADING = 40.79, -77.86, 351.0, 30.0
 TG = np.array([[0.0, 0.0, 0.0], [20.0, 0.0, 0.0], [0.0, 15.0, 0.0], [-18.0, -22.0, 0.0], [12.0, -9.0, 0.0]])
@@ -249,3 +250,103 @@ def test_real_collections(name, request):
         print(f'{name}, {what}: {shape}, rows SS {sm.Grid.Row.SS:.3f} m, no consistency errors')
         del out
         cupy.get_default_memory_pool().free_all_blocks()
+
+
+# ------------------------------------------------------------------------------------- stated against measured
+def _steep(path, squint, left, graze=65.0):
+    """A point at the center of a spotlight seen steeply: under squint its ground spectrum is sheared (at 45 degrees the band
+    slides along range by over half of itself during the aperture)."""
+    col = sim.make_collect(res=0.35, scene=120.0, r0=10e3, graze_deg=graze)
+    ant = col.ant.copy()
+    ant[:, 1] -= 10e3 * np.cos(np.radians(graze)) * np.tan(np.radians(squint))
+    col = dataclasses.replace(col, ant=ant[::-1].copy() if left else ant)
+    sim.write_cphd(path, col, sim.simulate(col, np.zeros((1, 3)), np.ones(1)), LAT, LON, H0, heading=HEADING, scene=100.0)
+    return path
+
+
+def _measured(a, sm):
+    """The point's -3 dB widths (m) down the rows and along the columns of the SICD's array."""
+    a, g = np.asarray(a), sm.Grid
+    k = np.unravel_index(np.abs(a).argmax(), a.shape)
+    q = quality.point_target(a.T, (k[1], k[0]), float(g.Col.SS), float(g.Row.SS))
+    return q['res_rg'], q['res_az']
+
+
+@pytest.mark.parametrize('squint,left', [(0, False), (10, False), (20, True), (30, False), (45, False), (45, True)])
+def test_stated_resolution_against_a_point(tmp_path, squint, left):
+    """process_cphd's SICDs, ground and slant, uniform and Taylor. impulse_width is the width a point has, within 3%. ImpRespWid
+    is the window's factor over ImpRespBW, the band at the center of the aperture (2 B cos(graze) / c along range), and never more
+    than 1% finer than the point: until 1.0 it came from the extent of the whole spectrum, 31% too fine at worst on real files."""
+    p = _steep(str(tmp_path / 's.cphd'), squint, left)
+    for plane in ('ground', 'slant'):
+        for w in ('uniform', 'taylor'):
+            out = fastsar.process_cphd(p, None, plane=plane, weighting=w, backend='cpu', autofocus=False)
+            sm, a, _ = check(out, (squint, left, plane, w))
+            pt, own, wid = _measured(a, sm), out['impulse_width'][::-1], (sm.Grid.Row.ImpRespWid, sm.Grid.Col.ImpRespWid)
+            assert np.allclose(own, pt, rtol=0.03), (plane, w, own, pt)
+            assert min(np.divide(wid, pt)) > 0.99, (plane, w, wid, pt)
+            f0, f1 = out['band']
+            u = sm.GeoData.SCP.ECF.get_array() - sm.SCPCOA.ARPPos.get_array()
+            center = 2 * (f1 - f0) / 299792458.0 * abs(u @ sm.Grid.Row.UVectECF.get_array()) / np.linalg.norm(u)
+            assert sm.Grid.Row.ImpRespBW == pytest.approx(center, rel=0.01), (plane, w)
+    if squint == 45:                                       # the case is one that shears: the image is finer than the band at the center gives
+        g = fastsar.process_cphd(p, None, backend='cpu', autofocus=False)
+        assert products.sicd_meta(g)[0].Grid.Row.ImpRespWid / g['impulse_width'][1] > 1.1
+
+
+@pytest.mark.parametrize('axes', ['track', 'los'])
+def test_stated_resolution_of_form_cphd(tmp_path, axes):
+    """form_cphd states its resolution along the axes its grid has: on track axes under squint the grid is turned from the line of
+    sight, and the slant plane's numbers, stated there until 1.0, are up to 28% too fine."""
+    p = _steep(str(tmp_path / 's.cphd'), 30, False)
+    for window in (False, True):
+        # (0.3 m: the default grid on turned axes is coarser than their spectrum is wide, and the point's own width is not to be measured there)
+        out = fastsar.form_cphd(p, axes=axes, window=window, backend='cpu', spacing=(0.3, 0.3))
+        sm, a, _ = check(out, (axes, window))
+        img = np.asarray(out['image'])
+        k = np.unravel_index(np.abs(img).argmax(), img.shape)
+        q = quality.point_target(img, k, out['spx'], out['spy'])
+        assert np.allclose(out['impulse_width'], (q['res_az'], q['res_rg']), rtol=0.03), (axes, window)
+        assert min(np.divide((sm.Grid.Row.ImpRespWid, sm.Grid.Col.ImpRespWid), _measured(a, sm))) > 0.99, (axes, window)
+
+
+def test_stated_resolution_of_a_short_aperture(tmp_path):
+    """Eight pulses under squint: on track axes the spectrum is a sliver across both axes. The range band stated stays that of the
+    band of frequencies, and along the line of sight the azimuth band is the pulses'."""
+    p = _steep(str(tmp_path / 's.cphd'), 30, False)
+    kw = dict(window=False, backend='cpu', extent=(20.0, 20.0), spacing=(0.2, 0.2), reader_options=dict(pulses=(300, 308)))
+    for axes in ('track', 'los'):
+        out = fastsar.form_cphd(p, axes=axes, **kw)
+        full = 2 * (out['band'][1] - out['band'][0]) / 299792458.0 * np.cos(out['graze'])
+        assert 0.8 * full < out['bandwidth'][1] <= 1.01 * full, (axes, out['bandwidth'], full)
+        assert out['impulse_width'][1] < 1.01 * 0.8859 / (0.8 * full)
+        check(out, axes)
+    assert out['bandwidth'][0] < 0.05 * full and out['impulse_width'][0] == pytest.approx(0.8859 / out['bandwidth'][0], rel=0.03)
+
+
+@pytest.mark.parametrize('graze,squint,folds,los', [(75.0, 0.0, False, False), (75.0, 30.0, True, False), (45.0, 38.0, True, True)])
+def test_default_spacing_that_folds_says_so(tmp_path, graze, squint, folds, los):
+    """form_cphd warns, once and in the notes, where its default spacing folds 1% or more of the spectrum (squint: the angle at the
+    antenna), and what it advises holds the spectrum: the spacing it prints, with the aperture it names, and axes='los' where it names that.
+    A spacing given is the caller's."""
+    ground = np.degrees(np.arctan(np.tan(np.radians(squint)) / np.cos(np.radians(graze))))
+    p = _steep(str(tmp_path / 's.cphd'), ground, False, graze)
+
+    def form(**kw):
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter('always')
+            out = fastsar.form_cphd(p, backend='cpu', extent=(60.0, 60.0), **kw)
+        got = [x for x in w if 'folds' in str(x.message)]
+        assert all(issubclass(x.category, fastsar.FastSARWarning) for x in got)
+        args = planes._frame(out), planes._used(out), out['band'], out['e1'], out['e2'], (out['spx'], out['spy']), out['window']
+        return out, [str(x.message) for x in got], planes._folded(*args)
+    out, msg, share = form()
+    assert len(msg) == folds and (share >= 0.01) == folds and sum('folds' in n for n in out['notes']) == folds
+    if not folds:
+        return
+    spacing = tuple(float(v) for v in re.search(r'spacing=\(([\d.]+), ([\d.]+)\)', msg[0]).groups())
+    good, said, share = form(spacing=spacing, aperture='square')
+    assert good['pulses'] == out['pulses'] and share == 0.0 and not said
+    assert ("axes='los'" in msg[0]) == los
+    if los:
+        assert form(axes='los')[2] < 0.01 and not form(axes='los')[1]
