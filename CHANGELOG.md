@@ -501,9 +501,12 @@ Also removed:
   ([real-data.md](docs/real-data.md#capellas-images-and-the-stated-delay)).
 - Sigma zero of an ICEYE dwell came out 1.9 dB under that of ICEYE's own SICD. The difference is not explained
   ([real-data.md](docs/real-data.md#iceye-dwell-spotlight)).
-- ALOS PALSAR stripmaps lie up to about 2.5 m from the survey along the track, by the scene's date. On one scene of
-  weak backscatter the coherence with JAXA's image is 0.845 (HH) and 0.661 (HV), against 0.89 to 0.95 on others. 0.5.0
-  gives the same to 0.005.
+- ALOS PALSAR stripmaps lie up to about 2.5 m from the survey along the track, by the scene's date.
+- ALOS PALSAR images keep a band of noise about the carrier that is in the raw samples and that JAXA's products leave
+  out. Over weakly scattering ground the default HV image is about 3 dB too bright, 5 dB at most (HH: 1.4 and 3 dB),
+  and its coherence with JAXA's image falls to 0.66 (HH: 0.83), against 0.89 to 0.95 on other scenes. 0.5.0 does the
+  same. A few lines take the band out ([real-data.md](docs/real-data.md#alos-palsar-level-10)); a later release will
+  do it by default.
 - `quicklook(backend='auto')` counts samples, not the picture's pixels, so near the size where the host and the GPU
   take the same time it can take the slower one.
 - Long processes with JAX on a Blackwell GPU: on a workstation with an RTX PRO 6000 Blackwell (driver 595.71.05, JAX

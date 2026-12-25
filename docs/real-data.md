@@ -570,15 +570,38 @@ on ALPSRP170550680 (FBS, 2009-04-07), -0.26 m on ALPSRP183970680 (FBD, 2009-07-0
 reader gives the same +2.15 m on ALPSRP191700690, so the offset is not FastSAR's processing. PALSAR stripmap images
 are accurate along the track to about 2.5 m of the survey across the mission.
 
-The agreement with JAXA's level 1.1 SLCs depends on the scene's backscatter. In 1.0, the median block coherence
-over four 1024 by 1024 blocks is 0.951 (HH) and 0.894 (HV) on ALPSRP083320680 (FBD, 2007-08-18), 0.910 on
-ALPSRP191700690 (FBS, 2009-08-30), and 0.845 (HH) and 0.661 (HV) on ALPSRP255300680 (FBD, 2010-11-09). The last is a
-low-backscatter scene whose cross-polarized return is weak: the amplitudes' normalized cross-correlation is 0.39 to
-0.46 in HV. 0.5.0 gives 0.850 and 0.663 there. The 0.005 between the two in HH comes from where the image falls on
-JAXA's grid, not from its focus. 1.0 places the first sample 0.33 m farther than the whole meters the file states
-(the data window's position, `raw.palsar_first_range`), and with 0.5.0's first-sample range it gives 0.5.0's value
-in every block. Keeping the troposphere, which moves the image 4.9 m, raises the median to 0.854. A coherence
-against JAXA's product thus moves by about 0.005 with the image's placement on its grid.
+The agreement with JAXA's level 1.1 SLCs depends on the scene's backscatter, because of a band of noise that JAXA's
+products leave out and FastSAR keeps. PALSAR's raw samples hold a noise-like hump, 0.2 to 0.3 MHz wide, at the carrier
+(1270 MHz), 10 dB over the rest of the band in HH and 13 dB in HV on a weak scene. Its level is about the same on two
+scenes of Rosamond, of 2007 and 2010, so it counts most where the ground returns least. In an image formed without a
+range window it holds 9 to 19% of the power in HH and 28 to 42% in HV on the two scenes of weak backscatter
+(ALPSRP241880680 and ALPSRP255300680, 1024 by 1024 blocks), and 2 to 8% and 4 to 19% on ALPSRP083320680. The default
+window weighs the middle of the band most, and with it the hump: `form_cphd`'s HV image of ALPSRP241880680 is 3.2 dB
+too bright in the median of blocks of 1.3 by 2.6 km and 5 dB at most (HH: 1.4 and 3.2 dB), that of ALPSRP083320680 0.7
+and 3.9 dB (HH: 0.5 and 2.5 dB). The hump does not touch the geometry or the focus.
+
+The median block coherence with JAXA's image over four such blocks is 0.951 (HH) and 0.894 (HV) on ALPSRP083320680
+(FBD, 2007-08-18), 0.910 on ALPSRP191700690 (FBS, 2009-08-30), 0.827 and 0.664 on ALPSRP241880680 (FBD, 2010-08-09),
+and 0.845 and 0.661 on ALPSRP255300680 (FBD, 2010-11-09). 0.5.0 keeps the hump too; its coherences are within 0.005 of
+1.0's. A later release will leave the hump out by default. Until then, this takes it out of a stripmap collection:
+
+```python
+def without_carrier(col, half=0.15e6):
+    """The collection of io.read_palsar without the band of +-half Hz about the carrier, the middle of its band."""
+    f = col['fmin'] + col['df'] * np.arange(col['S'].shape[1])
+    col['S'][:, np.abs(f - f.mean()) < half] = 0
+    return col
+```
+
+Use it as `col = without_carrier(fastsar.io.read_palsar(directory))`, then form the image with `form_image` or
+`backproject` (`form_cphd(directory)` reads the file itself, so it cannot use the result). The cut takes 2% of the
+band. On ALPSRP241880680 it raises the median coherence with JAXA's image from 0.827 to 0.933 in HH and from 0.664 to
+0.823 in HV.
+
+The small difference between 1.0 and 0.5.0 (0.005 in HH) comes from where the image falls on JAXA's grid, not from its
+focus. 1.0 places the first sample 0.33 m farther than the whole meters the file states (the data window's position,
+`raw.palsar_first_range`), and with 0.5.0's first-sample range it gives 0.5.0's value in every block of
+ALPSRP255300680.
 
 ### ALOS PALSAR ScanSAR
 
