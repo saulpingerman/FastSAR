@@ -165,6 +165,9 @@ unchanged.
 
 ### Fixed
 
+- `products.locate(out, lat, lon)` without a height takes the image plane's point at that latitude and longitude and undoes
+  `geolocate`; it took a height of 0 m above the ellipsoid, 279 m off on an Umbra scene at 265 m. A center without a height in
+  `stack.ground_grid` still lies at 0 m, and a `FastSARWarning` now says so.
 - `quality.point_target` on an unweighted image, such as the default SICD of `process_cphd`: a point under about 45 dB over its
   clutter came out up to five times too narrow in range (11 of the 40 brightest returns of a Capella spotlight seen broadside, 37 of
   40 of a squinted Umbra one), with a peak up to 3 dB off, because the measure took the clutter's least energy for the edge of the

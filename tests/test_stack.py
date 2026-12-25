@@ -8,6 +8,7 @@ against its true value, beside the cut of the images), the interferometric phase
 height of ambiguity, the gain of the coherent sum, and the registration refined on the complex images. Needs
 finufft (sim.simulate)."""
 import dataclasses
+import warnings
 from types import SimpleNamespace
 
 import numpy as np
@@ -160,7 +161,12 @@ def test_grid_forms():
     E, N, U = sim.enu_axes(LAT, LON)
     assert g['shape'] == (241, 201) and abs(g['e1'] @ g['e2']) < 1e-12 and np.cross(g['e1'], g['e2']) @ U > 1 - 1e-12
     assert abs(np.degrees(np.arctan2(g['e2'] @ E, g['e2'] @ N)) - 120.0) < 1e-9
-    assert np.allclose(g['center'], io.geodetic_to_ecf(LAT, LON, H0)) and stack.ground_grid((LAT, LON), 10, 1)['height'] == 0
+    assert np.allclose(g['center'], io.geodetic_to_ecf(LAT, LON, H0))
+    with pytest.warns(fastsar.FastSARWarning, match=r'no height given.*\(0 m\).*center=\(latitude, longitude, height\)'):
+        assert stack.ground_grid((LAT, LON), 10, 1)['height'] == 0
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        assert stack.ground_grid((LAT, LON, 0.0), 10, 1)['height'] == 0               # a height of 0 m given is no mistake
     same = [dict(lat=LAT, lon=LON, height=H0, azimuth=120.0, spx=0.4, spy=0.3, extent=(96.0, 60.0)),
             dict(center=g['center'], e1=g['e1'], e2=g['e2'], spacing=(0.4, 0.3), shape=(241, 201)),
             dict(origin=g['origin'], e1=g['e1'], e2=g['e2'], spx=0.4, spy=0.3, shape=(241, 201)), g]

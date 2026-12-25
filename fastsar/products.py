@@ -8,7 +8,8 @@ longitude of pixels, map-projected GeoTIFF and SICD output.
 
     out = fastsar.form_cphd('scene_CPHD.cphd')                # from form_cphd's output:
     lat, lon, h = products.geolocate(out, i, j, height=0.0)   # where pixels (i, j) are on the ground
-    i, j = products.locate(out, lat, lon, h)                  # and where ground points appear in the image
+    i, j = products.locate(out, lat, lon, h)                  # and where ground points appear in the image (h: m above
+                                                              # the ellipsoid; without it, points of the image plane)
     products.write_geotiff('pow.tif', **products.geocode_image(out, products.multilook(out['image'], 2, 2)))
     products.write_sicd('out.nitf', out)                      # complex image with its geometry
     dem = products.read_dem('dem.tif', offset=geoid)          # terrain for geolocate and geocode_image (height=dem)
@@ -459,12 +460,18 @@ def _height(height, lat, lon):
     return np.broadcast_to(height(lat, lon) if callable(height) else height, np.shape(lat)).astype(np.float64)
 
 
-def locate(out, lat, lon, height=0.0):
-    """Fractional pixel coordinates (i, j) [..., 2] at which the ground points (lat, lon in degrees, height above
-    the WGS-84 ellipsoid in m) appear in a form_cphd image (range-Doppler projection onto its plane, layover
-    included)."""
+def locate(out, lat, lon, height=None):
+    """Fractional pixel coordinates (i, j) [..., 2] at which the ground points (lat, lon in degrees) appear in a
+    form_cphd image (range-Doppler projection onto its plane, layover included). height: the points' height above the
+    WGS-84 ellipsoid in m, a number or an array; None: the points of the image plane at that latitude and longitude, so
+    that locate(out, *geolocate(out, i, j)[:2]) is (i, j)."""
     from .io import geodetic_to_ecf, ecf_to_local
     c, grid, ant = _plane(out)
+    if height is None:                                  # where the ellipsoid's normal at (lat, lon) meets the plane
+        lat, lon = np.broadcast_arrays(np.asarray(lat, np.float64), np.asarray(lon, np.float64))
+        a, b = (ecf_to_local(geodetic_to_ecf(lat, lon, np.full(lat.shape, h)), out['meta']) - c for h in (0.0, 1e3))
+        n = np.cross(grid['e1'], grid['e2'])
+        return project(a - (a @ n / ((b - a) @ n))[..., None] * (b - a), ant, **grid)
     lat, lon, h = np.broadcast_arrays(*(np.asarray(v, np.float64) for v in (lat, lon, height)))
     return project(ecf_to_local(geodetic_to_ecf(lat, lon, h), out['meta']) - c, ant, **grid)
 

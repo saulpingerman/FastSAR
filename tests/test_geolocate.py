@@ -213,6 +213,24 @@ def test_the_aperture_formed_is_the_one_used():
         np.testing.assert_allclose(products.locate(out, *llh), np.stack([i, j], -1), atol=1e-4)
 
 
+@pytest.mark.parametrize('graze', [20.0, 50.0, 80.0])
+def test_locate_without_a_height_undoes_geolocate(graze):
+    """locate(out, lat, lon) takes the image plane's point at that latitude and longitude, whatever the scene's height (1,100 m here) and
+    on a slant plane too; a height given is the ellipsoid's, as geolocate returns it. (Through 0.5 the default was a height of 0 m.)"""
+    out = scene(graze)
+    i, j = lattice(out)
+    tilted = dict(out, e2=np.cos(0.7) * out['e2'] + np.sin(0.7) * np.array([0.0, 0.0, 1.0]), plane='slant')    # another plane through e1
+    tilted['origin'] = -400 * out['spx'] * out['e1'] - 300 * out['spy'] * tilted['e2']
+    for o in (out, tilted):
+        lat, lon, h = products.geolocate(o, i, j)
+        assert np.abs(products.locate(o, lat, lon) - np.stack([i, j], -1)).max() < 1e-4
+        assert np.abs(products.locate(o, lat, lon, height=None) - products.locate(o, lat, lon, h)).max() < 1e-4
+        assert products.locate(o, float(lat[2, 3]), float(lon[2, 3])).shape == (2,)
+    lat, lon, h = products.geolocate(out, 400.0, 300.0)
+    off = (products.locate(out, lat, lon, 0.0) - [400.0, 300.0]) * out['spx']         # the ellipsoid under a scene at 1,100 m
+    assert np.hypot(*off) == pytest.approx(H0 * np.tan(np.radians(graze)), rel=0.05)
+
+
 def test_look_factors():
     """Data multilooked by many looks: the factors given are used; without them, a warning where the shapes leave them open."""
     out = scene(nx=1037, ny=1037, n=101)

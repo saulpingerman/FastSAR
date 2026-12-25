@@ -35,6 +35,10 @@ Behavior that changes without a change of call (the
   corrects the wavefront curvature.
 - `stack.interferogram`'s `displacement_per_radian` is negative: the phase times it is motion toward the radar.
   Displacements computed with it since 0.3.0 have the wrong sign: multiply them by -1.
+- `products.locate(out, lat, lon)` without a height takes the point of the image plane at that latitude and longitude, so that
+  it undoes `geolocate(out, i, j)`. 0.5 took a point at 0 m on the ellipsoid, which appears about the scene's height times
+  the tangent of the grazing angle away (279 m on a squinted scene at 265 m); `height=0.0` still gives it. `stack.ground_grid((lat, lon), ...)` still
+  takes 0 m where the center has no height, now with a `FastSARWarning`: give `(lat, lon, height)`.
 - `meta['start']` of the raw readers is ISO 8601 UTC, as `read_cphd`'s, no longer `'<day> + <s> s'` or `'GPS <s> s'`.
 - `io.read_nisar` places each pulse's reference point at the beam's center (`doppler='auto'`); `doppler=None` keeps
   0.5's zero Doppler.

@@ -358,7 +358,8 @@ Warning classes ([versioning.md](versioning.md#warnings)); filter by class, sinc
   w1=5, w2=5)`, `pauli(hh, hv, vv, vh=None, ...)`.
 - `geolocate(out, i, j, height=None, iterations=10, tol=1e-4)`: latitude, longitude, ellipsoid height of pixels of
   a `form_cphd` output, on the image plane or on a surface (number or `dem(lat, lon)`).
-- `locate(out, lat, lon, height=0.0)`: fractional pixel coordinates [..., 2] of ground points.
+- `locate(out, lat, lon, height=None)`: fractional pixel coordinates [..., 2] of ground points at `height` above the
+  ellipsoid (a number or an array), or on the image plane (`None`), where it undoes `geolocate` without a height.
 - `geocode_image(out, data=None, *, spacing=None, crs=None, height=None, order=1, looks=None)`: data on a north-up map grid
   (default the scene's UTM zone) as `dict(data, transform, crs)`, the arguments of `write_geotiff`.
 - `read_dem(path, offset=0.0)`: a DEM GeoTIFF, or a list of tiles, as `dem(lat, lon)`; `offset` adds the geoid
@@ -382,7 +383,7 @@ Several collections of one scene ([stack.md](stack.md)). The functions work wher
 JAX) and return arrays of the same kind.
 
 - `ground_grid(center, extent, spacing, azimuth=0.0)`: an Earth-fixed ground grid, horizontal at `center`
-  (latitude, longitude, height): `dict(origin, e1, e2, spx, spy, shape, center, lat, lon, height, azimuth)`, ECEF.
+  (latitude, longitude, height; without the height 0 m, with a `FastSARWarning`): `dict(origin, e1, e2, spx, spy, shape, center, lat, lon, height, azimuth)`, ECEF.
   `as_grid(grid)`: the same from a dict under other names or from a product.
 - `register(products, reference=0, *, apply='fourier', max_shift=64, tiles=4, box=5, highpass=32.0,
   coherent=False, form=None)`: one translation per image against the reference; each product gets `registration`
