@@ -264,9 +264,9 @@ but for the changes of behavior that migrating.md lists.
   apart in height by up to 5 degrees at C band. Blocks now reach at most 300 m, 60 m of them in height. On grids of terrain at C band with posts of 10 to
   40 m, slopes up to 0.1 keep their bits; on slopes of 0.3 and 0.6 images change by -34 to -47 dB, and their worst phase error against
   `cpu` falls from between 1 and 3.5 degrees to about 0.5.
-- What this costs on scattered points: a million over 10 km take about 0.8 s on an RTX PRO 6000 where they took 0.5, and over 250 km at C band
-  about 5 s. A million over 240 km at L band with a troposphere, where almost every point takes a block of its own, need more than 14 GB of host
-  memory; form such lists in parts.
+- What this costs on scattered points: a million over 10 km take 0.8 to 0.9 s on an RTX PRO 6000 where they took 0.5, and over 250 km at
+  C band about 5 s. A million over 240 km at L band with a troposphere, where almost every point takes a block of its own, take 32 to
+  36 s, 6.5 GB on the device and 18 GB on the host; form such lists in parts.
 - `products.geolocate`, `locate` and `geocode_image` take the center of the aperture formed: after `form_cphd(aperture=)` they took
   that of all the pulses read, 0.6 to 1.1 m off along the track at 200 m of height off the image plane.
 - `products.geocode_image(looks=)`: the look factors of multilooked data. Taken from the shapes, as before, they can be wrong beyond
