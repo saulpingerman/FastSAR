@@ -54,6 +54,9 @@ Behavior that changes without a change of call (the
   `polarization='VH'` gives 0.5's.
 - The burst IDs of Sentinel-1 data from before 2017 (`meta['burst']['burst_id']`, `form_sentinel1`'s `burst_ids`) differ from 0.5's in more than a
   third of the bursts: 0.5 counted their ascending node 1 or 2 s late. `io.gps_seconds` raises `ValueError` before 2012-07-01.
+- `form_scansar` with a DEM: pixels where the DEM has no height are NaN, with a warning that counts them; 0.5 formed them at height 0,
+  kilometres from their place in high terrain. Over the sea, where many DEMs have no tile, give a function that returns
+  the sea's height there: `lambda lat, lon: np.nan_to_num(dem(lat, lon), nan=geoid)`.
 - Sentinel-1 EW bursts no longer warn with `ExperimentalWarning`: EW is supported in 1.0.
 - Sentinel-1 stripmap images lie about 1.1 m farther in slant range than 0.5's: `read_sentinel1` takes ESA's SWST
   bias out and adds the range calibration in stripmap as it does in IW and EW, which places them where ESA's current

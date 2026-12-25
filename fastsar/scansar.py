@@ -49,6 +49,7 @@ is refused (no ScanSAR kernel for it in this release): JAX's program takes about
 """
 import functools
 import os
+import threading
 import time
 
 import numpy as np
@@ -475,7 +476,8 @@ def _robust_quadratic(x, y, iterations=6):
 
 
 def _map_grid(xmin, ymax, sx, sy, rows, cols, inv, surface, step=16):
-    """The map pixels' centers on the surface, ECF: (center [3] float64, offsets [rows, cols, 3] float32 from it). The
+    """The map pixels' centers on the surface, ECF: (center [3] float64, offsets [rows, cols, 3] float32 from it, the
+    pixels [rows, cols] where the surface has no height (NaN), whose centers are taken on the ellipsoid). The
     projection's inverse on every step-th pixel, bilinear between (its curvature leaves centimeters at 16 pixels of
     50 m); the surface's heights at every pixel, in row blocks."""
     from scipy.ndimage import map_coordinates
@@ -485,7 +487,6 @@ def _map_grid(xmin, ymax, sx, sy, rows, cols, inv, surface, step=16):
     lon_c, lat_c = inv(X, Y)
     lon_c = np.unwrap(np.radians(lon_c), axis=1)
     lat_c = np.asarray(lat_c, np.float64)
-    import threading
     from concurrent.futures import ThreadPoolExecutor
     from .exact import _threads
     rr = np.interp(np.arange(rows), ri, np.arange(len(ri)))
@@ -493,6 +494,7 @@ def _map_grid(xmin, ymax, sx, sy, rows, cols, inv, surface, step=16):
     la, lo = np.radians(lat_c[len(ri) // 2, len(ci) // 2]), lon_c[len(ri) // 2, len(ci) // 2]
     center = io.geodetic_to_ecf(np.degrees(la), np.degrees(lo), 0.0)
     off = np.empty((rows, cols, 3), np.float32)
+    bare = np.zeros((rows, cols), bool)
     lock = threading.Lock()                        # the surface function is called one block at a time
 
     def rows_(r0, r1):
@@ -501,12 +503,13 @@ def _map_grid(xmin, ymax, sx, sy, rows, cols, inv, surface, step=16):
         lon = np.degrees(map_coordinates(lon_c, [g0, g1], order=1, mode='nearest'))
         lon = (lon + 180.0) % 360.0 - 180.0
         with lock:
-            h = surface(lat, lon)
-        off[r0:r1] = io.geodetic_to_ecf(lat, lon, np.broadcast_to(np.asarray(h, np.float64), lat.shape)) - center
+            h = np.broadcast_to(np.asarray(surface(lat, lon), np.float64), lat.shape)
+        bare[r0:r1] = ~np.isfinite(h)
+        off[r0:r1] = io.geodetic_to_ecf(lat, lon, np.where(bare[r0:r1], 0.0, h)) - center
     blk = max(1, min(-(-rows // (2 * _threads())), (1 << 21) // max(cols, 1)))
     with ThreadPoolExecutor(_threads()) as pool:
         list(pool.map(lambda r0: rows_(r0, min(rows, r0 + blk)), range(0, rows, blk)))
-    return center, off
+    return center, off, bare
 
 
 _ECF_SRC = r'''
@@ -523,11 +526,11 @@ class _GridRows:
     """_map_grid's values computed in bands of rows on worker threads while the bursts form: rows(r0, r1) waits until
     the map rows r0 to r1 are done (the bands it asks for go first). device: the bilinear step and the ECF on the
     CUDA device (CuPy; the offsets then on the device), else on the host as _map_grid; the surface's heights on the
-    host, one band at a time (the caller's function, as in _map_grid). close() stops the workers."""
+    host, one band at a time (the caller's function, as in _map_grid), and `bare`, the pixels without one. close() stops
+    the workers."""
 
     def __init__(self, xmin, ymax, sx, sy, rows, cols, inv, surface, device=False, reverse=False, workers=2, band=128,
                  step=16):
-        import threading
         self.rows_n, self.cols, self.device, self.band = rows, cols, device, band
         self.ri = np.unique(np.r_[np.arange(0, rows, step), rows - 1])
         self.ci = np.unique(np.r_[np.arange(0, cols, step), cols - 1])
@@ -540,6 +543,7 @@ class _GridRows:
         la, lo = np.radians(self.lat_c[len(self.ri) // 2, len(self.ci) // 2]), self.lon_c[len(self.ri) // 2, len(self.ci) // 2]
         self.center = io.geodetic_to_ecf(np.degrees(la), np.degrees(lo), 0.0)
         self.surface = surface
+        self.bare = np.zeros((rows, cols), bool)
         self.nb = -(-rows // band)
         self.order = list(range(self.nb))[::-1] if reverse else list(range(self.nb))
         self.done = np.zeros(self.nb, bool)
@@ -606,8 +610,9 @@ class _GridRows:
         if not self.device:
             lat, lon = self._latlon_host(r0, r1)
             with self.hlock:
-                h = self.surface(lat, lon)
-            self.off[r0:r1] = io.geodetic_to_ecf(lat, lon, np.broadcast_to(np.asarray(h, np.float64), lat.shape)) - self.center
+                h = np.broadcast_to(np.asarray(self.surface(lat, lon), np.float64), lat.shape)
+            self.bare[r0:r1] = ~np.isfinite(h)
+            self.off[r0:r1] = io.geodetic_to_ecf(lat, lon, np.where(self.bare[r0:r1], 0.0, h)) - self.center
             return
         import cupy as cp
         # bilinear between the coarse grid's points, as map_coordinates(order=1, mode='nearest')
@@ -629,6 +634,8 @@ class _GridRows:
         lat_h, lon_h = lat.get(), lon.get()
         with self.hlock:
             h = np.broadcast_to(np.asarray(self.surface(lat_h, lon_h), np.float64), lat_h.shape)
+        self.bare[r0:r1] = ~np.isfinite(h)
+        h = np.where(self.bare[r0:r1], 0.0, h)
         o = self.off[r0:r1]
         self.ecf(lat, lon, cp.asarray(h), *(float(v) for v in np.ravel(self.center)), o[..., 0], o[..., 1], o[..., 2])
         cp.cuda.get_current_stream().synchronize()
@@ -946,8 +953,9 @@ def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams
     for longitude and latitude, spacing then in degrees; other crs need rasterio). bounds: (xmin, ymin, xmax, ymax)
     in crs units, default the footprint of the bursts formed. height: the surface the pixels lie on, m above the
     WGS-84 ellipsoid: a number or a function dem(lat, lon) (products.read_dem); with a DEM the image is terrain
-    corrected. beams: the beams (scan numbers) to form, default all; bursts: the burst indices to form, default
-    all. range_looks: sub-bands of the chirp whose powers are summed (4 of PALSAR's 14 MHz give 43 m slant range
+    corrected. A pixel without a height (off the DEM, in a gap of it: over the sea many DEMs have no tile) is NaN, with a
+    FastSARWarning that counts them; a function that returns the sea's height where the DEM has none fills them.
+    beams: the beams (scan numbers) to form, default all; bursts: the burst indices to form, default all. range_looks: sub-bands of the chirp whose powers are summed (4 of PALSAR's 14 MHz give 43 m slant range
     resolution, about the along-track resolution of a burst). azimuth_fraction: the part of the PRF band of each
     burst that is used. squint: the sine of the beam center's angle from the zero-Doppler plane, one number or
     {beam: number} (PALSAR is yaw steered: 0). antenna_length: m, default by collector (PALSAR 8.9). flatten: divide
@@ -958,8 +966,8 @@ def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams
     called with (bursts done, bursts) after each burst.
 
     -> dict(data [rows, cols] float32 (amplitude: the square root of the multilooked power; NaN where no burst
-    looks; row 0 north), transform (affine: rasterio's Affine, or its six coefficients without rasterio; pixel
-    corners), crs, looks [rows, cols] float32 (the sum of the pattern weights of the looks), beam [rows, cols] int8
+    looks or the surface has no height; row 0 north), transform (affine: rasterio's Affine, or its six coefficients
+    without rasterio; pixel corners), crs, looks [rows, cols] float32 (the sum of the pattern weights of the looks), beam [rows, cols] int8
     (the beam with the largest weight, 0 none), profiles ({beam: dict(range, db, fit, offset)}), bursts (the entries
     formed, each with seconds and pixels), notes, meta (collector, scene, polarization, wavelength), timing (seconds:
     read (waiting for the reader), grid, profiles, kernel, accumulate, combine, total) and backend (the one that
@@ -1011,10 +1019,6 @@ def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams
     sq = (lambda b: float(squint.get(b, 0.0))) if isinstance(squint, dict) else (lambda b: float(squint))
     hfun = height if callable(height) else (lambda la, lo: np.full(np.shape(la), float(height)))
 
-    def surface(lat, lon):
-        h = np.asarray(hfun(lat, lon), np.float64)
-        return np.where(np.isfinite(h), h, 0.0)
-
     def corners_of(meta, margin=1.05):
         """Map coordinates of the corners of a burst's footprint: the near and far range at the azimuth limits."""
         (rn, rf), (ul, uh) = footprint(meta, lam, azimuth_fraction, sq(meta['burst']['beam']))
@@ -1061,14 +1065,14 @@ def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams
         on_dev = (12 + 12 * len(used)) * rows * cols < 0.5 * xp.cuda.Device().mem_info[0]
     grid = None
     if backend == 'cpu':
-        gcen, goff = _map_grid(xmin, ymax, sx, sy, rows, cols, inv, surface)
+        gcen, goff, bare = _map_grid(xmin, ymax, sx, sy, rows, cols, inv, hfun)
     else:
         # on a device the map rows are computed while the bursts form, in the order of the track (row 0 is north)
         lat_ends = io.ecf_to_geodetic(io.local_to_ecf(np.asarray(meta0['tx'])[[0, -1]], meta0))[0]
         from .exact import _threads
-        grid = _GridRows(xmin, ymax, sx, sy, rows, cols, inv, surface, device=on_dev,
+        grid = _GridRows(xmin, ymax, sx, sy, rows, cols, inv, hfun, device=on_dev,
                          reverse=bool(np.ravel(lat_ends)[1] > np.ravel(lat_ends)[0]), workers=2 if on_dev else min(4, _threads()))
-        gcen, goff = grid.center, grid.off
+        gcen, goff, bare = grid.center, grid.off, grid.bare
     timing['grid'] = time.perf_counter() - t0
     goff_d = goff if on_dev else None
     acc = xp if backend == 'cuda' and on_dev else np
@@ -1085,6 +1089,7 @@ def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams
     uhalf = {}
     ta, tb = _tiles(sx, sy)
     guard = 2.0 * C / (2.0 * K0 * col0['df']) * range_looks          # two range cells of a look inside the window
+    bare_seen, bare_lock = np.zeros((rows, cols), bool), threading.Lock()     # pixels some burst looks at that have no height
 
     def prepare(b, col, meta, dx, src):
         """A burst's footprint on the map: the blocks of ta x tb pixels that hold a pixel inside it, their centers
@@ -1119,6 +1124,13 @@ def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams
         keep = (r > rn + guard) & (r < rf - guard) & (u >= ul) & (u <= uh)
         keep[n0:] = False
         keep[:, n1:] = False
+        gone = bare[i0:i1, j0:j1]
+        if gone.any():                                    # pixels without a height: no place on the ground, no value
+            gone = dx.asarray(gone)
+            seen = keep[:n0, :n1] & gone
+            with bare_lock:
+                bare_seen[i0:i1, j0:j1] |= seen if dx is np else seen.get()
+            keep[:n0, :n1] &= ~gone
         nt1 = m1 // tb
         tile = lambda z: z.reshape((m0 // ta, ta, nt1, tb) + z.shape[2:]).swapaxes(1, 2).reshape((-1, 256) + z.shape[2:])
         kb = tile(keep)
@@ -1254,6 +1266,10 @@ def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams
             profiles[k]['offset'] = offsets[k]        # dB above its (leveled) neighbour before leveling
     for k0, k1 in unleveled:
         notes.append(f'beams {k0} and {k1} do not overlap on the map: not leveled')
+    if bare_seen.any():
+        from .products import _nan_note
+        notes.append(f'form_scansar: {_nan_note(rows * cols, int(np.count_nonzero(bare_seen)), 0)}')
+        _warnings.warn(notes[-1])
     return _finish(data, looks, beam, profiles, flatten, notes, sx, sy, xmin, ymax, crs, done, meta0, lam, La, timing, t_comb,
                    t_start, backend)
 

@@ -200,6 +200,9 @@ unchanged.
 - The polarization of a CPHD channel is that of the `Channel/Parameters` block with its identifier. It was taken by the block's position, so that
   a file with its blocks in another order than its channels gave the wrong polarization in `meta` and in the SICD, and
   `channel='VV'` read the other channel. No such file is known.
+- `form_scansar(height=dem)` formed the pixels without a height, off the DEM or in a gap of it, at height 0 and did not say so: with one
+  tile of a DEM missing over ground 1,000 to 1,600 m high, that part of a PALSAR WB1 image lay 1.7 to 3 km from its place. They are NaN, with
+  a warning that counts them. A function that returns the sea's height where the DEM has none keeps the sea.
 - The filter taps and the quick look's tables that `cuda` keeps between calls are kept per device: on a second GPU of the process they
   were the first one's arrays.
 - `ImageFormer` on `cuda` where the GPU holds the history but no block of the upload beside it (2.5 to 2.9 GB free for a history of

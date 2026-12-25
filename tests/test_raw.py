@@ -678,6 +678,32 @@ def test_form_scansar(scansar):
     assert not np.isfinite(w).any() or np.nanmax(w) ** 2 < 1e-2 * pk[3]
 
 
+@pytest.mark.parametrize('backend', ['cpu', 'jax', pytest.param('cuda', marks=pytest.mark.cuda)])
+def test_form_scansar_off_the_dem(scansar, backend, request):
+    """A DEM with a gap, and one that ends inside the map: the pixels without a height are NaN and counted in a warning, the
+    others those of the whole surface, and a surface that covers the map says nothing."""
+    import warnings
+    if backend == 'jax':
+        request.getfixturevalue('jax_cpu')
+    sx, sy = 25.0 / (111320.0 * np.cos(np.radians(lat0))), 25.0 / 111132.0
+    la, lo = np.median(scansar['truth'][0]), np.median(scansar['truth'][1])
+    kw = dict(spacing=(sx, sy), crs='EPSG:4326', bounds=(lo - 60 * sx, la - 50 * sy, lo + 60 * sx, la + 50 * sy), backend=backend, flatten=False)
+    flat = lambda lat, lon: np.full(np.shape(lat), h0)
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', fastsar.FastSARWarning)
+        whole = fastsar.form_scansar(scansar['dir'], height=flat, **kw)
+    T, seen = tuple(whole['transform'])[:6], np.isfinite(whole['data'])
+    lon, lat = np.meshgrid(T[2] + (np.arange(seen.shape[1]) + 0.5) * T[0], T[5] + (np.arange(seen.shape[0]) + 0.5) * T[4])
+    for gone in (np.hypot((lon - lo) / sx + 10, (lat - la) / sy) < 15.3, lon > lo + 20.3 * sx):
+        hole = lambda la_, lo_: np.where(np.hypot((lo_ - lo) / sx + 10, (la_ - la) / sy) < 15.3, np.nan, h0) if gone[50, 50] else np.where(
+            lo_ > lo + 20.3 * sx, np.nan, h0)
+        with pytest.warns(fastsar.FastSARWarning, match=f'{int((gone & seen).sum())} of {gone.size} points have no position on the surface given'):
+            out = fastsar.form_scansar(scansar['dir'], height=hole, **kw)
+        assert np.array_equal(np.isfinite(out['data']), seen & ~gone) and not out['looks'][gone].any() and not out['beam'][gone].any()
+        assert np.allclose(out['data'][seen & ~gone], whole['data'][seen & ~gone], rtol=2e-3, atol=1e-3 * np.nanmax(whole['data']))
+        assert any('form_scansar' in n and 'no height' in n for n in out['notes'])
+
+
 def _beam_sums(rows=240, cols=250, beams=(1, 2, 3), seed=3):
     """Sums of looks for three beams side by side, each over 100 columns and overlapping its neighbour by 30: pattern
     weights from 0 to 2 (some under the floor), powers with a range profile, a level per beam and speckle, slant

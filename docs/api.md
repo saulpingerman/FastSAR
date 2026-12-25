@@ -82,7 +82,8 @@ experimental warn on first use ([below](#experimental)). The calls of 0.4 that 0
   or WB2, level 1.0) on a north-up map grid ([real-data.md](real-data.md#alos-palsar-scansar)): each burst formed
   by `backproject` on the map pixels of its footprint, at `height` (a number, or a DEM function: the image is
   then terrain corrected), the looks of a beam combined with the azimuth antenna pattern and the beams joined.
-  `troposphere`: the reader's (`io.read_palsar`). Returns `data` (amplitude, NaN where no burst looks),
+  `troposphere`: the reader's (`io.read_palsar`). Pixels where the DEM has no height are NaN, counted in a
+  `FastSARWarning`. Returns `data` (amplitude, NaN there and where no burst looks),
   `transform`, `crs` (the arguments of `products.write_geotiff`), `looks`, `beam`, `profiles` (each beam's fitted
   range profile, leveling and measured azimuth beam center), `bursts`, `notes`, `meta`, `timing` (seconds: `read`
   waiting for the reader, `grid`, `profiles`, `kernel`, `accumulate`, `combine`, `total`) and `backend`.
