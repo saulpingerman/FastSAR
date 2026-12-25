@@ -588,9 +588,10 @@ ALPSRP255300680 (FBD, 2010-11-09).
 
 `carrier_notch=True` sets the frequencies within 0.15 MHz of the carrier to zero, 2% of FBD's band:
 
+<!-- snippet: palsar -->
 ```python
-out = fastsar.form_cphd(directory, reader_options=dict(carrier_notch=True))
-scene = fastsar.form_scansar(directory, carrier_notch=True)
+out = fastsar.form_cphd('ALPSRP241880680-L1.0', reader_options=dict(carrier_notch=True))
+scene = fastsar.form_scansar('ALPSRS210882900-L1.0', carrier_notch=True)
 ```
 
 It raises the median coherence with JAXA's image on ALPSRP241880680 from 0.827 to 0.933 in HH and from 0.664 to 0.823
