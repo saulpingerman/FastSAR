@@ -12,11 +12,20 @@ was published on PyPI.
 - [platforms.md](docs/platforms.md#threads-and-processes) says which objects threads may share, and that worker processes
   are started with `spawn`: a process forked after a call of FastSAR that starts threads, a read or a remap among them,
   can hang at its first call.
+- An image that needs more than the machine's memory is refused with a `MemoryError` before any work, with both numbers, in
+  `form_image`, the formers and `patches.form_mosaic`: the process was killed when the memory ran out. One that needs more than is
+  free warns with a `MemoryWarning`.
+- Two warnings (`FastSARWarning`): a `form_cphd` or `process_cphd` grid that misses the scene, whose image is all zero, and
+  frequencies under 1 MHz, which are GHz given for Hz.
+- Notes: `form_cphd(spacing=)` coarser than the band allows says that the image is aliased, as `process_cphd` does, and
+  `process_cphd` says why an autofocus was not applied.
 - Three warnings (`FastSARWarning`) where a call gave a poorer image in silence: `rwin=` with `compressed=True` in the omega-k,
   range-Doppler, orbit, burst and patch focusers, which do not apply it; polar format on a pulse train with more than 5% of
   its slots empty or with unevenly spaced pulses, where its error passes -32 dB; and a factorized image on a grid deeper
   than c / (2 df), which shows ghosts (exact backprojection refuses such a grid), or a polar-format one, which can show a
   scatterer one period from its place and not at it. Each says what to do. No image changes.
+- Documentation: [processing-chain.md](docs/processing-chain.md#2-form) says which way the image's axes point for a radar that looks
+  left and one that looks right, and shows how to crop at a latitude and longitude and to form a large scene in parts.
 - api.md gives the unit and the frame of every entry of the results and of the readers' `meta`
   ([Units and frames of the results](docs/api.md#units-and-frames-of-the-results)).
 - `stripmap.focus_orbit`: omega-k or the range-Doppler algorithm for a stripmap collected along an orbit, from
@@ -66,6 +75,17 @@ was published on PyPI.
 
 ### Changed
 
+- `patches.form_mosaic` and `patches.form_stripmap` take `backend='auto'` by default, as the other formers; it was `'cpu'`.
+- `process_cphd` raises a `ValueError` for an `output` named as a GeoTIFF or a picture (`.tif`, `.tiff`, `.png`, `.jpg`, `.jpeg`), as
+  `quicklook` does for a name it cannot write; it wrote a NITF file under that name.
+- `sentinel1.beam_gain` and `sentinel1.range_gain` name their argument `polarization`, as the rest of the API does; `polarisation=`
+  raises a `TypeError`.
+- `process_cphd(autofocus='auto')` is the default and means what `None` meant, `'quadratic'`; `None` raises a `ValueError`, since in the
+  product `autofocus` `None` says that none was applied. `form_cphd(autofocus=)` takes `True` or `False` (or 1 and 0): `'none'`
+  ran the autofocus.
+- `window=` of `form_image`, `ImageFormer`, `ExactFormer`, `backproject`, `form_cphd` and `form_scansar` takes `True` or `False`
+  (or 1 and 0); anything else is a `TypeError`. A name counted as `True`, so that `window='uniform'` or `'none'` gave the Taylor window
+  in silence.
 - `form_image(algorithm='pfa')` returns pixels far larger than 0.5's: 84,000 to 905,000 times on three spaceborne
   spotlights, 276 to 1,341 times on small simulated scenes (the factor follows the collection, the grid's size and
   spacing and `pfa_guard`). It now has backprojection's scale. To keep a threshold set on the old pixels, multiply it
@@ -182,6 +202,22 @@ unchanged.
   ground point's, of the first pass less the second's, where it was the height times one factor (0.002 rad rms stays on the same
   hills, and 0.008 on a slope of 0.05 where 0.6 stayed). Pixels without a ground point
   are 0, with a warning that counts them.
+- `python -m fastsar.doctor --install` on a machine whose GPU is hidden (`CUDA_VISIBLE_DEVICES=`) under a CUDA 13 driver would have
+  installed `cupy-cuda13x` beside FastSAR's `cupy-cuda12x`, which cannot share an environment. The doctor now says that the GPU is
+  hidden.
+- Messages that name the mistake: `sim.simulate` without finufft, `products.write_sicd` given a bare array or its arguments in the
+  other order, and `products.multilook` with fewer than one look or more looks than pixels (which returned an empty image).
+- Documentation: getting-started.md and `examples/form_umbra.py` form an Umbra image with `troposphere=False`, which puts it on the
+  pixels of Umbra's SICD as they say. They took the default, which removes the troposphere's delay that Umbra's images keep, 10 to
+  12 pixels nearer the radar on three 2023 collections.
+- `products.locate(out, lat, lon)` without a height takes the image plane's point at that latitude and longitude and undoes
+  `geolocate`; it took a height of 0 m above the ellipsoid, 279 m off on an Umbra scene at 265 m. A center without a height in
+  `stack.ground_grid` still lies at 0 m, and a `FastSARWarning` now says so.
+- `quality.point_target` on an unweighted image, such as the default SICD of `process_cphd`: a point under about 45 dB over its
+  clutter came out up to five times too narrow in range (11 of the 40 brightest returns of a Capella spotlight seen broadside, 37 of
+  40 of a squinted Umbra one), with a peak up to 3 dB off, because the measure took the clutter's least energy for the edge of the
+  band, row by row. The edge is now one line through all rows. A lone unweighted point sampled at 0.96 of its band is within 1% of
+  its true widths and peak, where it was up to 10% off; a lone Taylor-weighted one measures as before, bit for bit.
 - The filter taps and the quick look's tables that `cuda` keeps between calls are kept per device: on a second GPU of the process they
   were the first one's arrays.
 - `ImageFormer` on `cuda` where the GPU holds the history but no block of the upload beside it (2.5 to 2.9 GB free for a history of

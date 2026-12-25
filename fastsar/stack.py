@@ -17,7 +17,7 @@ spacing and the azimuth of e2; as_grid takes that dict, the same things under ot
 form_cphd or process_cphd (the same pixels as that product). form_cphd(grid=) and process_cphd(grid=) form a
 collection directly on the grid, in the collection's own local frame. The plane is flat: a distance d from the
 center it stands d^2 / (2 R) above the surface of the center's height (0.7 m at 3 km, 8 m at 10 km, 71 m at 30
-km), and ground at the center's height there appears displaced toward the radar by that height over the tangent
+km), and ground at the center's height there appears displaced toward the radar by that height times the tangent
 of the grazing angle, differently for each look direction. Over tens of kilometers a stack is therefore better
 cut into grids of a few kilometers each.
 
@@ -81,11 +81,17 @@ def _pair(v, name):
     return float(a[0]), float(a[-1])
 
 
+def _no_height(give):
+    _warnings.warn('no height given, so the grid lies on the WGS-84 ellipsoid (0 m), and a scene at another height appears '
+                   'displaced on it by about the difference times the tangent of the grazing angle. Give '
+                   f'{give}, in meters above the ellipsoid (products.geolocate gives the height of a form_cphd image)')
+
+
 def ground_grid(center, extent, spacing, azimuth=0.0):
     """An Earth-fixed ground grid, horizontal at its center.
 
-    center: (latitude, longitude) or (latitude, longitude, height): degrees, and meters above the WGS-84 ellipsoid
-    (default 0). extent: the sides in meters along e1 and e2 (one number: a square). spacing: the pixel spacings
+    center: (latitude, longitude, height): degrees, and meters above the WGS-84 ellipsoid; without the height the
+    grid lies on the ellipsoid (0 m), with a FastSARWarning. extent: the sides in meters along e1 and e2 (one number: a square). spacing: the pixel spacings
     in meters along e1 and e2 (one number: square pixels). azimuth: of e2, degrees clockwise from north; e1 = e2 x
     up, 90 degrees clockwise of it (azimuth 0: e2 north, e1 east; a radar looking along e2 has its shadows down
     the rows of the display, sidd.shadows_down).
@@ -98,6 +104,8 @@ def ground_grid(center, extent, spacing, azimuth=0.0):
     if c.size not in (2, 3) or not np.all(np.isfinite(c)) or abs(c[0]) > 90:
         raise ValueError(f'center must be (latitude, longitude[, height]) in degrees and meters, got {center!r}')
     lat, lon, h = float(c[0]), float(c[1]), float(c[2]) if c.size == 3 else 0.0
+    if c.size == 2:
+        _no_height('center=(latitude, longitude, height)')
     (L1, L2), (spx, spy) = _pair(extent, 'extent'), _pair(spacing, 'spacing')
     east, north, up = _enu(lat, lon)
     a = np.radians(float(azimuth))
@@ -149,6 +157,8 @@ def as_grid(grid):
             if 'center' in g:
                 cen = np.ravel(np.asarray(g['center'], np.float64))
             elif 'lat' in g and 'lon' in g:
+                if g.get('height') is None:
+                    g.pop('height', None), _no_height('height')
                 cen = np.ravel(io.geodetic_to_ecf(float(g['lat']), float(g['lon']), float(g.get('height', 0.0))))
             else:
                 raise ValueError('grid: give origin (ECEF of pixel (0, 0)), center (ECEF), or lat and lon')

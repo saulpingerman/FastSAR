@@ -8,7 +8,8 @@ longitude of pixels, map-projected GeoTIFF and SICD output.
 
     out = fastsar.form_cphd('scene_CPHD.cphd')                # from form_cphd's output:
     lat, lon, h = products.geolocate(out, i, j, height=0.0)   # where pixels (i, j) are on the ground
-    i, j = products.locate(out, lat, lon, h)                  # and where ground points appear in the image
+    i, j = products.locate(out, lat, lon, h)                  # and where ground points appear in the image (h: m above
+                                                              # the ellipsoid; without it, points of the image plane)
     products.write_geotiff('pow.tif', **products.geocode_image(out, products.multilook(out['image'], 2, 2)))
     products.write_sicd('out.nitf', out)                      # complex image with its geometry
     dem = products.read_dem('dem.tif', offset=geoid)          # terrain for geolocate and geocode_image (height=dem)
@@ -39,6 +40,11 @@ __all__ = ['multilook', 'interferogram', 'coherence', 'pauli', 'to_db', 'project
 
 def multilook(img, la=1, lr=1):
     """Power |img|^2 averaged over la x lr pixel boxes (axis 0, axis 1) and decimated by them."""
+    n = np.shape(img)
+    if len(n) != 2 or not all(np.ndim(v) == 0 and v == int(v) and 1 <= v <= m for v, m in zip((la, lr), n)):
+        raise ValueError(f'multilook: la and lr must be whole numbers of looks from 1 to the pixels of their axis, got {la!r} and '
+                         f'{lr!r} for an image {n}')
+    la, lr = int(la), int(lr)
     p = np.abs(np.asarray(img)) ** 2
     nx, ny = (p.shape[0] // la) * la, (p.shape[1] // lr) * lr
     return p[:nx, :ny].reshape(nx // la, la, ny // lr, lr).mean((1, 3))
@@ -305,6 +311,9 @@ def sicd_meta(out):
     from .io import local_to_ecf
     from . import _sicdxml
     from . import __version__
+    if not isinstance(out, dict):
+        raise TypeError(f'a SICD needs the product dict of form_cphd or process_cphd, with its grid and geometry, not {type(out).__name__}: '
+                        'write_sicd(path, out), or write_sicd(path, image, template) for an array on the grid of a template SICD')
     C = 299792458.0
     meta = out['meta']
     from ._xp import host
@@ -467,12 +476,18 @@ def _height(height, lat, lon):
     return np.broadcast_to(height(lat, lon) if callable(height) else height, np.shape(lat)).astype(np.float64)
 
 
-def locate(out, lat, lon, height=0.0):
-    """Fractional pixel coordinates (i, j) [..., 2] at which the ground points (lat, lon in degrees, height above
-    the WGS-84 ellipsoid in m) appear in a form_cphd image (range-Doppler projection onto its plane, layover
-    included)."""
+def locate(out, lat, lon, height=None):
+    """Fractional pixel coordinates (i, j) [..., 2] at which the ground points (lat, lon in degrees) appear in a
+    form_cphd image (range-Doppler projection onto its plane, layover included). height: the points' height above the
+    WGS-84 ellipsoid in m, a number or an array; None: the points of the image plane at that latitude and longitude, so
+    that locate(out, *geolocate(out, i, j)[:2]) is (i, j)."""
     from .io import geodetic_to_ecf, ecf_to_local
     c, grid, ant = _plane(out)
+    if height is None:                                  # where the ellipsoid's normal at (lat, lon) meets the plane
+        lat, lon = np.broadcast_arrays(np.asarray(lat, np.float64), np.asarray(lon, np.float64))
+        a, b = (ecf_to_local(geodetic_to_ecf(lat, lon, np.full(lat.shape, h)), out['meta']) - c for h in (0.0, 1e3))
+        n = np.cross(grid['e1'], grid['e2'])
+        return project(a - (a @ n / ((b - a) @ n))[..., None] * (b - a), ant, **grid)
     lat, lon, h = np.broadcast_arrays(*(np.asarray(v, np.float64) for v in (lat, lon, height)))
     return project(ecf_to_local(geodetic_to_ecf(lat, lon, h), out['meta']) - c, ant, **grid)
 

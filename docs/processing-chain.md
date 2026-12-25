@@ -33,6 +33,50 @@ lies at `origin + i*spx*e1 + j*spy*e2` in `read_cphd`'s local frame. Pixels beyo
 samples hold (one period c / (2 df) about each pulse's reference point) are zero, and a note says how much of the
 grid that is ([real-data.md](real-data.md#reading-cphd)).
 
+`e1` is the direction of flight and `e2` points 90 degrees to its left, so that `e1` x `e2` is up on every image. For a
+radar that looks left `e2` points away from it, and pixels of higher j are farther; for one that looks right `e2` points
+toward it, and they are nearer. With `axes='los'` (a spotlight), and in the products that `process_cphd` and `quicklook`
+make of a spotlight, `e2` is the line of sight on the ground, away from the radar whichever side it looks to.
+
+### A crop at a latitude and longitude
+
+A grid about the place, formed directly. The height matters: ground h meters off the grid's plane appears displaced by
+about h times the tangent of the grazing angle. It is that of a DEM there, or of an image of the scene.
+
+```python
+from fastsar import products, stack
+out = fastsar.form_cphd('scene_CPHD.cphd')                               # any image of the scene, for its height
+h = products.geolocate(out, 0, 0)[2]                                     # meters above the ellipsoid; or dem(lat, lon)
+grid = stack.ground_grid((46.9043, -96.8288, h), extent=50.0, spacing=0.5)      # 50 m square, e1 east and e2 north
+crop = fastsar.form_cphd('scene_CPHD.cphd', grid=grid)
+i, j = products.locate(crop, 46.9043, -96.8288)                          # the place in it: the middle
+```
+
+`products.locate(out, lat, lon, h)` finds the same place in an image already formed, to cut the crop from it.
+
+### A large scene in parts
+
+An image needs 8 bytes a pixel of host memory. One that does not fit is formed on parts of its grid, one at a time, into
+a file:
+
+```python
+whole = stack.ground_grid((46.9043, -96.8288, h), extent=80.0, spacing=0.5)
+scene = np.lib.format.open_memmap('scene.npy', 'w+', np.complex64, whole['shape'])
+axes = {k: whole[k] for k in ('e1', 'e2', 'spx', 'spy')}
+rows, cols = (np.linspace(0, n, 3).astype(int) for n in whole['shape'])          # two parts a side
+pulses = 'auto'
+for i0, i1 in zip(rows, rows[1:]):
+    for j0, j1 in zip(cols, cols[1:]):
+        origin = whole['origin'] + i0 * whole['spx'] * whole['e1'] + j0 * whole['spy'] * whole['e2']
+        part = fastsar.form_cphd('scene_CPHD.cphd', aperture=pulses,
+                                 grid=dict(axes, origin=origin, shape=(i1 - i0, j1 - j0)))
+        scene[i0:i1, j0:j1] = part['image']
+        pulses = part['pulses']                                          # the first part's aperture for all of them
+```
+
+The parts join without a step in phase or place, to the former's accuracy. Every part reads the file again. A moving beam
+takes no `aperture=` in pulses: leave it out.
+
 Lower-level calls:
 
 <!-- snippet: sicd-pixels -->
@@ -77,7 +121,7 @@ rgb = products.pauli(hh, hv, vv)                          # quad polarization on
 lat, lon, h = products.geolocate(out, i, j)                 # pixel (i, j) on the image plane
 dem = products.read_dem('dem.tif', offset=geoid)            # DEM GeoTIFF -> dem(lat, lon); geoid height in m
 lat, lon, h = products.geolocate(out, i, j, height=dem)     # the terrain point imaged at (i, j)
-ij = products.locate(out, lat, lon, h)                      # inverse: fractional (i, j) [..., 2]
+ij = products.locate(out, lat, lon, h)                      # inverse: fractional (i, j) [..., 2]; no h: on the plane
 geo = products.geocode_image(out, products.multilook(out['image'], 2, 2), height=dem)   # north up, UTM
 ```
 

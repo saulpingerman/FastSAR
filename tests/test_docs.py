@@ -148,6 +148,80 @@ def test_page(page, files, tmp_path, monkeypatch, jax_cpu):
         print(f'\n  {where}' + (f' [{name}]' if name else '') + f': {time.perf_counter() - t:.1f} s', end='')
 
 
+def test_umbra_image_lands_on_the_vendors_pixels(tmp_path, monkeypatch):
+    """getting-started.md's call and examples/form_umbra.py on a file that states a troposphere delay which its vendor's image keeps, as
+    Umbra's do: the image lies on the vendor's pixels. (Both removed the delay: 3.6 m of slant range here, an image that matches nowhere.)"""
+    import subprocess
+    from fastsar import sim
+    pytest.importorskip('finufft')
+    rng, tropo = np.random.default_rng(3), 24e-9
+    enu, amp = docs_data._targets(rng)
+    col = sim.make_collect(res=docs_data.RES, scene=docs_data.SCENE, r0=6e3, graze_deg=35.0)
+    S = sim.simulate(col, enu, amp) * np.exp(-2j * np.pi * tropo * (col.fmin + col.df * np.arange(col.K)))
+    monkeypatch.chdir(tmp_path)
+    sim.write_cphd('umbra_CPHD.cphd', col, S.astype(np.complex64), docs_data.LAT, docs_data.LON, height=docs_data.H0, scene=90.0, tropo=tropo)
+    fastsar.process_cphd('umbra_CPHD.cphd', 'umbra_SICD.nitf', plane='slant', autofocus=False, troposphere=False, backend='cpu')
+    vendor = np.abs(fastsar.io.read_sicd('umbra_SICD.nitf')[0]).astype(np.float64)
+    code, = [c for _, name, c in ALL[os.path.join('docs', 'getting-started.md')] if name == 'umbra']
+    ns = dict(fastsar=fastsar)
+    exec(compile(code.splitlines()[-1], 'getting-started.md', 'exec'), ns)
+    page = float(np.corrcoef(np.abs(ns['img']).T.ravel(), vendor.ravel())[0, 1])
+    r = subprocess.run([sys.executable, os.path.join(ROOT, 'examples', 'form_umbra.py'), 'umbra_CPHD.cphd', 'umbra_SICD.nitf', 'out', '--backend', 'cpu'],
+                       env=dict(os.environ, PYTHONPATH=os.pathsep.join([ROOT, os.environ.get('PYTHONPATH', '')])), capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[-3000:]
+    script = float(re.search(r'correlation with the vendor image: (-?[\d.]+)', r.stdout).group(1))
+    print(f"\n  amplitude correlation with the vendor's image: the page's call {page:.3f}, the example {script:.3f}")
+    assert page > 0.8 and script > 0.8
+
+
+def test_a_crop_and_a_scene_in_parts(files, tmp_path, monkeypatch):
+    """processing-chain.md's two how-tos: the crop has the target of the place in its middle, and the parts join to the image of the whole
+    grid within the former's accuracy, without a step of phase between them."""
+    from fastsar import stack
+    shutil.copy(files['scene_CPHD.cphd'], tmp_path)
+    monkeypatch.chdir(tmp_path)
+    chain = [c for _, _, c in ALL[os.path.join('docs', 'processing-chain.md')]]
+    crop, = [c for c in chain if 'crop = ' in c]
+    parts, = [c for c in chain if 'open_memmap' in c]
+    ns = dict(np=np, fastsar=fastsar)
+    exec(compile(crop, 'the crop', 'exec'), ns)
+    a = np.abs(ns['crop']['image'])
+    peak = np.unravel_index(np.argmax(a), a.shape)                                     # (docs_data's middle target, 100 m^2)
+    assert abs(ns['h'] - docs_data.H0) < 0.01 and np.hypot(peak[0] - ns['i'], peak[1] - ns['j']) < 1.5, (peak, ns['i'], ns['j'])
+    exec(compile(parts, 'the parts', 'exec'), ns)
+    got, whole = np.load('scene.npy'), fastsar.form_cphd('scene_CPHD.cphd', grid=ns['whole'], aperture=ns['pulses'], backend='cpu')['image']
+    err = 10 * np.log10(np.sum(np.abs(got - whole) ** 2) / np.sum(np.abs(whole) ** 2))
+    (r, _), (c, _) = [(n[1], n[2]) for n in (ns['rows'], ns['cols'])]
+    steps = [np.angle(np.vdot(whole[s], got[s])) for s in (np.s_[:r, :c], np.s_[r:, :c], np.s_[:r, c:], np.s_[r:, c:])]
+    print(f'\n  four parts against the whole: {err:.1f} dB, phases {np.round(steps, 4)} rad')
+    assert err < -38 and np.ptp(steps) < 0.01
+
+
+@pytest.mark.parametrize('side', ['left', 'right'])
+def test_the_axes_are_as_the_pages_say(side, tmp_path):
+    """e1 is the direction of flight and e2 its left, away from a radar that looks left and toward one that looks right; axes='los' has e2
+    away from the radar on either side; the local frame's y points away from it, and its x along the flight of the former alone."""
+    from fastsar import sim
+    col = sim.make_collect(res=0.5, scene=60.0, r0=5e3)
+    if side == 'left':                                                                  # the same track flown the other way
+        col = sim.Collect(col.fmin, col.df, col.K, col.ant[::-1].copy(), col.res)
+    S = sim.simulate_brute(col, np.zeros((1, 3)), np.ones(1)).astype(np.complex64)
+    path = str(tmp_path / 'side.cphd')
+    sim.write_cphd(path, col, S, 40.0, -77.0, 300.0, heading=20.0, scene=40.0)
+    for axes in ('track', 'los'):
+        out = fastsar.form_cphd(path, axes=axes, backend='cpu')
+        tx = np.asarray(out['meta']['tx'])
+        flight, away = (tx[-1] - tx[0]) * [1, 1, 0], -tx[len(tx) // 2] * [1, 1, 0]
+        flight, away = flight / np.linalg.norm(flight), away / np.linalg.norm(away)
+        left = np.cross([0.0, 0.0, 1.0], flight)
+        assert np.cross(out['e1'], out['e2'])[2] == pytest.approx(1.0) and away[1] == pytest.approx(1.0, abs=1e-6)
+        assert flight[0] == pytest.approx(1.0 if side == 'left' else -1.0, abs=1e-3) and left @ away == pytest.approx(flight[0], abs=1e-3)
+        if axes == 'track':
+            assert out['e1'] @ flight == pytest.approx(1.0, abs=1e-3) and out['e2'] @ left == pytest.approx(1.0, abs=1e-3)
+        else:
+            assert out['e2'] @ away == pytest.approx(1.0, abs=1e-3)
+
+
 def test_uneven_pulses_example():
     """stripmap-burst.md's resampling example does what the page says: focus_orbit's image of its echoes and antenna
     positions is close to backprojection at the pulses' measured times, where the pulses as they are, and the example

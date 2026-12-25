@@ -202,8 +202,12 @@ def check(probe=True):
                     ok, why = n > 0, f"{nv['gpus'][0]}, CuPy {cupy.__version__}"
                 except Exception as e:                               # a CuPy built for another CUDA version, missing libraries
                     ok, why = False, f'CuPy is installed but does not run on this GPU ({type(e).__name__}: {str(e)[:120]})'
-                    todo.append(dict(what=f'CuPy built for CUDA {major}', pip=True,
-                                     command=f'{sys.executable} -m pip install --force-reinstall "{wheel}"'))
+                    if 'NoDevice' in str(e):                         # hidden from this process: another CuPy would not see it either
+                        v = os.environ.get('CUDA_VISIBLE_DEVICES')
+                        why = 'the GPU is hidden from this process' + ('' if v is None else f' (CUDA_VISIBLE_DEVICES={v!r})')
+                    else:
+                        todo.append(dict(what=f'CuPy built for CUDA {major}', pip=True,
+                                         command=f'{sys.executable} -m pip install --force-reinstall "{wheel}"'))
             backends['cuda'] = dict(ok=ok, why=why)
     # jax and tpu
     if not pk['jax']:

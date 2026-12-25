@@ -39,7 +39,8 @@ A grid is a plane fixed to the Earth: a dict with `origin` (ECEF, pixel (0, 0)),
 `origin + i spx e1 + j spy e2`.
 
 - `stack.ground_grid(center, extent, spacing, azimuth=0.0)` builds one that is horizontal at its center.
-  `center` is (latitude, longitude, height above the ellipsoid), `extent` and `spacing` are in meters along `e1`
+  `center` is (latitude, longitude, height above the ellipsoid; a center without a height lies on the ellipsoid, with a
+  warning), `extent` and `spacing` are in meters along `e1`
   and `e2`, and `azimuth` is the direction of `e2` in degrees clockwise from north; `e1` lies 90 degrees clockwise
   of it. A radar that looks along `e2` has its shadows down the rows of the display.
 - `stack.as_grid(grid)` accepts that dict, the same quantities under other names (a `center` in ECEF or `lat`,

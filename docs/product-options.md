@@ -43,8 +43,8 @@ The options and their defaults:
 - `fill`: for a slant-plane product, `True` forms the ground over the whole footprint of the slant rectangle, so
   that its corners hold image where the collection images the ground without ambiguity. The default, `False`,
   leaves the pixels outside the area's ground at 0 ([Filling the slant rectangle](#filling-the-slant-rectangle)).
-- `autofocus`: `'quadratic'` (default), `'pga'`, `'spatially_variant'`, `'spatially_variant_pga'` or `False`. A
-  moving beam takes `'quadratic'` and `'spatially_variant'`.
+- `autofocus`: `'auto'` (the default: `'quadratic'`), `'quadratic'`, `'pga'`, `'spatially_variant'`,
+  `'spatially_variant_pga'` or `False` (none). A moving beam takes `'quadratic'` and `'spatially_variant'`.
 - `weighting`: `'uniform'`, `'taylor'` or `'sva'`. The default is no weighting (`'uniform'`) for a SICD, so that
   whoever uses the complex image can still choose an apodization, and spatially variant apodization (`'sva'`) for
   a SIDD, for a spotlight and for a moving beam alike.

@@ -393,6 +393,14 @@ def _check_positions(a, name='antenna positions', P=None):
     return a
 
 
+def _check_flag(name, v, on='a Taylor window, nbar 4, 35 dB', off='no window'):
+    """An option that is True or False (NumPy's, 1 and 0 too) and nothing else: a name such as 'uniform' or 'none' would
+    count as True. -> bool."""
+    if np.ndim(v) == 0 and v in (True, False):
+        return bool(v)
+    raise TypeError(f'{name} must be True ({on}) or False ({off}), got {v!r}')
+
+
 def _check_grid(nx, ny, spx, spy, e1, e2):
     """Pixel counts (positive integers), spacings (positive) and the axes (orthonormal 3-vectors) -> nx, ny (int),
     e1, e2 (float64)."""
@@ -407,7 +415,15 @@ def _check_grid(nx, ny, spx, spy, e1, e2):
         raise ValueError(f'e1 and e2 must be 3-vectors, got shapes {e1.shape} and {e2.shape}')
     if abs(e1 @ e1 - 1) > 1e-6 or abs(e2 @ e2 - 1) > 1e-6 or abs(e1 @ e2) > 1e-6:
         raise ValueError(f'e1 and e2 must be orthonormal (unit length, perpendicular), got {e1.tolist()} and {e2.tolist()}')
+    _mem.check_image(nx, ny)
     return int(nx), int(ny), e1, e2
+
+
+def _warn_if_low(fmin, df, K):
+    """A FastSARWarning for a band under 1 MHz: no radar's, but frequencies given in GHz or MHz for Hz."""
+    if float(fmin) + float(df) * K < 1e6:
+        _warnings.warn(f'the band runs from {float(fmin):g} to {float(fmin) + float(df) * (K - 1):g} Hz: fmin and df are in Hz '
+                       '(9.6 GHz is 9.6e9); the image of a band given in GHz or MHz is meaningless')
 
 
 def _tpu_caps(plan):
@@ -688,6 +704,7 @@ class ImageFormer:
                  precision='float32', window=True, T='auto', levels=None, pmax='auto', target_db=-40.0, aperture_weight=None,
                  ref=None, range_gate='auto'):
         from . import ffbp2
+        window = _check_flag('window', window)
         pmax = _pmax_arg(pmax)
         padded = self._padded
         self.ant = _check_positions(ant)
@@ -704,6 +721,7 @@ class ImageFormer:
             raise ValueError(f'K must be at least 2 frequency samples, got {K}')
         if not (np.isfinite(fmin) and np.isfinite(df) and fmin > 0 and df > 0):
             raise ValueError(f'fmin and df must be positive frequencies in Hz, got {fmin!r} and {df!r}')
+        _warn_if_low(fmin, df, self.K)
         self.window = window
         col = Collect(fmin=float(fmin), df=float(df), K=self.K, ant=self.ant, res=0.5)
         nx, ny, e1, e2 = _check_grid(nx, ny, spx, spy, e1, e2)
@@ -1475,6 +1493,7 @@ def form_image(S, ant, fmin, df, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
     on every call."""
     if algorithm not in ('ffbp', 'pfa', 'bp'):
         raise ValueError("algorithm must be 'ffbp', 'pfa' or 'bp'")
+    window = _check_flag('window', window)
     if pfa_guard is not None:
         _warnings.deprecated('form_image: pfa_guard has no effect. Polar format keeps wrap-around out of the image with gates of its '
                       "own, and its image has backprojection's scale", '1.0', '2.0')
@@ -1502,6 +1521,7 @@ def form_image(S, ant, fmin, df, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
     if algorithm == 'pfa':
         nx, ny, e1, e2 = _check_grid(nx, ny, spx, spy, e1, e2)
         P, K = S.shape
+        _warn_if_low(fmin, df, K)
         col = Collect(fmin=float(fmin), df=float(df), K=K, ant=np.asarray(ant, np.float64), res=0.5)
         if ref is not None:               # polar format needs the samples referenced to |ant|: move them there
             from .io import rereference

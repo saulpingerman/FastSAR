@@ -444,7 +444,9 @@ def burst_power(col, meta, points, *, range_looks=1, window=True, backend='auto'
     """The power of one burst's image at points [N, 3] (the burst's local frame): the sum over range_looks equal
     sub-bands of the chirp of |fastsar.backproject|^2, the pulses and the frequencies of each sub-band under Taylor
     windows (window=False: none). -> float32 [N]."""
+    from .api import _check_flag
     from .bp import backproject
+    window = _check_flag('window', window)
     S = col['S']
     P, K = S.shape
     L = max(1, int(range_looks))
@@ -964,6 +966,8 @@ def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams
     formed, each with seconds and pixels), notes, meta (collector, scene, polarization, wavelength), timing (seconds:
     read (waiting for the reader), grid, profiles, kernel, accumulate, combine, total) and backend (the one that
     ran)."""
+    from .api import _check_flag
+    window = _check_flag('window', window)
     t_start = time.time()
     timing = dict(read=0.0, grid=0.0, profiles=0.0, kernel=0.0, accumulate=0.0, combine=0.0)
     backend = _scansar_backend(backend)

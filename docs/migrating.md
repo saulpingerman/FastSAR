@@ -2,9 +2,8 @@
 
 ## From 0.5 to 1.0
 
-1.0.0 removes every call that 0.5.0 deprecated. Code that runs under 0.5 without a `fastsar.FastSARDeprecationWarning`
-runs on 1.0 unchanged; to find what still needs a change, run it once under 0.5 with the warning turned into an
-error:
+1.0.0 removes every call that 0.5.0 deprecated. To find those in your code, run it once under 0.5 with the
+`fastsar.FastSARDeprecationWarning` turned into an error:
 
 ```bash
 python -W error::DeprecationWarning your_script.py
@@ -21,9 +20,20 @@ python -W error::DeprecationWarning your_script.py
 | `ImageFormer(..., padded=...)` | nothing: it served `patches.form_mosaic` alone |
 | `FFBP_CPU_FLAGS=...` | `FASTSAR_CPU_FLAGS=...` (the old name is no longer read) |
 | `FASTSAR_PFA_PROGRAM=jax` (0.3.0's polar format program), `FASTSAR_PFA_CZT`, `FASTSAR_PFA_GATHER` | nothing: polar format forms by its stages on every backend, and the variables are no longer read |
+| `sentinel1.beam_gain(..., polarisation=)`, `range_gain(..., polarisation=)` (not deprecated in 0.5) | `polarization=`, as everywhere else; the old spelling raises `TypeError` |
 | `io.read_radarsat1(path)`, `sim.write_radarsat1(...)` (experimental) | nothing: RADARSAT-1 raw data are not read in 1.0 (the reader never ran on a real frame), and `io.read_collection` refuses them with a `ValueError` |
 
 Python 3.11 or later: 1.0.0 drops Python 3.10.
+
+Code that runs under 0.5 without that warning runs on 1.0 but for the changes of behavior below. Among them are calls that 0.5
+took in silence and 1.0 refuses or reads otherwise:
+
+- `window=` that is neither `True` nor `False`, `form_cphd(autofocus=)` likewise, and `process_cphd(autofocus=None)`;
+- `products.locate` without a height;
+- `patches.form_mosaic` and `form_stripmap` without a `backend` on a machine with a GPU or a TPU;
+- `polarisation=` of `sentinel1.beam_gain` and `range_gain`;
+- an `output` of `process_cphd` named as a GeoTIFF or a picture;
+- an image larger than the machine's memory, which raises a `MemoryError`.
 
 Behavior that changes without a change of call (the
 [changelog](https://github.com/saulpingerman/FastSAR/blob/main/CHANGELOG.md) gives the measurements):
@@ -35,6 +45,24 @@ Behavior that changes without a change of call (the
   corrects the wavefront curvature.
 - `stack.interferogram`'s `displacement_per_radian` is negative: the phase times it is motion toward the radar.
   Displacements computed with it since 0.3.0 have the wrong sign: multiply them by -1.
+- `window=` takes `True` or 1 (a Taylor window) and `False` or 0 (none), and raises a `TypeError` for anything else. `None` counted
+  as `False`, and every name, `'uniform'` and `'none'` too, as `True`: images formed that way have the Taylor window.
+- `process_cphd(autofocus=None)` raises a `ValueError`: write `autofocus='auto'`, the default, for what `None` meant (`'quadratic'`),
+  and `False` for none. `form_cphd(autofocus=)` takes `True` or `False` and raises a `TypeError` for a name: any name ran its
+  phase gradient autofocus, `'none'` too, and `None` did not.
+- `process_cphd` refuses an `output` that ends in `.tif`, `.tiff`, `.png`, `.jpg` or `.jpeg` with a `ValueError`: it writes a NITF
+  file, and did so under those names.
+- `patches.form_mosaic` and `form_stripmap` take `backend='auto'` by default, as `form_image`, a GPU or a TPU where there is one;
+  `backend='cpu'` gives 0.5's default.
+- An image larger than the machine's memory raises a `MemoryError` before any work; 0.5 began it, and the process was killed.
+- New `FastSARWarning`s for a grid that misses the scene (an all-zero image), a `stack.ground_grid` center without a height and
+  frequencies under 1 MHz, and a `MemoryWarning` for an image larger than the free memory. Where warnings are turned into errors
+  these calls now stop.
+- `products.locate(out, lat, lon)` without a height takes the point of the image plane at that latitude and longitude, so that
+  it undoes `geolocate(out, i, j)`. 0.5 took a point at 0 m on the ellipsoid, which appears about the scene's height times
+  the tangent of the grazing angle away (279 m on a squinted scene at 265 m); `height=0.0` still gives it.
+  `stack.ground_grid((lat, lon), ...)` still takes 0 m where the center has no height, now with a `FastSARWarning`: give
+  `(lat, lon, height)`.
 - `meta['start']` of the raw readers is ISO 8601 UTC, as `read_cphd`'s, no longer `'<day> + <s> s'` or `'GPS <s> s'`.
 - `io.read_nisar` places each pulse's reference point at the beam's center (`doppler='auto'`); `doppler=None` keeps
   0.5's zero Doppler.
