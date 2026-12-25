@@ -570,33 +570,41 @@ on ALPSRP170550680 (FBS, 2009-04-07), -0.26 m on ALPSRP183970680 (FBD, 2009-07-0
 reader gives the same +2.15 m on ALPSRP191700690, so the offset is not FastSAR's processing. PALSAR stripmap images
 are accurate along the track to about 2.5 m of the survey across the mission.
 
-The agreement with JAXA's level 1.1 SLCs depends on the scene's backscatter, because of a band of noise that JAXA's
-products leave out and FastSAR keeps. PALSAR's raw samples hold a noise-like hump, 0.2 to 0.3 MHz wide, at the carrier
-(1270 MHz), 10 dB over the rest of the band in HH and 13 dB in HV on a weak scene. Its level is about the same on two
-scenes of Rosamond, of 2007 and 2010, so it counts most where the ground returns least. In an image formed without a
-range window it holds 9 to 19% of the power in HH and 28 to 42% in HV on the two scenes of weak backscatter
-(ALPSRP241880680 and ALPSRP255300680, 1024 by 1024 blocks), and 2 to 8% and 4 to 19% on ALPSRP083320680. The default
-window weighs the middle of the band most, and with it the hump: `form_cphd`'s HV image of ALPSRP241880680 is 3.2 dB
-too bright in the median of blocks of 1.3 by 2.6 km and 5 dB at most (HH: 1.4 and 3.2 dB), that of ALPSRP083320680 0.7
-and 3.9 dB (HH: 0.5 and 2.5 dB). The hump does not touch the geometry or the focus.
+Interference at the carrier. Transmitters on the ground share PALSAR's band, and in some scenes a band of noise 0.1 to
+0.5 MHz wide stands at the carrier, 1270 MHz. All eight products of southern California looked at, of 2007 to 2010,
+have it: 8 dB over the echoes' spectrum in HH and 10 dB in HV on ALPSRP237650680 (FBD), 9 dB on ALPSRP170550680 (FBS),
+2 to 7 dB in the beams of three WB1 scenes. Nine products of other places do not, within 1 dB: Colombia and central
+Australia (2007), the coast of Peru, the Sahara and Siberia (2008), Texas (2010) and Amazonia (three products, 2010 and
+2011). JAXA's products leave the band out; FastSAR keeps the samples as they are, as 0.5.0 did, and a `DataWarning`
+says when the band stands over the echoes.
 
-The median block coherence with JAXA's image over four such blocks is 0.951 (HH) and 0.894 (HV) on ALPSRP083320680
-(FBD, 2007-08-18), 0.910 on ALPSRP191700690 (FBS, 2009-08-30), 0.827 and 0.664 on ALPSRP241880680 (FBD, 2010-08-09),
-and 0.845 and 0.661 on ALPSRP255300680 (FBD, 2010-11-09). 0.5.0 keeps the hump too; its coherences are within 0.005 of
-1.0's. A later release will leave the hump out by default. Until then, this takes it out of a stripmap collection:
+The noise has about the same level whatever the ground returns, so it makes weakly scattering ground too bright. On a
+scene of weak backscatter (ALPSRP241880680, FBD, 2010-08-09) `form_cphd`'s default HV image is 3.2 dB too bright in the
+median of blocks of 1.3 by 2.6 km and 5 dB at most (HH: 1.4 and 3.2 dB); on ALPSRP083320680, of ordinary backscatter,
+0.7 and 3.9 dB (HH: 0.5 and 2.5 dB). It does not touch the geometry or the focus. The median block coherence with
+JAXA's level 1.1 SLC over four blocks follows the backscatter: 0.951 (HH) and 0.894 (HV) on ALPSRP083320680 (FBD,
+2007-08-18), 0.910 on ALPSRP191700690 (FBS, 2009-08-30), 0.827 and 0.664 on ALPSRP241880680, and 0.845 and 0.661 on
+ALPSRP255300680 (FBD, 2010-11-09).
+
+`carrier_notch=True` sets the frequencies within 0.15 MHz of the carrier to zero, 2% of FBD's band:
 
 ```python
-def without_carrier(col, half=0.15e6):
-    """The collection of io.read_palsar without the band of +-half Hz about the carrier, the middle of its band."""
-    f = col['fmin'] + col['df'] * np.arange(col['S'].shape[1])
-    col['S'][:, np.abs(f - f.mean()) < half] = 0
-    return col
+out = fastsar.form_cphd(directory, reader_options=dict(carrier_notch=True))
+scene = fastsar.form_scansar(directory, carrier_notch=True)
 ```
 
-Use it as `col = without_carrier(fastsar.io.read_palsar(directory))`, then form the image with `form_image` or
-`backproject` (`form_cphd(directory)` reads the file itself, so it cannot use the result). The cut takes 2% of the
-band. On ALPSRP241880680 it raises the median coherence with JAXA's image from 0.827 to 0.933 in HH and from 0.664 to
-0.823 in HV.
+It raises the median coherence with JAXA's image on ALPSRP241880680 from 0.827 to 0.933 in HH and from 0.664 to 0.823
+in HV. Its price is a hole in the band where the default window weighs most. On 13 corner reflectors at Rosamond the
+nearest sidelobes rose by 2.5 dB in the median (FBD: from -25.8 to -23.3 dB; FBS: from -26.8 to -24.3 dB), the peaks
+fell by 0.3 dB (FBD) and 0.1 dB (FBS), and ground without interference comes out 0.2 dB darker. Leave it off where
+points matter, and where no warning comes.
+
+The ends of the lines. Each line states how many of its samples are pixels. In stripmap products the first samples past
+that count (8 in FBD, 16 in FBS, 10 in quad-pol) still hold echo and are kept; what follows them in FBD and FBS lines
+is filling, I = Q = 0. Through 0.5.0 the filling was taken for echo, and with the bias removed it became a constant at
+the end of every line. Images change by it only at the far edge: over most of the swath it lay 50 dB or more under the
+signal, but in the last 500 m of slant range it came up to the signal or, over dark ground, 3 to 5 dB over it, a bright
+strip along the edge. It is now left out.
 
 The small difference between 1.0 and 0.5.0 (0.005 in HH) comes from where the image falls on JAXA's grid, not from its
 focus. 1.0 places the first sample 0.33 m farther than the whole meters the file states (the data window's position,

@@ -69,7 +69,8 @@ What else differs:
   scenes, much more on scenes seen from a few kilometers.
 - NISAR images are formed about the beam's center instead of zero Doppler, and are sharper along the track.
 - Sentinel-1 stripmap images lie 1.09 m farther in slant range on Sentinel-1A, where ESA's current products lie.
-- ALOS PALSAR's beams each move by up to half a meter of slant range, to where they agree.
+- ALOS PALSAR's beams each move by up to half a meter of slant range, to where they agree. FBD and FBS images lose a false
+  bright strip in the last 500 m of slant range (Fixed, below).
 - Images of raw data have each pixel's own troposphere delay removed, which moves pixels far from mid swath by up to a
   few decimeters.
 
@@ -123,6 +124,9 @@ the other times against 0.5.0's; one Capella stripmap is more than 5% slower wit
   `form_cphd` and `process_cphd` add it to their notes, and each patch of `form_mosaic`'s `info` records it.
 - `io.read_nisar(doppler=)`, and `meta['doppler']` (the beam center, Hz) and `meta['prf']`; `io.nisar_product` returns
   JPL's Doppler centroid of each frequency (`doppler`, time by slant range, and `doppler_epoch`).
+- `carrier_notch=` of `io.read_palsar` and `form_scansar` (in `form_cphd` and `process_cphd` through `reader_options=`):
+  `True` cuts the band within 0.15 MHz of PALSAR's carrier out, where interference from the ground stands in some scenes.
+  A `DataWarning` says when it does. The default keeps the samples.
 - `meta['troposphere']` of the raw readers (the delay removed from each pulse, and the frame),
   `backproject(troposphere=)` and `patches.form_mosaic(troposphere=)`.
 - `form_image(..., algorithm='pfa')` warns (`DataWarning`) where the grid, or a tile's window, spans more azimuth than
@@ -359,6 +363,9 @@ Also removed:
   the 2014 San Francisco datatake's (IPF 2.36), they now lie +1.00 and +1.16 m from ESA's where 0.5.0's lay -0.03 and
   -0.06 m. `range_calibration=False` gives 0.5.0's stripmap images. The look-alike writer (`sim.write_sentinel1`)
   delays stripmap echoes the same way.
+- ALOS PALSAR FBD and FBS lines end in filling (34 and 24 samples of I = Q = 0), which was read as echo. In images it lay
+  50 dB or more under the signal over most of the swath and up to 5 dB over it in the last 500 m of slant range, over dark
+  ground. Quad-pol and ScanSAR data have no such filling and are unchanged.
 - ALOS PALSAR level 1.0 (`read_palsar`, `form_scansar`, `form_cphd`): each line's first sample is placed by its data
   window position, which JAXA's signal data record gives in whole nanoseconds, plus the whole pulse intervals before
   it. Up to 0.5.0 it was placed by the record's slant range to the first sample, which JAXA rounds to whole meters, so
@@ -502,11 +509,10 @@ Also removed:
 - Sigma zero of an ICEYE dwell came out 1.9 dB under that of ICEYE's own SICD. The difference is not explained
   ([real-data.md](docs/real-data.md#iceye-dwell-spotlight)).
 - ALOS PALSAR stripmaps lie up to about 2.5 m from the survey along the track, by the scene's date.
-- ALOS PALSAR images keep a band of noise about the carrier that is in the raw samples and that JAXA's products leave
-  out. Over weakly scattering ground the default HV image is about 3 dB too bright, 5 dB at most (HH: 1.4 and 3 dB),
-  and its coherence with JAXA's image falls to 0.66 (HH: 0.83), against 0.89 to 0.95 on other scenes. 0.5.0 does the
-  same. A few lines take the band out ([real-data.md](docs/real-data.md#alos-palsar-level-10)); a later release will
-  do it by default.
+- ALOS PALSAR images keep interference at the carrier, 1270 MHz, where a scene has it, as in 0.5.0: over weakly scattering
+  ground of southern California the default HV image is about 3 dB too bright, 5 dB at most (HH: 1.4 and 3 dB), and its
+  coherence with JAXA's image falls to 0.66 (HH: 0.83), against 0.89 to 0.95 on other scenes. A `DataWarning` says when a
+  product has it, and `carrier_notch=True` cuts it out ([real-data.md](docs/real-data.md#alos-palsar-level-10)).
 - `quicklook(backend='auto')` counts samples, not the picture's pixels, so near the size where the host and the GPU
   take the same time it can take the slower one.
 - Long processes with JAX on a Blackwell GPU: on a workstation with an RTX PRO 6000 Blackwell (driver 595.71.05, JAX

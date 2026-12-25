@@ -77,7 +77,8 @@ Images and positions:
   0.5's zero Doppler.
 - Sentinel-1 stripmap images lie about 1.1 m farther in slant range than 0.5's, where ESA's current SLCs do.
   `range_calibration=False` gives 0.5's.
-- ALOS PALSAR images move by up to half a meter in slant range, by a different amount in each ScanSAR beam.
+- ALOS PALSAR images move by up to half a meter in slant range, by a different amount in each ScanSAR beam. A new
+  `DataWarning` says when a product has interference at the carrier; `carrier_notch=True` cuts it out.
 - The raw readers' troposphere delay is taken at each pixel by `backproject(troposphere=meta['troposphere'])`,
   `form_cphd` and `form_sentinel1`.
 - `process_stack` forms a coherent pair from its common support also with a channel given by its name, and counts the
@@ -143,6 +144,8 @@ If they were made with 0.5 or earlier:
 - Images of `form_scansar` on a DEM with gaps, and positions taken from `form_sentinel1(grid='slc', height=dem)` on
   steep ground.
 - Images formed with a name for `window=`: they have the Taylor window.
+- ALOS PALSAR FBD and FBS images, where their last 500 m of slant range matter: over dark ground a false bright strip lies
+  there. The rest of the image holds.
 - Coherent pairs that `process_stack` formed with a channel given by its name or from a file with missing pulses, and
   burst IDs of Sentinel-1 data from before 2017.
 
