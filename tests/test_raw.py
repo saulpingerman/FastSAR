@@ -1,7 +1,9 @@
 """Raw (level 0) data: fastsar.raw's range compression and frequency-domain conversion on a synthetic echo; the
 zero-Doppler ground point; a NISAR L0B look-alike written by the simulator read by io.read_nisar and formed by
 form_cphd, with the targets where the truth puts them; the collection dispatcher."""
+
 import os
+import warnings
 
 import numpy as np
 import pytest
@@ -335,6 +337,101 @@ def test_form_palsar(palsar):
     assert max(err) < 0.35 and pk > 50
 
 
+def _records(directory):
+    """(path, descriptor, lines [P, record]) of a look-alike's image file, to change."""
+    import glob
+    p = glob.glob(os.path.join(directory, 'IMG-*'))[0]
+    b = np.fromfile(p, np.uint8)
+    h = raw.palsar_image_header(b[:720].tobytes())
+    return p, bytearray(b[:720].tobytes()), b[720:].reshape(h['records'], h['record_length']).copy()
+
+
+def _palsar_ground(directory, level=(4.0, 0.0), pol='HH', P=1200, n=1700):
+    """A stripmap product of PALSAR's FBD band (14 MHz at 16 MHz, 27 us) over ground without structure: white samples of
+    level[0] counts, and about the carrier (+-0.1 MHz, in half of the pulses) noise of level[1] times their density."""
+    rng = np.random.default_rng(3)
+    col = sim.make_collect(res=C_LIGHT / 2 / 14e6, scene=1500.0, r0=30e3)
+    k = len(col.ant) // 2
+    col.ant = col.ant[max(0, k - P // 2):k + P // 2]
+    sim.write_palsar(directory, col, np.zeros((1, 3)), np.ones(1), lat0, lon0, h0, heading=heading, bandwidth=14e6, fs=16e6,
+                     r_margin=(n - 432) / 4 * C_LIGHT / 32e6 * 2, pol=pol)
+    p, d, r = _records(directory)
+    P, n = len(r), (r.shape[1] - 412) // 2
+    g = lambda: (rng.standard_normal((P, n)) + 1j * rng.standard_normal((P, n))) / 2 ** 0.5
+    f = np.abs(np.fft.fftfreq(n, 1 / 16e6))
+    z = level[0] * (g() + level[1] ** 0.5 * np.fft.ifft(np.fft.fft(g(), axis=1) * (f < 0.1e6), axis=1) * 2 ** 0.5 * (np.arange(P) % 2)[:, None])
+    r[:, 412::2], r[:, 413::2] = np.clip(np.round(z.real) + 16, 0, 255), np.clip(np.round(z.imag) + 16, 0, 255)
+    with open(p, 'wb') as fh:
+        fh.write(bytes(d) + r.tobytes())
+    return directory
+
+
+C_LIGHT = 299792458.0
+
+
+def _too_bright(out, truth):
+    p, q = (np.mean(np.abs(x['image']) ** 2) for x in (out, truth))
+    return 10 * np.log10(p / q)
+
+
+def test_palsar_interference_at_the_carrier(tmp_path):
+    """A band of noise at the carrier 10 dB over weak ground: the image is more than a decibel too bright and a DataWarning names the
+    switch; with it the brightness is the ground's less the 0.21 dB that the cut takes from 2% of the band, where the default
+    window weighs most, and there is no warning, as for the ground without the band."""
+    clean, noisy = (_palsar_ground(str(tmp_path / k), (4.0, h)) for k, h in (('clean', 0.0), ('noisy', 20.0)))
+    kw = dict(backend='cpu', height=h0, extent=(40.0, 12000.0), spacing=(4.0, 6.0))
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', fastsar.DataWarning)
+        truth = fastsar.form_cphd(clean, **kw)
+        cut = fastsar.form_cphd(noisy, reader_options=dict(carrier_notch=True), **kw)
+    with pytest.warns(fastsar.DataWarning, match='stands 1[0-9] dB over .*carrier_notch=True') as w:
+        asis = fastsar.form_cphd(noisy, **kw)
+    assert len([x for x in w if 'at the carrier' in str(x.message)]) == 1
+    print(f'ground under a band at the carrier: {_too_bright(asis, truth):+.2f} dB, with the band cut {_too_bright(cut, truth):+.2f} dB')
+    assert _too_bright(asis, truth) > 1.0 and abs(_too_bright(cut, truth) + 0.21) < 0.1
+    assert any('at the carrier' in x for x in asis['notes']) and any('carrier_notch=True' in x for x in cut['notes'])
+
+
+def test_palsar_notch_is_the_same_in_every_pulse(tmp_path):
+    """carrier_notch=True zeroes the same frequencies in every pulse and leaves the others as they are, whatever the block size."""
+    d = _palsar_ground(str(tmp_path), (4.0, 20.0), P=300)
+    a, meta = io.read_palsar(d, meta=True, carrier_notch=True)
+    with pytest.warns(fastsar.DataWarning, match='at the carrier'):
+        b = io.read_palsar(d)
+    f = a['fmin'] + a['df'] * np.arange(a['S'].shape[1])
+    inside = np.abs(f - f.mean()) < raw.PALSAR_NOTCH
+    assert 0.015 < inside.mean() < 0.03 and not a['S'][:, inside].any() and np.array_equal(a['S'][:, ~inside], b['S'][:, ~inside])
+    assert np.array_equal(io.read_palsar(d, carrier_notch=True, block=37)['S'], a['S'])
+
+
+def test_palsar_filling_is_no_echo(tmp_path, palsar):
+    """JAXA's stripmap lines hold, past the count of pixels each states, a few more samples of echo and then I = Q = 0. The filling
+    weighs nothing: the read is that of the same product with the bias there. (The bias was taken off it as off data, a step at every line's
+    end that put a stripe as bright as the ground into the last kilometers of the swath.) A zero sample inside the line is data."""
+    import shutil
+    got = {}
+    for name, fill in (('zeros', 0), ('bias', 16)):
+        d = shutil.copytree(palsar['dir'], tmp_path / name, ignore=shutil.ignore_patterns('*.zip'))
+        p, head, r = _records(d)
+        n = (r.shape[1] - 412) // 2
+        r[:, 412 + 2 * 100:414 + 2 * 100] = 0                                    # a true zero sample
+        more = np.full((len(r), 2 * 42), fill, np.uint8)
+        more[:, :2 * 8] = 19                                                     # eight samples of echo past the stated pixels
+        r = np.concatenate([r, more], 1)
+        r[:, 28:32] = np.frombuffer((42).to_bytes(4, 'big'), np.uint8)           # the prefix: 42 pixels of filling to the right
+        head[248:256], head[280:288] = b' ' * 8, b'%8d' % (2 * (n + 42))
+        with open(p, 'wb') as fh:
+            fh.write(bytes(head) + r.tobytes())
+        got[name] = io.read_palsar(str(d))['S']
+        r[:, 24:28] = 0                                                          # no count stated: the run of zeros at the line's end
+        with open(p, 'wb') as fh:
+            fh.write(bytes(head) + r.tobytes())
+        got[name, 'no count'] = io.read_palsar(str(d))['S']
+    assert np.array_equal(got['zeros'], got['bias']) and np.array_equal(got['zeros', 'no count'], got['bias'])
+    with pytest.raises((TypeError, ValueError), match='carrier_notch'):
+        io.read_palsar(palsar['dir'], carrier_notch='hump')
+
+
 @pytest.fixture(scope='module')
 def sentinel1(tmp_path_factory):
     """The same scene at 2 m resolution written as a Sentinel-1 Level-0 measurement file look-alike."""
@@ -604,6 +701,33 @@ def scansar(tmp_path_factory):
     info = sim.write_palsar_scansar(d, tg, amp, lat0, lon0, h0, heading=heading, cycles=12)
     truth = io.ecf_to_geodetic(sim.to_ecf(tg, lat0, lon0, h0, heading))
     return dict(dir=d, tg=tg, truth=truth, info=info)
+
+
+def test_form_scansar_interference_at_the_carrier(scansar, tmp_path):
+    """form_scansar warns of a band at the carrier once a product, not once a burst, and passes the switch on."""
+    import shutil
+    d = str(shutil.copytree(scansar['dir'], tmp_path / 's'))
+    p, head, r = _records(d)
+    rng = np.random.default_rng(1)
+    n = (r.shape[1] - 412) // 2
+    sc = io._PalsarScene(d)
+    z = np.fft.ifft(np.fft.fft(rng.standard_normal((len(r), n)) + 1j * rng.standard_normal((len(r), n)), axis=1)
+                    * (np.abs(np.fft.fftfreq(n, 1 / sc.lead['sampling_rate'])) < 0.1e6), axis=1)
+    z *= 3.0 / np.abs(z).std()
+    k = np.arange(n)[None] < sc.fields['pixels'][:, None]                         # (each line's own pixels)
+    for o, x in ((412, z.real), (413, z.imag)):
+        r[:, o::2] = np.where(k, np.clip(r[:, o::2] + np.round(x), 0, 255), r[:, o::2])
+    with open(p, 'wb') as fh:
+        fh.write(bytes(head) + r.tobytes())
+    kw = dict(spacing=200.0, backend='cpu', height=h0)
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter('always')
+        fastsar.form_scansar(d, **kw)
+        n1 = len([x for x in w if 'at the carrier' in str(x.message)])
+        fastsar.form_scansar(d, carrier_notch=True, **kw)
+        assert (n1, len([x for x in w if 'at the carrier' in str(x.message)])) == (1, 1)
+    with pytest.raises(ValueError, match="caller's read"):                        # a caller's reader has its own samples: not in silence
+        fastsar.form_scansar(d, carrier_notch=True, reader=(io.palsar_bursts, io.read_palsar), **kw)
 
 
 def test_palsar_bursts(scansar, palsar):

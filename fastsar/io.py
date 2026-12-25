@@ -2258,8 +2258,10 @@ class _PalsarScene:
     (form_scansar) without parsing the file again for each."""
 
     def __init__(self, path, polarization=None):
+        import threading
+
         from . import raw
-        self.path = path
+        self.path, self.warned, self.tally, self.lock = path, False, {}, threading.Lock()
         self.lead, self.data, self.hdr, self.pol = _palsar_open(path, polarization)
         self.fields = _palsar_fields(self.data, self.hdr)
         self.scansar = bool(np.ptp(self.fields['scan']) > 0)
@@ -2285,7 +2287,7 @@ def _palsar_burst_list(scene):
 
 
 def read_palsar(path, *, polarization=None, meta=False, height=None, band_margin=1.0, block=512, troposphere='model', reference_range=None,
-                burst=None):
+                burst=None, carrier_notch=False):
     """An ALOS PALSAR level 1.0 product (raw signal data in CEOS format: a directory or zip holding the LED- leader
     and IMG- image files, or one IMG- file beside its leader) as read_cphd returns a CPHD: the 8-bit I and Q samples
     of one polarization (default the first co-polarized image file, HH or VV, else the first), DC bias removed, range
@@ -2294,6 +2296,11 @@ def read_palsar(path, *, polarization=None, meta=False, height=None, band_margin
     (fastsar.raw) and compensated to each pulse's zero-Doppler ground point at mid swath at the given height
     (default the leader's terrain height); the antenna positions interpolated (Hermite) from the leader's
     platform position record at each line's time.
+    carrier_notch: interference on the ground can put a band of noise at the carrier into a scene's samples, which makes
+    weakly scattering ground too bright, above all in HV; a DataWarning says so where it stands over the echoes.
+    True sets the frequencies within raw.PALSAR_NOTCH (0.15 MHz) of the carrier to zero in every pulse, 2% of a 14 MHz
+    band; the nearest sidelobes of bright points then rise by about 2.5 dB, their peaks fall by up to 0.3 dB and ground
+    without interference by 0.2 dB. False (default) keeps the samples.
     Stripmap (FBS, FBD) products read whole. A ScanSAR product (WB1, WB2: the lines of three to five beams in
     bursts, each beam with its own PRF, window and sample count) reads one burst at a time: burst= the index of
     palsar_bursts' list. The burst's collection holds the echoes of its own pulses (the first `rank` lines of a
@@ -2307,12 +2314,15 @@ def read_palsar(path, *, polarization=None, meta=False, height=None, band_margin
     Level 1.1/1.5 product format description
     (NEB-070062B) for the leader records shared with the processed products."""
     return _read_palsar(_PalsarScene(path, polarization), meta=meta, height=height, band_margin=band_margin, block=block,
-                        troposphere=troposphere, reference_range=reference_range, burst=burst)
+                        troposphere=troposphere, reference_range=reference_range, burst=burst, carrier_notch=carrier_notch)
 
 
-def _read_palsar(scene, meta=False, height=None, band_margin=1.0, block=512, troposphere='model', reference_range=None, burst=None):
+def _read_palsar(scene, meta=False, height=None, band_margin=1.0, block=512, troposphere='model', reference_range=None, burst=None,
+                 carrier_notch=False):
     """read_palsar on a product opened once (_PalsarScene)."""
     from . import raw
+    from .api import _check_flag
+    carrier_notch = _check_flag('carrier_notch', carrier_notch, 'the band about the carrier cut out', 'the samples as they are')
     path, lead, data, hdr, pol = scene.path, scene.lead, scene.data, scene.hdr, scene.pol
     P, n = hdr['records'], hdr['samples']
     fs, fc = lead['sampling_rate'], C / lead['wavelength']
@@ -2374,19 +2384,53 @@ def _read_palsar(scene, meta=False, height=None, band_margin=1.0, block=512, tro
     td = _tropo(troposphere, tx_pos, rcv_pos, srp, notes)
     tau0 = 2.0 * sr0 / C - td
     bias = complex(lead['dc_bias_i'] or 0.0, lead['dc_bias_q'] or 0.0)
-    S = None
+    # the samples past the count of pixels each line states: PALSAR's stripmap lines hold a few more of echo there and then
+    # filling, I = Q = 0, which is no echo (with the bias taken off it would be a step at the end of every line)
+    first = 0 if scansar else int(fields['pixels'].min())
+    S = cut = None
+    power = 0.0                                      # over frequency, of every seventh pulse
     for p0 in range(0, P, block):
         p1 = min(P, p0 + block)
         _, z = raw.palsar_lines(data, hdr, lo + p0, lo + p1)
         z = z[:, :n]                                    # a ScanSAR line: its own pixels, not the record's fill
+        fill = z[:, first:] == 0 if 0 < first < n else None
+        if first == 0 and not scansar:                  # no count stated: a run of eight or more such samples up to the line's end
+            fill = np.logical_and.accumulate(z[:, ::-1] == 0, axis=1)[:, ::-1]
+            fill[np.count_nonzero(fill, axis=1) < 8] = False
         if bias == 0:
             z -= z.mean()                               # no bias in the leader: the block's own mean
         else:
             z -= np.complex64(bias)
+        if fill is not None:
+            z[:, first:][fill] = 0
         blk, fmin, df = raw.fx_history(raw.range_compress(z, chirp), fs, fc, tau0[p0:p1], tau_ref[p0:p1], bw, band_margin)
+        if cut is None:                                 # the same columns in every block: from the grid, not from the samples
+            cut = np.abs(fmin + df * np.arange(blk.shape[1]) - fc) < raw.PALSAR_NOTCH
+        if carrier_notch:
+            blk[:, cut] = 0
+        else:
+            power = power + np.sum(np.abs(blk[-(lo + p0) % 7::7]) ** 2, axis=0, dtype=np.float64)
         if S is None:
             S = np.empty((P, blk.shape[1]), np.complex64)
         S[p0:p1] = blk
+    if carrier_notch:
+        notes.append(f'the band within {raw.PALSAR_NOTCH / 1e6:.2f} MHz of the carrier set to zero (carrier_notch=True)')
+    else:
+        beam = entry['beam'] if entry else 0                # (a beam's bursts add up over form_scansar's reads)
+        with scene.lock:                                    # (its reads run ahead in several threads)
+            power, seen = scene.tally[beam] = tuple(np.add(a, b) for a, b in zip(scene.tally.get(beam, (0.0, 0)), (power, P)))
+        height_db, stands = raw.palsar_hump(power, fmin + df * np.arange(S.shape[1]) - fc, bw)
+        stands = stands and seen >= 200                     # (fewer pulses of a few bright points are uneven by themselves)
+    if not carrier_notch and stands:
+        msg = (f'{lead["scene_id"]}, {pol}: a band of noise stands {height_db:.0f} dB over the echoes\' spectrum at '
+               'the carrier, as interference from the ground does, and makes weakly scattering ground too bright. '
+               'carrier_notch=True cuts it out: reader_options=dict(carrier_notch=True) in form_cphd and process_cphd, '
+               'carrier_notch=True in form_scansar and io.read_palsar')
+        notes.append(msg)
+        with scene.lock:                                    # once a product, not at every burst form_scansar reads
+            first_time, scene.warned = not scene.warned, True
+        if first_time:
+            _warnings.warn(msg, _warnings.DataWarning)
     near_far = [raw.zero_doppler_points(tx_pos[[0, -1]], tx_vel[[0, -1]], r, 'right', height=height)
                 for r in (sr0[[0, -1]], sr0[[0, -1]] + n_far * dr)]
     corners = np.stack([near_far[0][0], near_far[1][0], near_far[1][1], near_far[0][1]])
