@@ -98,6 +98,11 @@ The calls share the host's cores and the device's memory, so threads that form a
 **Several GPUs.** A `cuda` call runs on CuPy's current device (`with cupy.cuda.Device(1): ...`), and a former on the device it was
 made on. For two GPUs at once give each a thread with a former of its own.
 
+**CuPy streams.** A `cuda` call works on CuPy's current stream. For one of your own take `cupy.cuda.Stream()`; on
+`Stream(non_blocking=True)` CuPy's own Fourier transforms met memory faults here, without FastSAR too. With
+`CUPY_CUDA_PER_THREAD_DEFAULT_STREAM=1` the threads that prepare a mosaic's patches would each work on a stream of
+their own, and images can be wrong: make such calls inside `with cupy.cuda.Stream():`.
+
 **An image from `cuda` handed back to CuPy.** The image a `cuda` call returns lies in page-locked memory, and `cupy.asarray(img)`
 copies from it after it returns. Work on `img` in place only once that copy is complete
 (`cupy.asarray(img, blocking=True)`, or a synchronization of the stream); dropping `img` is safe.

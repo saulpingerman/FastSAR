@@ -191,8 +191,11 @@ unchanged.
 - `process_cphd` and `process_stack` on `jax` in a process with `jax_enable_x64` on: a `TypeError` from the resampling.
 - `backproject` on scattered points on `cuda` and `jax`: points that shared a block of 256 however far apart got phase errors from
   float32 offsets (8 degrees over 20 km at X band; 149 degrees over 80 km at L band with `troposphere=`). A block now reaches
-  390 m from its center at X band (in proportion to the wavelength; 300 m with a troposphere), so the phase is within about a
-  degree of the `cpu` backend's. Grids of pixels a few meters apart have the blocks they had.
+  360 m from its center at 9.65 GHz (11.6 km times the wavelength in meters), and with a troposphere at most 300 m, 60 m of them in
+  height, so the phase is within about a degree of the `cpu` backend's; two pulses at L band gave 1.8 degrees at the edge of a
+  block. Ground that is flat to 60 m within a block, in pixels up to 20 m apart, has the blocks and the image it had; pixels 40 m
+  apart at X band, and coarse or steep grids with `troposphere=`, change slightly, toward the `cpu` backend's values. A million scattered points
+  over 10 km take 0.8 s on an RTX PRO 6000 where they took 0.5, 5.5 s over 250 km at C band, and 26 s and 4.5 GB over 240 km at L band with a troposphere.
 - `products.geolocate`, `locate` and `geocode_image` take the center of the aperture formed: after `form_cphd(aperture=)` they took
   that of all the pulses read, 0.6 to 1.1 m off along the track at 200 m of height off the image plane.
 - `products.geocode_image(looks=)`: the look factors of multilooked data. Taken from the shapes, as before, they can be wrong beyond
@@ -215,11 +218,11 @@ unchanged.
   scatterer at -4.0 dBsm on an X38 dwell, now -0.06). `stack.geometry` and the quality model take the same samples. A file
   that states such a band while its samples do not bear it out is read whole, with a `DataWarning` that says why.
 - On the GPU, a copy that runs on a stream of its own waits for the work already queued on the memory it writes, and no memory
-  is given up while a copy still uses it. `ExactFormer` and polar format could return a wrong image, without an error, when
+  is given up while a copy still uses it, after an error neither. `ExactFormer` and polar format could return a wrong image, without an error, when
   another thread used the GPU at the same time (`ExactFormer` in a fifth of the images beside an `ImageFormer` in a second
   thread), and polar format in subimages also in one thread, with CuPy work of the caller still queued. Calls made inside a CuPy
   stream of the caller's (`with cupy.cuda.Stream():`) had the same fault in the steps that bring a host image up in blocks,
-  in the mosaics and in the Sentinel-1 multilook grid. Calls one after another on the default stream were right, and no
+  in the mosaics and in `form_scansar`'s map grid (ALOS PALSAR). Calls one after another on the default stream were right, and no
   image changes.
 - `products.geolocate(height=)` stopped after ten steps of at most 100 m and returned the point it had reached without a word: 398 m
   off at `height=0.0` on an Umbra scene 248 m above the ellipsoid, 443 and 800 m on two Capella scenes above 1,100 m, and up to
