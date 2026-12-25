@@ -538,6 +538,39 @@ def test_trimming_restores_coherence(pairs, which):
     assert width(r) <= width(own)
 
 
+def test_a_pair_never_loses_its_support_in_silence(pairs, tmp_path, monkeypatch):
+    """The channel of a pair by its name is the channel by its index, common support included: 0.5 took the name's failure in the
+    planning for a file that is not a CPHD, and with a grid given formed each collection alone. A file whose parameters
+    cannot be read is an error, and raw files, which have no plan, say so."""
+    kw = dict(product='coherence', grid=pairs.grid, backend='cpu')
+    r, named = (fastsar.process_stack(pairs.az, channel=c, **kw) for c in (0, 'VV'))
+    assert named['support']['trimmed'] and np.array_equal(named['image'], r['image']) and named['baseline'] == r['baseline']
+    assert fastsar.process_stack(pairs.az, product='coherence', channel='VV', extent=(40.0, 40.0), backend='cpu')['support']['trimmed']
+    assert np.array_equal(stack.geometry(pairs.az[0], 'vv')['ant'], stack.geometry(pairs.az[0])['ant'])
+    with pytest.raises(ValueError, match="channel 'HH' not among"):
+        fastsar.process_stack(pairs.az, channel='HH', **kw)
+
+    def broken(*a, **k):
+        raise RuntimeError('unreadable parameters')
+    with monkeypatch.context() as m:
+        m.setattr(stack, 'geometry', broken)
+        with pytest.raises(RuntimeError, match='unreadable'):
+            fastsar.process_stack(pairs.az, **kw)
+    raw = []
+    col = sim.make_collect(res=2.0, scene=60.0, r0=20e3)
+    for k in range(2):
+        d = tmp_path / f'palsar{k}'
+        d.mkdir()
+        sim.write_palsar(str(d), col, np.zeros((1, 3)), np.ones(1), LAT, LON, H0, heading=30.0)
+        raw.append(str(d))
+    small = stack.ground_grid((LAT, LON, H0), 60.0, 2.0, azimuth=120.0)
+    with pytest.warns(fastsar.FastSARWarning, match='no common support was planned.*PALSAR'):
+        r = fastsar.process_stack(raw, product='coherence', grid=small, backend='cpu')
+    assert 'support' not in r and any('no common support was planned' in n for n in r['notes'])
+    with pytest.raises(ValueError, match='the default grid is planned.*PALSAR.*give grid='):
+        fastsar.process_stack(raw, product='mean', backend='cpu')
+
+
 @pytest.mark.parametrize('what, amount', [('toward', 0.003), ('toward', -0.003), ('height', 0.15), ('height', -0.15)])
 def test_the_signs_of_motion_and_height(tmp_path, what, amount):
     """The phase of an interferogram times its factors: the middle of a scene that lies 3 mm nearer the radar (or

@@ -1657,22 +1657,10 @@ def _ceos_mission(path):
     return led[720 + 396:720 + 412].decode('ascii', 'replace').strip().upper() if len(led) >= 1132 else ''
 
 
-def read_collection(path, **kw):
-    """read_nisar for a NISAR L0B (HDF5, .h5) file, read_sentinel1 for a Sentinel-1 Level-0 product (a name starting
-    with s1 that is raw or .SAFE); for a CEOS product (a zip, a directory, or a data file beside its leader) the
-    reader of the mission its leader names: read_ers (ERS-1, ERS-2), read_palsar (ALOS, and any zip, directory or
-    IMG-/LED- file otherwise); read_cphd for anything else. A RADARSAT-1 product is refused with a ValueError: its
-    reader has never run on a real frame and is not part of 1.0. With the keyword arguments the reader called
-    accepts: one that only another format's reader takes is dropped, with a note in meta when it was set, so that one call
-    serves a folder of several formats; one that no reader takes raises TypeError."""
-    import difflib
-    import inspect
+def _reader_of(path):
+    """The reader of a collection by the name of its file and, for a CEOS product, the mission its leader names -> (read_nisar,
+    read_sentinel1, read_ers, read_palsar or read_cphd, what the file is, in words). No sample is read."""
     import os
-    known = {k for f in (read_cphd, read_nisar, read_sentinel1, read_ers, read_palsar) for k in list(inspect.signature(f).parameters)[1:]}
-    for k in kw:
-        if k not in known:
-            near = difflib.get_close_matches(k, sorted(known), 1, 0.0)[0]
-            raise TypeError(f'read_collection() got an unexpected keyword argument {k!r}: no reader takes it. Did you mean {near!r}?')
     s = str(path).lower()
     base = os.path.basename(s.rstrip('/'))
     ceos = s.endswith(('.zip', '.raw', '.dat', '.001', '.ldr')) or os.path.isdir(path) or base.startswith(('img-', 'led-', 'dat_', 'lea_'))
@@ -1690,6 +1678,25 @@ def read_collection(path, **kw):
         reader, kind = read_palsar, 'an ALOS PALSAR product'
     else:
         reader, kind = read_cphd, 'a CPHD file'
+    return reader, kind
+
+
+def read_collection(path, **kw):
+    """read_nisar for a NISAR L0B (HDF5, .h5) file, read_sentinel1 for a Sentinel-1 Level-0 product (a name starting
+    with s1 that is raw or .SAFE); for a CEOS product (a zip, a directory, or a data file beside its leader) the
+    reader of the mission its leader names: read_ers (ERS-1, ERS-2), read_palsar (ALOS, and any zip, directory or
+    IMG-/LED- file otherwise); read_cphd for anything else. A RADARSAT-1 product is refused with a ValueError: its
+    reader has never run on a real frame and is not part of 1.0. With the keyword arguments the reader called
+    accepts: one that only another format's reader takes is dropped, with a note in meta when it was set, so that one call
+    serves a folder of several formats; one that no reader takes raises TypeError."""
+    import difflib
+    import inspect
+    known = {k for f in (read_cphd, read_nisar, read_sentinel1, read_ers, read_palsar) for k in list(inspect.signature(f).parameters)[1:]}
+    for k in kw:
+        if k not in known:
+            near = difflib.get_close_matches(k, sorted(known), 1, 0.0)[0]
+            raise TypeError(f'read_collection() got an unexpected keyword argument {k!r}: no reader takes it. Did you mean {near!r}?')
+    reader, kind = _reader_of(path)
     allowed = set(inspect.signature(reader).parameters)
     dropped = sorted(k for k in kw if k not in allowed and kw[k] not in (None, 0, False))
     out = reader(path, **{k: v for k, v in kw.items() if k in allowed})

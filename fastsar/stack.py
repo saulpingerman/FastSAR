@@ -229,7 +229,8 @@ def _grid_of(out):
 def geometry(source, channel=0):
     """The collection geometry a stack is planned from, without the phase history: from a CPHD file (its
     per-pulse parameters alone are read, and 16 pulses' samples of a Capella file whose grid is wider than its band:
-    io.band_over_samples) or a product of form_cphd.
+    io.band_over_samples) or a product of form_cphd. channel: of a file, as read_cphd's: an index, an identifier or a
+    polarization.
 
     -> dict(ant [P, 3] (antenna phase centers, ECEF: the mean of the transmit and receive positions), srp [3] (the
     mid-aperture scene reference point, ECEF), band (first, last frequency, Hz), times [P] (transmit, s from the
@@ -244,6 +245,7 @@ def geometry(source, channel=0):
     r = io._open_cphd(source)
     m = r.cphd_meta
     v03 = str(getattr(r, 'cphd_version', '') or '').startswith('0.3')
+    channel = io._cphd_channel(r, m, v03, channel)[0]
     vb = r.read_pvp_array(channel)
     tx, rcv, srp = (np.asarray(vb[k], np.float64) for k in ('TxPos', 'RcvPos', 'SRPPos'))
     f0, fs = (np.asarray(vb[k], np.float64) for k in (('Fx0', 'Fx_SS') if v03 else ('SC0', 'SCSS')))
@@ -1992,7 +1994,8 @@ def process_stack(cphds, output=None, *, product='mean', grid=None, reference=0,
         two collections of a coherent pair are formed from their common support (stack.common_support): the
         pulses that look from the interval of azimuth both apertures cover and, on each pulse, the frequencies
         whose ground-range wavenumbers both bands hold, under one weighting of that support. What one collection
-        has alone only lowers the coherence, and it is removed from the phase history, not from the image.
+        has alone only lowers the coherence, and it is removed from the phase history, not from the image. The support
+        is planned from CPHD files: a pair of raw files is formed as each would be alone, with a FastSARWarning.
     dem: an interferogram's surface (stack.interferogram's), whose topographic phase is removed. It does not
         focus anything: terrain-informed focusing (fastsar.terrain, process_cphd(dem=)) corrects an image on a
         collection's own axes along its line of sight, and the collections of a stack share one grid.
@@ -2051,13 +2054,15 @@ def process_stack(cphds, output=None, *, product='mean', grid=None, reference=0,
     t_start = time.perf_counter()
     timing = dict(read=0.0, form=0.0, register=0.0, combine=0.0, write=0.0)
     notes = []
-    geos = None
-    try:
-        geos = [geometry(p, channel) for p in paths]
-    except Exception as e:                                           # not CPHD files: no plan from their pulses
-        if grid is None:
-            raise ValueError(f'the default grid is planned from the per-pulse parameters of CPHD files ({e}): '
-                             'give grid= (fastsar.stack.ground_grid)') from e
+    # what is planned from the per-pulse parameters of CPHD files: the default grid, and a pair's common support
+    geos, raw = None, None
+    if grid is None or product != 'mean':
+        raw = next((f'{p} is {kind}' for p, (reader, kind) in zip(paths, map(io._reader_of, paths)) if reader is not io.read_cphd), None)
+        if raw is None:
+            geos = [geometry(p, channel) for p in paths]
+        elif grid is None:
+            raise ValueError(f'the default grid is planned from the per-pulse parameters of CPHD files, and {raw}: give grid= '
+                             '(fastsar.stack.ground_grid)')
     g = _default_grid(paths[reference], geos, reference, spacing, extent) if grid is None else as_grid(grid)
     mpx = g['shape'][0] * g['shape'][1] / 1e6
 
@@ -2070,6 +2075,10 @@ def process_stack(cphds, output=None, *, product='mean', grid=None, reference=0,
 
     order = [reference] + [k for k in range(n) if k != reference]
     select, support, bl = {}, None, None
+    if product != 'mean' and raw is not None:
+        notes.append(f'no common support was planned for the pair, which takes CPHD files, and {raw}: each collection was formed '
+                     'as it would be alone, and what one has alone lowers the coherence')
+        _warnings.warn('process_stack: ' + notes[-1])
     if product != 'mean' and geos is not None:                       # the pair on its common support
         cs = common_support(geos[order[0]], geos[order[1]], g['center'])
         bl = baseline(geos[order[0]], geos[order[1]], g['center'])

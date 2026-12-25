@@ -42,6 +42,8 @@ Behavior that changes without a change of call (the
   `form_cphd` and `form_sentinel1`.
 - `stripmap.omegak`, `rda`, `focus_stripmap` and `burst.focus_burst` take `backend='auto'` (a GPU or a TPU where
   there is one) and run wholly on the device.
+- `process_stack`'s coherent pairs with a channel given by its name and a grid are formed from their common support, as with its
+  index: 0.5 left the support out and did not say so. A planning error it hid is now raised.
 - `quicklook(backend='auto')` and polar format's `'auto'` choose the device by a cost model.
 - The raw readers' default polarization is the co-polarized one. `io.read_sentinel1`, `form_sentinel1` and
   `io.sentinel1_bursts` take VV of a VV and VH product (0.5 took VH, whose file comes first by name), and `io.read_nisar`,
