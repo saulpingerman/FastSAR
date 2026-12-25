@@ -979,6 +979,8 @@ def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams
     window = _check_flag('window', window)
     t_start = time.time()
     timing = dict(read=0.0, grid=0.0, profiles=0.0, kernel=0.0, accumulate=0.0, combine=0.0)
+    if reader is not None and carrier_notch:
+        raise ValueError("carrier_notch= is an option of PALSAR's own reader: with reader=, cut the band out in the caller's read(path, index)")
     backend = _scansar_backend(backend)
     if reader is None:
         scene = io._PalsarScene(path, polarization)          # the file parsed once for all its bursts

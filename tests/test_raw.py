@@ -726,6 +726,8 @@ def test_form_scansar_interference_at_the_carrier(scansar, tmp_path):
         n1 = len([x for x in w if 'at the carrier' in str(x.message)])
         fastsar.form_scansar(d, carrier_notch=True, **kw)
         assert (n1, len([x for x in w if 'at the carrier' in str(x.message)])) == (1, 1)
+    with pytest.raises(ValueError, match="caller's read"):                        # a caller's reader has its own samples: not in silence
+        fastsar.form_scansar(d, carrier_notch=True, reader=(io.palsar_bursts, io.read_palsar), **kw)
 
 
 def test_palsar_bursts(scansar, palsar):
