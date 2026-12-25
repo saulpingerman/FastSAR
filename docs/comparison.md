@@ -52,9 +52,10 @@ min against 367 s measured.
   linear interpolation at 8 times, within 0.1 dB of FastSAR's linear row, which uses the same scheme.
 
 With the algorithm held fixed, FastSAR's exact backprojection (cubic) is 47 times faster than ISCE3's estimated time
-on the CPU and 96 times on the L4, with lower errors in every region; with linear interpolation it takes 10.8 s
-against 11.6 s for MatX's corrected form at matched accuracy, a difference of the size seen between L4 instances
-from day to day. The factorized algorithm cuts the time by a further factor of 5.9 on the L4 and 33 on the CPU.
+on the CPU and 96 times on the L4, with lower errors in every region. With linear interpolation it takes 10.8 s against
+11.6 s for MatX's corrected form at matched accuracy. L4 instances have differed by 3 to 6% from day to day, so the two
+kernels are about equally fast. The factorized algorithm cuts the time by a further factor of 5.9 on the L4 and 33 on
+the CPU.
 
 On the same CPU, the AFRL toolbox's `pfa_mem` (Octave) forms a polar-format image in 44.5 s and GRDL's polar format in
 24.5 s. Neither corrects the planar-wavefront displacement. Their log-amplitude correlations with the reference are 0.80
