@@ -194,6 +194,9 @@ unchanged.
   leaves out of its pulse train and lack the ends without samples. A pair of which one file leaves out 9% of its train (two of 61 real
   files leave out 4 and 9%) was formed from apertures a tenth of their width apart, at a coherence of 0.96 where 1.00 was there.
   `stack.geometry` now counts the pulses as read (`pulses=`: of a selection), and `process_stack` plans on the pulses its `reader_options` select.
+- `io.gps_seconds` added 18 leap seconds whatever the date: 1 s too many from July 2015 to 2016 and 2 s before. Sentinel-1 bursts of
+  those years had the wrong burst ID (`meta['burst']['burst_id']`: 37% and 76% of them in a simulation), and `form_sentinel1(annotation=)` found
+  no burst in ESA's SLC. It takes the leap seconds of the date, and refuses one before 2012-07-01.
 - The filter taps and the quick look's tables that `cuda` keeps between calls are kept per device: on a second GPU of the process they
   were the first one's arrays.
 - `ImageFormer` on `cuda` where the GPU holds the history but no block of the upload beside it (2.5 to 2.9 GB free for a history of

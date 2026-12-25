@@ -326,7 +326,8 @@ Warning classes ([versioning.md](versioning.md#warnings)); filter by class, sinc
   `fastsar.form_sentinel1` forms the product.
 - `sentinel1_manifest(path)`: the fields of a Sentinel-1 product's `manifest.safe`, `dict(anx, relative_orbit,
   absolute_orbit, mode, pass)` (`anx`: GPS seconds of the ascending node). `gps_seconds(utc)`: the GPS seconds of
-  a UTC time `'YYYY-MM-DDThh:mm:ss.ffffff'` (the packets' time scale).
+  a UTC time `'YYYY-MM-DDThh:mm:ss.ffffff'` (the packets' time scale), with the leap seconds of its date; `ValueError` before
+  2012-07-01.
 - `troposphere_delay(tx, rcv, srp)`: two-way delay [P] (s) of a standard atmosphere at the scene reference point
   (Saastamoinen hydrostatic zenith delay, cosecant mapping); what `read_cphd(troposphere='model')` removes.
 - `sicd_points(sicd, rows, cols, meta, hae=None)`: local positions of SICD pixels on any grid type.

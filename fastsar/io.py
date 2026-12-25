@@ -2747,11 +2747,18 @@ def sentinel1_manifest(path):
     return out
 
 
+_GPS_LESS_UTC = (('2012-07-01', 16), ('2015-07-01', 17), ('2017-01-01', 18))      # s, from each date on (none announced since)
+
+
 def gps_seconds(utc):
-    """GPS seconds (the packets' time scale, from 1980-01-06) of a UTC time 'YYYY-MM-DDThh:mm:ss.ffffff[Z]' after
-    2017 (GPS - UTC = 18 s)."""
+    """GPS seconds (the packets' time scale, from 1980-01-06) of a UTC time 'YYYY-MM-DDThh:mm:ss.ffffff[Z]', with the leap
+    seconds of its date (GPS less UTC: 16 s from 2012-07-01, 17 from 2015-07-01, 18 from 2017-01-01). ValueError before
+    2012-07-01, two years before the first Sentinel-1 data, where the table begins."""
     t = np.datetime64(str(utc).rstrip('Z'), 'ns')
-    return float((t - np.datetime64('1980-01-06T00:00:00', 'ns')) / np.timedelta64(1, 's')) + 18.0
+    leap = [s for day, s in _GPS_LESS_UTC if t >= np.datetime64(day, 'ns')]
+    if not leap:
+        raise ValueError(f'gps_seconds: {utc} is before {_GPS_LESS_UTC[0][0]}, where the table of leap seconds begins')
+    return float((t - np.datetime64('1980-01-06T00:00:00', 'ns')) / np.timedelta64(1, 's')) + leap[-1]
 
 
 def sentinel1_slc_delay(annotation):
