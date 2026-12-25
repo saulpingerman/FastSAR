@@ -111,7 +111,7 @@ def test_what_settled_before_is_the_same():
 def test_a_height_out_of_reach_is_nan_and_says_so():
     out = scene(50.0)
     i, j = lattice(out, 3)
-    with pytest.warns(fastsar.FastSARWarning, match='9 of 9 points have no position .*beyond what the pixel') as w:
+    with pytest.warns(fastsar.FastSARWarning, match='9 of 9 points have no position .*9 where the height given is out of reach') as w:
         g = products.geolocate(out, i, j, height=2e6)
     assert len(w) == 1 and np.all(np.isnan(np.stack(g)))
 
@@ -137,15 +137,94 @@ def test_steps_of_the_surface():
     assert np.nanmax(np.abs(products.locate(out, *g) - np.stack([i, j], -1))) < 1e-3
 
 
-def test_off_the_dem_is_nan_without_a_warning():
+def _said(f):
+    """f's result and its FastSARWarnings."""
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter('always')
+        g = f()
+    return g, [str(v.message) for v in w if issubclass(v.category, fastsar.FastSARWarning)]
+
+
+def test_off_the_dem_is_nan_and_counted():
     out = scene(50.0)
     i, j = lattice(out)
     half = lambda la, lo: np.where(np.asarray(lo) < LON, H0 + 700.0, np.nan)
-    with warnings.catch_warnings():
-        warnings.simplefilter('error')
-        g = products.geolocate(out, i, j, height=half)
+    g, said = _said(lambda: products.geolocate(out, i, j, height=half))
     ok = np.isfinite(g[0])
     assert 0.2 < ok.mean() < 0.8 and np.abs(g[2][ok] - H0 - 700.0).max() < 2.1e-3 and g[1][ok].max() < LON
+    assert len(said) == 1 and said[0].startswith(f'geolocate: {(~ok).sum()} of {ok.size} points') and 'the surface has no height' in said[0]
+
+
+def test_every_nan_point_is_counted_at_a_step_near_the_dems_end():
+    """A step whose face some pixels show, on a DEM that ends 2 km on: those pixels are in the warning too."""
+    out = scene(35.0, nx=200, ny=200, sp=1.0)
+    i, j = lattice(out, 41)
+
+    def dem(lat, lon):
+        x = io.ecf_to_local(io.geodetic_to_ecf(lat, lon, np.full(np.shape(lat), H0)), out['meta'])
+        h = H0 + np.where(np.abs(x[..., :2]).max(-1) < 30, 30.0, 0.0)
+        return np.where(np.abs(x[..., :2]).max(-1) < 2e3, h, np.nan)
+    g, said = _said(lambda: products.geolocate(out, i, j, height=dem))
+    none = np.isnan(g[0])
+    assert 0 < none.sum() < 0.1 * none.size
+    assert len(said) == 1 and said[0].startswith(f'geolocate: {none.sum()} of {none.size} points') and 'vertical step' in said[0]
+
+
+def full_search(out, i, j, dem):
+    """Every pixel's circle of range and Doppler looked at in steps of 1.5 m of height, each crossing refined: whether a point of
+    the surface shows at the pixel. By the definition, without the library's search."""
+    p = out['origin'] + i[..., None] * out['spx'] * out['e1'] + j[..., None] * out['spy'] * out['e2']
+    q = out['meta']['tx']
+    a, v = q[len(q) // 2], q[len(q) // 2 + 1] - q[len(q) // 2 - 1]
+    v = v / np.linalg.norm(v)
+    c = a + ((p - a) @ v)[..., None] * v
+    u = p - c
+    w = np.cross(v, u)
+    at = lambda t: c + np.cos(t)[..., None] * u + np.sin(t)[..., None] * w
+
+    def f(t):
+        la, lo, h = io.ecf_to_geodetic(io.local_to_ecf(at(t), out['meta']))
+        return h - dem(la, lo)
+    rho = np.linalg.norm(u, axis=-1)
+    found = np.zeros(i.shape, bool)
+    for s in np.arange(-450.0, 450.0, 1.5):
+        lo, hi = s / rho, (s + 1.5) / rho
+        a_, b_ = f(lo), f(hi)
+        m = np.sign(a_) * np.sign(b_) <= 0
+        if m.any():
+            for _ in range(24):
+                mid = 0.5 * (lo + hi)
+                z = f(mid)
+                left = np.sign(z) == np.sign(a_)
+                lo, hi = np.where(left, mid, lo), np.where(left, hi, mid)
+            found |= m & (np.abs(f(0.5 * (lo + hi))) < 2e-3)
+    return found
+
+
+@pytest.mark.parametrize('mask', ['cells of 3 m', 'cells of 25 m', 'cells of 120 m', 'a strip of 12 m', 'a strip of 60 m', 'one post of 12 m in ten'])
+def test_no_good_point_is_lost_beside_gaps(mask):
+    """A hilly surface known in random cells or in a narrow strip only: every pixel that a full search of its circle finds a ground
+    point for has one, on the surface, and the others are NaN. (Isolated patches of 4 m, one in ten, lose 3% of theirs: the
+    search looks every 12 m along a circle.)"""
+    out = scene(45.0, squint=12.0, nx=90, ny=90, sp=7.0)
+    i, j = np.meshgrid(np.arange(90.0), np.arange(90.0), indexing='ij')
+    keys = np.random.default_rng(11).random((997, 991))
+
+    def dem(lat, lon):
+        x = io.ecf_to_local(io.geodetic_to_ecf(lat, lon, np.full(np.shape(lat), H0)), out['meta'])
+        h = H0 + 40.0 * np.sin(x[..., 0] / 90.0) * np.cos(x[..., 1] / 70.0) + 60.0
+        if mask.startswith('a strip'):
+            known = np.abs(x[..., 0] * 0.8 + x[..., 1] * 0.6 - 40.0) < 0.5 * float(mask.split()[3])
+        else:
+            c = 12.0 if mask.startswith('one') else float(mask.split()[2])
+            k = np.floor(np.nan_to_num(x[..., :2]) / c).astype(int)
+            known = keys[k[..., 0] % 997, k[..., 1] % 991] < (0.1 if mask.startswith('one') else 0.5)
+        return np.where(known, h, np.nan)
+    (la, lo, h), said = _said(lambda: products.geolocate(out, i, j, height=dem))
+    ok, want = np.isfinite(la), full_search(out, i, j, dem)
+    assert np.abs(h - dem(la, lo))[ok].max() < 2.1e-3 and len(said) == 1
+    print(f'{mask}: {want.sum()} of {want.size} pixels have a ground point; lost {(want & ~ok).sum()}, found beyond the full search {(ok & ~want).sum()}')
+    assert (want & ~ok).sum() == 0                          # (those found beyond the search, in cells it stepped over, are on the surface too)
 
 
 @pytest.mark.needs('rasterio')

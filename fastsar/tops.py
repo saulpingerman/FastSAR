@@ -378,9 +378,10 @@ def zero_doppler_grid(meta, times, ranges, height=0.0, step=32):
     smooth: under a micrometre over 32 samples). For heights per pixel: those points at the heights' median, each
     then moved along its zero-Doppler circle to its own height: four steps on the look angle, which settle gentle ground
     (a surface function's slope is not in them), and from there, for the points not yet on the surface to 2 mm,
-    geolocate's search. Where a surface lays over itself one of its points is returned. A pixel without a height (NaN:
-    off a DEM) keeps the height of the start; a point that no height reaches, or that shows the face of a vertical step, is NaN,
-    with a FastSARWarning that counts them."""
+    geolocate's search. Where a surface lays over itself one of its points is returned. A pixel without a height (off a
+    DEM, in a gap of it: over the sea many DEMs have no tile), one that the height given does not reach, and one that shows
+    the face of a vertical step are NaN, with a FastSARWarning that counts them; a function that returns the sea's height
+    where the DEM has none fills them."""
     from scipy.interpolate import CubicSpline
     from .raw import hermite_orbit, zero_doppler_points
     from .io import ecf_to_local, ecf_to_geodetic
@@ -414,8 +415,8 @@ def zero_doppler_grid(meta, times, ranges, height=0.0, step=32):
     if per_pixel:
         # p = a + r (cos q down + sin q right) on each line's zero-Doppler circle: q moved until the point's height
         # is the pixel's (dh / dq = up . dp / dq; the start is within the relief of the heights' median)
-        from .products import _settle, _H_TOL
-        lost = 0
+        from .products import _nan_note, _settle, _H_TOL
+        bare = step = 0
         for i0 in range(0, L, 64):
             sl = slice(i0, min(L, i0 + 64))
             a = pos[sl][:, None, :]
@@ -425,6 +426,7 @@ def zero_doppler_grid(meta, times, ranges, height=0.0, step=32):
             for _ in range(4):
                 lat, lon, h = ecf_to_geodetic((a + w).reshape(-1, 3))
                 want = (np.asarray(height(lat, lon), np.float64) if callable(height) else height[sl].ravel())
+                last = q.copy(), h - want
                 want = np.where(np.isfinite(want), want, h0)
                 la, lo = np.radians(lat), np.radians(lon)
                 up = np.stack([np.cos(la) * np.cos(lo), np.cos(la) * np.sin(lo), np.sin(la)], -1).reshape(w.shape)
@@ -437,7 +439,7 @@ def zero_doppler_grid(meta, times, ranges, height=0.0, step=32):
             out[sl] = a + w
             lat, lon, h = ecf_to_geodetic(out[sl].reshape(-1, 3))
             want = (np.asarray(height(lat, lon), np.float64) if callable(height) else height[sl].ravel())
-            k = np.flatnonzero(~(np.abs(h - np.where(np.isfinite(want), want, h0)) <= _H_TOL))
+            k = np.flatnonzero(~(np.abs(h - want) <= _H_TOL))
             if len(k):
                 ak = np.broadcast_to(a, w.shape).reshape(-1, 3)[k]
                 wk = w0.reshape(-1, 3)[k]
@@ -447,15 +449,15 @@ def zero_doppler_grid(meta, times, ranges, height=0.0, step=32):
                 def above(m, s):
                     la, lo, hm = ecf_to_geodetic(at(m, s))
                     return hm - (np.asarray(height(la, lo), np.float64) if callable(height) else want[k[m]]), hm
-                s, blank = _settle(above, r.ravel()[k], q.ravel()[k])
-                lost += int(np.count_nonzero(~np.isfinite(s) & ~blank))
-                p = at(np.arange(len(k)), np.where(blank & ~np.isfinite(s), 0.0, s))
+                s, none = _settle(above, r.ravel()[k], q.ravel()[k], (h - want)[k], h[k], (last[0].ravel()[k], last[1][k]))
+                gone = ~np.isfinite(s)
+                bare, step = bare + int(np.count_nonzero(gone & none)), step + int(np.count_nonzero(gone & ~none))
                 o = out[sl].reshape(-1, 3)
-                o[k] = p
+                o[k] = at(np.arange(len(k)), s)
                 out[sl] = o.reshape(w.shape)
-        if lost:
-            _warnings.warn(f'zero_doppler_grid: {lost} of {L * N} points have no position at the height given and are NaN: the '
-                           'height is out of reach at their range, or the surface has a vertical step there')
+        why = _nan_note(L * N, bare, step, None if callable(height) else 'the height given is out of reach at their range')
+        if why:
+            _warnings.warn(f'zero_doppler_grid: {why}')
     return ecf_to_local(out, meta)
 
 

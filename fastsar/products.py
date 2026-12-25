@@ -470,7 +470,6 @@ def locate(out, lat, lon, height=0.0):
 
 
 _H_TOL = 2e-3            # m: a point is on the surface when its height is the surface's to this
-_RELIEF = 12e3            # m: how far above and below the image plane a surface function is searched
 
 
 def geolocate(out, i, j, height=None, iterations=10, tol=1e-4):
@@ -482,25 +481,47 @@ def geolocate(out, i, j, height=None, iterations=10, tol=1e-4):
     The search starts at the image plane: `iterations` Newton steps of at most 100 m along the circle, which settle within
     `tol` (m) on most scenes; points that need more are followed until they are on the surface to 2 mm, at any height
     the circle reaches. Where a surface lays over itself several of its points appear at the pixel, and one is returned.
-    NaN where the function gives no height (off a DEM), and, with a FastSARWarning that counts them, where no point of
-    the surface appears at the pixel: a number that the circle does not reach, or a vertical step of the surface,
-    whose face the pixel shows and the function does not describe."""
-    llh, lost, why = _geolocate(out, i, j, height, iterations, tol)
-    if lost:
-        _warnings.warn(f'geolocate: {lost} of {np.size(llh[0])} points have no position on the surface given and are NaN: {why}')
+    NaN, with a FastSARWarning that counts them, where the function gives no height at the point (off a DEM, in a gap of
+    it) and where no point of the surface appears at the pixel: a number that the circle does not reach, or a vertical step
+ Beside gaps in a DEM the search looks
+    every 12 m along the circle: an isolated patch of known heights narrower than that can be missed."""
+    llh, why = _geolocate(out, i, j, height, iterations, tol)
+    if why:
+        _warnings.warn(f'geolocate: {why}')
     return llh
 
 
 def _geolocate(out, i, j, height, iterations=10, tol=1e-4):
-    """geolocate's result, how many points no surface point was found for, and why (None)."""
+    """geolocate's result, and what to say of its NaN points (None: there is none)."""
     c, grid, ant = _plane(out)
     i, j = np.broadcast_arrays(np.asarray(i, np.float64), np.asarray(j, np.float64))
     p = (c + (i - grid['nx'] / 2.0)[..., None] * grid['spx'] * grid['e1']
          + (j - grid['ny'] / 2.0)[..., None] * grid['spy'] * grid['e2'])
     if height is None:
-        return _llh(p, out['meta']), 0, None
+        return _llh(p, out['meta']), None
     a, v = _aperture(ant)
-    a = a + c
+    x, bare, step = _on_surface(p, a + c, v, lambda x: _llh(x, out['meta']), height, iterations, tol)
+    return _llh(x, out['meta']), _nan_note(np.size(i), bare, step, 'the height given is out of reach' if not callable(height) else None)
+
+
+def _nan_note(n, bare, step, why=None):
+    """The words for `bare` points without a height and `step` points without a place on the surface among n, or None."""
+    parts = []
+    if bare:
+        parts.append(f'{bare} where the surface has no height (off a DEM, or in a gap of it)')
+    if step:
+        parts.append(f'{step} where ' + (why or 'no point of the surface appears (the face of a vertical step)'))
+    return f'{bare + step} of {n} points have no position on the surface given and are NaN: ' + ' and '.join(parts) if parts else None
+
+
+def _on_surface(p, a, v, llh, height, iterations=10, tol=1e-4):
+    """The points of a surface that appear at the points p [..., 3] of an image plane: those of the same range and Doppler
+    cone angle from the aperture center a with the direction of flight v (unit), on the circle about the track's line through
+    p. llh(x) -> latitude, longitude, height above the ellipsoid; height: a number (or an array), or a function of latitude
+    and longitude. The one relation between height and place that geolocate, the topographic phase of an interferogram and,
+    in closed form, project use; along it a raised point moves across the line of sight and the track, which is along the
+    line of sight's ground direction at broadside alone. -> (x, NaN where there is none; how many of those have no
+    height; how many no point of the surface)."""
     q = a + ((p - a) @ v)[..., None] * v                       # circle center on the track's line, radius rho
     r = p - q
     rho = np.linalg.norm(r, axis=-1, keepdims=True)
@@ -511,37 +532,40 @@ def _geolocate(out, i, j, height, iterations=10, tol=1e-4):
         x = lambda t: q + rho * (np.cos(t)[..., None] * u + np.sin(t)[..., None] * w)
 
         def f(t):
-            la, lo, h = _llh(x(t), out['meta'])
+            la, lo, h = llh(x(t))
             return h - _height(height, la, lo), h
         return x, f
 
     x, f = circle(q, rho, u, w, height)
-    t = _newton(f, rho[..., 0], np.zeros(i.shape), int(iterations), tol)
-    off = ~(np.abs(f(t)[0]) <= _H_TOL)
+    t = _newton(f, rho[..., 0], np.zeros(p.shape[:-1]), int(iterations), tol)
+    v, hp = f(t)
+    off = ~(np.abs(v) <= _H_TOL)
     if not off.any():
-        return _llh(x(t), out['meta']), 0, None
+        return x(t), 0, 0
     # the points not there yet, on their own
     fixed = not callable(height)
-    hs = np.broadcast_to(np.asarray(height, np.float64), i.shape)[off] if fixed else height
-    _, fo = circle(q[off], rho[off], u[off], w[off], hs)
-    ro, up = rho[off][:, 0], np.array([0.0, 0.0, 1.0])
+    hs = np.broadcast_to(np.asarray(height, np.float64), p.shape[:-1])[off] if fixed else height
+    qo, rh, uo, wo = q[off], rho[off], u[off], w[off]
     if fixed:
         # the height along the circle climbs from its lowest point to its highest: one crossing on the pixel's side
-        top = np.arctan2(w[off] @ up, u[off] @ up)
+        up = _up_at(llh, x(np.zeros(p.shape[:-1]))[off])
+        top = np.arctan2(np.einsum('ij,ij->i', wo, up), np.einsum('ij,ij->i', uo, up))
         lo, hi = (np.where(top >= 0, top - np.pi, top), np.where(top >= 0, top, top + np.pi))
         s = _crossing(lambda s: fo(s)[0], lo, hi, np.zeros(lo.shape))
-        why = "the height given is beyond what the pixel's circle of range and Doppler reaches"
-        t = np.array(t)
-        t[off] = s
+        _, fo = circle(qo, rh, uo, wo, hs)
+        bare = np.isnan(hs)
     else:
-        qo, rh, uo, wo = q[off], rho[off], u[off], w[off]
-        s, blank = _settle(lambda k, s: circle(qo[k], rh[k], uo[k], wo[k], hs)[1](s), ro, t[off])
-        why = 'the surface has no point there, or a vertical step whose face the pixel shows'
-        t = np.array(t)
-        t[off] = s
-        return _llh(x(t), out['meta']), int(np.count_nonzero(~np.isfinite(s) & ~blank)), why
-    n = int(np.count_nonzero(~np.isfinite(t[off])))
-    return _llh(x(t), out['meta']), n, why
+        s, bare = _settle(lambda k, s: circle(qo[k], rh[k], uo[k], wo[k], hs)[1](s), rh[:, 0], t[off], v[off], hp[off])
+    t = np.array(t)
+    t[off] = s
+    none = ~np.isfinite(s)
+    return x(t), int(np.count_nonzero(none & bare)), int(np.count_nonzero(none & ~bare))
+
+
+def _up_at(llh, x):
+    """Unit vectors [n, 3] along which the height above the ellipsoid climbs at the points x, by differences."""
+    d = np.stack([llh(x + 10.0 * e)[2] - llh(x - 10.0 * e)[2] for e in np.eye(3)], -1)
+    return d / np.linalg.norm(d, axis=-1, keepdims=True)
 
 
 def _newton(f, rho, t, steps, tol):
@@ -561,25 +585,125 @@ def _newton(f, rho, t, steps, tol):
     return t
 
 
-def _settle(f, rho, t):
-    """The surface points on circles [n] that a first search has not reached: Newton steps from t, the points that are on the
-    surface to _H_TOL left out of the later ones, then _march from t = 0. f(k, t): (height above the surface, height) of the
-    points k at their angles t. -> (t [n], NaN where the surface has no point; whether the search met a place without a
-    height [n], for those that _march took)."""
+def _settle(f, rho, t, v, h, before=None):
+    """The surface points on circles [n] that a first search has not reached. f(k, t): (height above the surface, height) of
+    the points k at their angles t; t, v, h [n]: where the search stands and the two heights there; before: t and v of its
+    last step but one, if it has them. For those that stand over the surface secant steps, one evaluation each, in which a place
+    without a height counts as as high as the surface where the point last met it; then, for every point left and each on its
+    own, _scan over the heights the surface has. -> (t [n],
+    NaN where the surface has no point; whether the point has no height at its place on the image plane [n])."""
     n = len(rho)
-    t, blank = np.where(np.isfinite(t), t, 0.0), np.zeros(n, bool)
-    left, march = np.arange(n), []
-    for _ in range(6):
-        t[left] = _newton(lambda s: f(left, s), rho[left], t[left], 10, 1e-4)
-        v = f(left, t[left])[0]
-        march.append(left[~np.isfinite(v)])
-        left = left[np.isfinite(v) & ~(np.abs(v) <= _H_TOL)]
-        if not len(left):
+    t, bare = np.where(np.isfinite(t), t, 0.0), ~np.isfinite(v)
+    ground = h - v                                              # the surface's height where a point last met it
+    known = ground[np.isfinite(ground)]
+    done = np.zeros(n, bool)
+    if len(known):
+        k = np.flatnonzero(~bare)
+        r, t1, v1, g = rho[k], t[k], v[k], ground[k]
+        a, b = (np.full(len(k), np.nan),) * 2 if before is None else (before[0][k], before[1][k])
+        for _ in range(10):
+            with np.errstate(divide='ignore', invalid='ignore'):
+                d = -v1 * (t1 - a) / (v1 - b)
+            d = np.clip(np.where(np.isfinite(d), d, np.where(v1 > 0, 5.0, -5.0) / r), -300.0 / r, 300.0 / r)
+            a, b, t1 = t1, v1, t1 + d
+            z, hk = f(k, t1)
+            ok = np.isfinite(z)
+            g = np.where(ok, hk - z, g)
+            v1 = np.where(ok, z, hk - g)
+            end = np.abs(v1) <= _H_TOL
+            t[k[ok & end]], done[k[ok & end]] = t1[ok & end], True
+            m = ~end
+            k, r, g, a, b, t1, v1 = k[m], r[m], g[m], a[m], b[m], t1[m], v1[m]
+            if not len(k):
+                break
+        known = np.append(known, g)
+    left = np.flatnonzero(~done)
+    if len(left) and not len(known):
+        # no point has met the surface: its heights, if it has any here, from at most 4,096 points over all heights on Earth
+        p = left[::-(-len(left) // 4096)]
+        for s in range(0, len(p), 1024):
+            q = p[s:s + 1024]
+            z, hq = _samples(f, q, rho[q], *_heights(f, q, rho[q], -500.0, 9000.0), _STEP)[1:]
+            known = np.append(known, (hq - z)[np.isfinite(z)])
+    t[left] = np.nan
+    if len(known):
+        lo, hi = known.min() - 100.0, known.max() + 100.0
+        for s in range(0, len(left), 4096):
+            q = left[s:s + 4096]
+            t[q] = _scan(f, q, rho[q], lo, hi)
+            q = q[np.isnan(t[q])]
+            if len(q):                              # still over the surface at the lowest height, or under it at the highest
+                a, b = _heights(f, q, rho[q], lo, hi)
+                q = q[(f(q, a)[0] > 0) | (f(q, b)[0] < 0)]
+            if len(q):
+                t[q] = _scan(f, q, rho[q], lo - 5000.0, hi + 5000.0)
+    return t, bare
+
+
+def _heights(f, k, rho, lo, hi):
+    """The angles at which the circles k pass the heights lo and hi (to some metres), on the pixels' side of the circle."""
+    dt = 1.0 / rho
+    h0, h1 = f(k, np.zeros(len(k)))[1], f(k, dt)[1]
+    out = []
+    for want in (lo, hi):
+        t, g, h = np.zeros(len(k)), h1 - h0, h0
+        for _ in range(3):
+            t = np.clip(t + (want - h) / np.where(np.abs(g) > 0.05, g, 0.05 * np.where(g < 0, -1, 1)) * dt, -0.5, 0.5)
+            h = f(k, t)[1]
+        out.append(t)
+    return out
+
+
+def _samples(f, k, rho, a, b, step):
+    """f at angles between a and b, `step` metres apart along the circles (at most 1,025 of them) -> t, z, h [n, m]."""
+    m = int(np.clip(np.ceil(np.max(np.abs(b - a) * rho) / step), 2, 1024)) + 1
+    t = a[:, None] + (b - a)[:, None] * np.linspace(0.0, 1.0, m)
+    z, h = f(np.repeat(k, m), t.ravel())
+    return t, z.reshape(t.shape), h.reshape(t.shape)
+
+
+_STEP = 12.0             # m: how far apart _scan looks at a circle first
+
+
+def _scan(f, k, rho, lo, hi):
+    """The surface's points on the circles k, looked for at every _STEP between the heights lo and hi: where the height above
+    the surface changes sign between two samples, nearest to the image plane first; where no two neighbors tell (the
+    surface has gaps), at every 1.5 m about the sample closest to the surface, and from the closest of those by secant
+    steps. -> t, NaN where the surface is not met."""
+    out = np.full(len(k), np.nan)
+    a, b = _heights(f, k, rho, lo, hi)
+    for step in (_STEP, 1.5):
+        m = np.flatnonzero(np.isnan(out))
+        if not len(m):
             break
-    k = np.sort(np.concatenate(march + [left]))
-    if len(k):
-        t[k], blank[k] = _march(lambda m, s: f(k[m], s), rho[k])
-    return t, blank
+        t, z, _ = _samples(f, k[m], rho[m], a[m], b[m], step)
+        hit = np.sign(z[:, 1:]) * np.sign(z[:, :-1]) <= 0
+        far = np.where(hit, np.abs(t[:, 1:]), np.inf)
+        for _ in range(4):
+            c = np.argmin(far, 1)
+            q = np.flatnonzero(np.isfinite(far[np.arange(len(m)), c]) & np.isnan(out[m]))
+            if not len(q):
+                break
+            c = c[q]
+            t0, t1 = np.minimum(t[q, c], t[q, c + 1]), np.maximum(t[q, c], t[q, c + 1])
+            out[m[q]] = _crossing(lambda s: f(k[m[q]], s)[0], t0, t1, 0.5 * (t0 + t1))
+            far[q, c] = np.inf
+        near = np.where(np.isfinite(z), np.abs(z), np.inf)
+        c = np.argmin(near, 1)
+        i = np.arange(len(m))
+        seen = np.isfinite(near[i, c])
+        w = np.where(seen, (step + 2.0 * near[i, c]) / rho[m], np.nan)
+        a[m], b[m] = t[i, c] - w, t[i, c] + w
+        out[m[~seen]] = np.inf                                             # no height anywhere on it: not looked at again
+    m = np.flatnonzero(np.isnan(out))
+    if len(m):
+        t1, dt = 0.5 * (a[m] + b[m]), 0.05 / rho[m]
+        for _ in range(8):                                                 # the slope from whichever side has a height
+            z, z1, z0 = f(k[m], t1)[0], f(k[m], t1 + dt)[0], f(k[m], t1 - dt)[0]
+            d = np.where(np.isfinite(z1), z1 - z, z - z0)
+            t1 = np.where(np.abs(z) <= _H_TOL, t1, t1 - np.clip(z / d * dt, -3.0 / rho[m], 3.0 / rho[m]))
+        out[m] = np.where(np.abs(f(k[m], t1)[0]) <= _H_TOL, t1, np.nan)
+    return np.where(np.isfinite(out), out, np.nan)
 
 
 def _crossing(f, lo, hi, t):
@@ -602,37 +726,6 @@ def _crossing(f, lo, hi, t):
         t = np.where(done, t, s)
         ft = np.where(done, ft, f(t))
     return np.where(none | ~(np.abs(ft) <= _H_TOL), np.nan, t)
-
-
-def _march(f, rho):
-    """For circles whose Newton steps do not settle: outward from t = 0 both ways, 2 m at first and 3% more at each step, to
-    the nearest place where the surface is crossed and met. f(k, t) -> (height above the surface, height) of the circles k;
-    rho [n] (m). -> (t [n], NaN where none; whether the function gave no height somewhere on the way: off a DEM [n])."""
-    n = len(rho)
-    f0, h0 = f(np.arange(n), np.zeros(n))
-    out, seen = np.full(n, np.nan), ~np.isfinite(f0)              # seen: a place without a height
-    prev = {sg: (np.zeros(n), f0.copy()) for sg in (1, -1)}
-    alive = {sg: np.ones(n, bool) for sg in (1, -1)}
-    s, ds = 0.0, 2.0
-    while s < 20 * _RELIEF:
-        s, ds = s + ds, max(2.0, 0.03 * s)
-        for sg in (1, -1):
-            k = np.flatnonzero(np.isnan(out) & alive[sg])
-            if not len(k):
-                continue
-            t1 = sg * s / rho[k]
-            f1, h1 = f(k, t1)
-            seen[k] |= ~np.isfinite(f1)
-            tp, fp = prev[sg][0][k], prev[sg][1][k]
-            hit = np.sign(fp) * np.sign(f1) <= 0
-            if hit.any():
-                m, a, b = k[hit], np.minimum(tp, t1)[hit], np.maximum(tp, t1)[hit]
-                out[m] = _crossing(lambda q: f(m, q)[0], a, b, 0.5 * (a + b))
-            prev[sg][0][k], prev[sg][1][k] = t1, f1
-            alive[sg][k] = np.abs(h1 - h0[k]) < _RELIEF
-        if not np.any(np.isnan(out) & (alive[1] | alive[-1])):
-            break
-    return out, seen
 
 
 def _utm(lat, lon):

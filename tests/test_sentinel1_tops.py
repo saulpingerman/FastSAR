@@ -7,7 +7,7 @@ import warnings
 import numpy as np
 import pytest
 
-from fastsar import io, sim, sentinel1 as s1
+from fastsar import FastSARWarning, io, sim, sentinel1 as s1
 from fastsar.api import available_backends
 from fastsar.bp import backproject
 
@@ -624,7 +624,7 @@ def test_slc_heights(tops):
 
 def test_slc_heights_on_steep_ground(tops):
     """The same where the ground is steep: slopes across the track up to 0.6, where four steps left points up to hundreds of
-    meters off the surface; pixels off the surface function keep the start's height, a step's face is NaN and counted."""
+    meters off the surface; pixels without a height and those that show a step's face are NaN and counted."""
     from fastsar.io import local_to_ecf, ecf_to_geodetic, geodetic_to_ecf
     from fastsar.raw import hermite_orbit
     _, meta = io.read_sentinel1(tops['path'], swath='IW2', burst=0, meta=True, height=h0)
@@ -649,8 +649,12 @@ def test_slc_heights_on_steep_ground(tops):
         assert np.abs(np.einsum('lnk,lk->ln', w, v)).max() / np.linalg.norm(v[0]) < 1e-4
     # half the scene without a height; and a step of 200 m, whose face some pixels show
     hole = lambda la, lo: np.where(x(la, lo) > 0, np.nan, h0 + 50.0)
-    h = ecf_to_geodetic(local_to_ecf(ftops.zero_doppler_grid(meta, t, r, height=hole), meta).reshape(-1, 3))[2]
-    assert np.isfinite(h).all()
+    with pytest.warns(FastSARWarning, match='the surface has no height') as got:
+        Y = ftops.zero_doppler_grid(meta, t, r, height=hole)
+    none = ~np.isfinite(Y).all(-1)
+    assert 0.2 < none.mean() < 0.8 and f'{none.sum()} of {none.size} points' in str(got[0].message)
+    la, lo, h = ecf_to_geodetic(local_to_ecf(Y[~none], meta))
+    assert np.abs(h - h0 - 50.0).max() < 3e-3 and x(la, lo).max() <= 0
     seen = []
     for sg in (1, -1):
         step = lambda la, lo: h0 + np.where(sg * x(la, lo) > 0, 200.0, 0.0)
