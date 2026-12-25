@@ -83,8 +83,10 @@ with sarpy and sarkit. ImageFormAlgo is OTHER, which sarpy's `is_valid` rejects;
 `write_sicd(path, img, template)` writes an image formed on a vendor SICD's grid with what that SICD says of the
 collection and the grid, ImageFormAlgo OTHER and Grid.Type PLANE. What it says of the vendor's own pixels is left out:
 the `Radiometric` block (its factors do not hold for FastSAR's pixels; `radiometric=` takes a calibration of the image, or
-`'template'` to keep the block), the place of their spectrum (`DeltaKCOAPoly`), their weighting, valid area, processing
-steps and compensations. The impulse response widths and bands stay the template's, which hold for an image of the same
+`'template'` to keep the block), their weighting, valid area, processing
+steps and compensations. The place of the spectrum (`DeltaKCOAPoly`) is written for backprojection's phase at the template's center of
+aperture: where the image was made of other pulses than the vendor's, its column band lies 0.04 to 0.4 cycles per pixel from
+where the file says. The impulse response widths and bands stay the template's, which hold for an image of the same
 pulses and band under the same weighting. An RGZERO template keeps its grid type, for an image backprojected onto
 `io.sicd_points`; an image formed on a polar-format template's points in that way, not on its plane, is up to 6 m from where
 PLANE puts its corners. A
