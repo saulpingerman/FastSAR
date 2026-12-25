@@ -570,12 +570,12 @@ reader gives the same +2.15 m on ALPSRP191700690, so the offset is not FastSAR's
 are accurate along the track to about 2.5 m of the survey across the mission.
 
 Interference at the carrier. Transmitters on the ground share PALSAR's band, and in some scenes a band of noise 0.1 to
-0.5 MHz wide stands at the carrier, 1270 MHz. All eight products of southern California looked at, of 2007 to 2010,
-have it: 8 dB over the echoes' spectrum in HH and 10 dB in HV on ALPSRP237650680 (FBD), 9 dB on ALPSRP170550680 (FBS),
-2 to 7 dB in the beams of three WB1 scenes. Nine products of other places do not, within 1 dB: Colombia and central
-Australia (2007), the coast of Peru, the Sahara and Siberia (2008), Texas (2010) and Amazonia (three products, 2010 and
-2011). JAXA's products leave the band out; FastSAR keeps the samples as they are, as 0.5.0 did, and a `DataWarning`
-says when the band stands over the echoes.
+0.5 MHz wide stands at the carrier, 1270 MHz. All nine products of southern California looked at, of 2007 to 2010, have
+it: 8 dB over the echoes' spectrum in HH and 10 dB in HV on ALPSRP237650680 (FBD), 9 dB on ALPSRP170550680 (FBS), 2 to
+7 dB in the beams of three WB1 scenes. Ten products of other places do not, within 1 dB: Colombia and central Australia
+(2007), the coast of Peru, the Sahara and Siberia (2008), Madagascar (2009), Texas (2010) and Amazonia (three products,
+2010 and 2011). JAXA's products leave the band out; FastSAR keeps the samples as they are, as 0.5.0 did, and a
+`DataWarning` says when the band stands over the echoes.
 
 The noise has about the same level whatever the ground returns, so it makes weakly scattering ground too bright. On a
 scene of weak backscatter (ALPSRP241880680, FBD, 2010-08-09) `form_cphd`'s default HV image is 3.2 dB too bright in the
@@ -594,10 +594,13 @@ scene = fastsar.form_scansar('ALPSRS210882900-L1.0', carrier_notch=True)
 ```
 
 It raises the median coherence with JAXA's image on ALPSRP241880680 from 0.827 to 0.933 in HH and from 0.664 to 0.823
-in HV. Its price is a hole in the band where the default window weighs most. On 13 corner reflectors at Rosamond the
-nearest sidelobes rose by 2.5 dB in the median (FBD: from -25.8 to -23.3 dB; FBS: from -26.8 to -24.3 dB), the peaks
-fell by 0.3 dB (FBD) and 0.1 dB (FBS), and ground without interference comes out 0.2 dB darker. Leave it off where
-points matter, and where no warning comes.
+in HV, and on ALPSRP089300690 (FBD, 2007-09-28) from 0.753 to 0.944 in HH and from 0.546 to 0.728 in HV. The cut takes
+out what stands at the carrier and nothing else. That last scene's HV samples also hold pulsed interference about 5 MHz
+above and 6 MHz below the carrier; it stays in FastSAR's image, and JAXA's has less of it. Elsewhere in the band the
+two images agree at 0.98 to 0.99. The cut's price is a hole in the band where the default window weighs most. On 13
+corner reflectors at Rosamond the nearest sidelobes rose by 2.5 dB in the median (FBD: from -25.8 to -23.3 dB; FBS:
+from -26.8 to -24.3 dB), the peaks fell by 0.3 dB (FBD) and 0.1 dB (FBS), and ground without interference comes out 0.2
+dB darker. Leave it off where points matter, and where no warning comes.
 
 The ends of the lines. Each line states how many of its samples are pixels. In stripmap products the first samples past
 that count (8 in FBD, 16 in FBS, 10 in quad-pol) still hold echo and are kept; what follows them in FBD and FBS lines
