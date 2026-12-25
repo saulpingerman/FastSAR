@@ -473,7 +473,15 @@ def _llh(x, meta):
 
 
 def _height(height, lat, lon):
-    return np.broadcast_to(height(lat, lon) if callable(height) else height, np.shape(lat)).astype(np.float64)
+    if not callable(height):
+        return np.broadcast_to(height, np.shape(lat)).astype(np.float64)
+    ok = np.isfinite(lat) & np.isfinite(lon)
+    if np.all(ok):
+        return np.broadcast_to(height(lat, lon), np.shape(lat)).astype(np.float64)
+    out = np.full(np.shape(lat), np.nan)                        # a function is asked for places alone (one may index an array)
+    if np.any(ok):
+        out[ok] = height(lat[ok], lon[ok])
+    return out
 
 
 def locate(out, lat, lon, height=None):

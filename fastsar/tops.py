@@ -415,7 +415,7 @@ def zero_doppler_grid(meta, times, ranges, height=0.0, step=32):
     if per_pixel:
         # p = a + r (cos q down + sin q right) on each line's zero-Doppler circle: q moved until the point's height
         # is the pixel's (dh / dq = up . dp / dq; the start is within the relief of the heights' median)
-        from .products import _nan_note, _settle, _H_TOL
+        from .products import _height, _nan_note, _settle, _H_TOL
         bare = step = 0
         for i0 in range(0, L, 64):
             sl = slice(i0, min(L, i0 + 64))
@@ -448,7 +448,7 @@ def zero_doppler_grid(meta, times, ranges, height=0.0, step=32):
 
                 def above(m, s):
                     la, lo, hm = ecf_to_geodetic(at(m, s))
-                    return hm - (np.asarray(height(la, lo), np.float64) if callable(height) else want[k[m]]), hm
+                    return hm - (_height(height, la, lo) if callable(height) else want[k[m]]), hm
                 s, none = _settle(above, r.ravel()[k], q.ravel()[k], (h - want)[k], h[k], (last[0].ravel()[k], last[1][k]),
                                   where=(lambda m, s: ecf_to_geodetic(at(m, s)), height) if callable(height) else None)
                 gone = ~np.isfinite(s)
