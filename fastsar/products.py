@@ -515,7 +515,8 @@ def geolocate(out, i, j, height=None, iterations=10, tol=1e-4):
     NaN, with a FastSARWarning that counts them, where the function gives no height at the point (off a DEM, in a gap of
     it) and where no point of the surface appears at the pixel: a number that the circle does not reach, or a vertical step
     of the surface, whose face the pixel shows and the function does not describe. Beside gaps in a DEM the search looks every
-    3 m along the circle (12 m where no known height lies): an isolated patch of known heights narrower than that can be missed."""
+    12 m along the circle, and every 3 m where that has met a known height: an isolated patch of known heights narrower than that
+    can be missed. A surface function is searched from 500 m below the ellipsoid up."""
     llh, why = _geolocate(out, i, j, height, iterations, tol)
     if why:
         _warnings.warn(f'geolocate: {why}')
@@ -661,10 +662,11 @@ def _settle(f, rho, t, v, h, before=None, where=None):
     a, b = way(full[0]), way(full[1])
     if where is not None:
         under = _ground(where, left, a, b)
+        pad = 30.0 + (2.0 * under.step if under.coarse else 0.0)         # (a summit stands above the lattice's highest sample)
         for _ in range(3):                          # then between the heights that its own way has under it, and once more
             lo, hi = under(a, b)
             m = np.isfinite(lo)
-            left, lo, hi = left[m], np.maximum(lo[m] - 30.0, full[0]), np.minimum(hi[m] + 30.0, full[1])
+            left, lo, hi = left[m], np.maximum(lo[m] - pad, full[0]), np.minimum(hi[m] + pad, full[1])
             if not len(left):
                 return t, bare
             under, way = under.of(m), way.of(m)

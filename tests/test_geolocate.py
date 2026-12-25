@@ -265,6 +265,33 @@ def test_a_points_answer_is_its_own(graze, squint, cover):
     assert all(asked)                                    # (a function that indexes an array would raise at a NaN place)
 
 
+@pytest.mark.parametrize('slope', [0.8, 1.0, 1.2])
+def test_a_steep_summit_in_a_large_scene(slope):
+    """A summit of 600 m over hills in a call over 180 km, all of it known: every point about it is found. (Over so large an area the heights
+    are looked up on a coarse lattice, whose highest sample lies far below such a summit: a few points in a thousand were NaN.)"""
+    out = scene(45.0, nx=900, ny=900, sp=200.0)
+    rng = np.random.default_rng(4)
+    lost = 0
+    for _ in range(8):
+        top = rng.uniform(-3e3, 3e3, 2)
+
+        def dem(lat, lon):
+            x = io.ecf_to_local(io.geodetic_to_ecf(lat, lon, np.full(np.shape(lat), H0)), out['meta'])
+            hills = 100.0 * np.sin(x[..., 0] / 110.0) * np.cos(x[..., 1] / 90.0)
+            return H0 + 300.0 + hills + np.maximum(600.0 - slope * np.hypot(x[..., 0] - top[0], x[..., 1] - top[1]), 0.0)
+        la, lo, _ = io.ecf_to_geodetic(io.local_to_ecf(np.array([top[0], top[1], 1000.0]), out['meta']))
+        c = products.locate(out, la, lo, H0 + 900.0)
+        q = np.linspace(-200.0, 200.0, 41) / 200.0
+        a, b = (v.ravel() for v in np.meshgrid(c[0] + q, c[1] + q, indexing='ij'))
+        i, j = (v.ravel() for v in np.meshgrid(np.linspace(0, 899, 20), np.linspace(0, 899, 20), indexing='ij'))
+        (la, lo, h), _ = _said(lambda: products.geolocate(out, np.r_[i, a], np.r_[j, b], height=dem))
+        lost += int(np.isnan(h).sum())
+        ok = np.isfinite(h)
+        assert np.abs(h - dem(la, lo))[ok].max() < 2.1e-3
+    print(f'slope {slope}: {lost} of {8 * len(h)} points lost')
+    assert lost == 0
+
+
 @pytest.mark.needs('rasterio')
 @pytest.mark.parametrize('surface', ['1000 m over the plane', 'slope', 'ridge'])
 def test_the_map_holds_the_image(surface):
