@@ -393,8 +393,7 @@ def derive_corners(sm):
     """Set GeoData.ImageCorners, in place: the centers of the four corner pixels (first row first column, then
     clockwise in the image) projected to the scene center point's height."""
     nr, nc = int(sm.ImageData.NumRows), int(sm.ImageData.NumCols)
-    fr, fc = int(sm.ImageData.FirstRow or 0), int(sm.ImageData.FirstCol or 0)
-    rc = np.array([[fr, fc], [fr, fc + nc - 1], [fr + nr - 1, fc + nc - 1], [fr + nr - 1, fc]], np.float64)
+    rc = np.array([[0, 0], [0, nc - 1], [nr - 1, nc - 1], [nr - 1, 0]], np.float64)     # (of the array: a chip's own)
     ll = _geodetic(image_to_ground(sm, rc))
     c = ET.Element('ImageCorners')
     for i, (name, p) in enumerate(zip(('FRFC', 'FRLC', 'LRLC', 'LRFC'), ll)):
@@ -405,16 +404,60 @@ def derive_corners(sm):
     return sm
 
 
+def carrier(sm):
+    """Set each grid direction's DeltaKCOAPoly, DeltaK1 and DeltaK2, in place, for an image that keeps backprojection's
+    phase, exp(j 4 pi f R / c) with R the distance of the pixel from the antenna at its center of aperture: the band's
+    middle lies at the spatial frequency 2 f / c times the slope of R along the direction, folded by the sampling rate,
+    a plane fitted over the image. DeltaK1 and DeltaK2 are its least and greatest values (over the valid data) less and
+    plus half of ImpRespBW, or the whole sampled band where that wraps. f: the middle of the band the image is made of
+    (ImageFormation.TxFrequencyProc). Nothing is set, and False returned, where the metadata lack what this takes."""
+    pr = sm.ImageFormation.TxFrequencyProc if sm.ImageFormation is not None else None
+    if pr is None or pr.MinProc is None or pr.MaxProc is None or sm.Grid.TimeCOAPoly is None:
+        return False
+    f = 0.5 * (float(pr.MinProc) + float(pr.MaxProc))
+    m = _model(sm)
+    n = np.array([int(sm.ImageData.NumRows), int(sm.ImageData.NumCols)], np.float64) - 1
+    rc = np.stack(np.meshgrid(np.linspace(0, n[0], 5), np.linspace(0, n[1], 5), indexing='ij'), -1).reshape(-1, 2)
+    a = m.coa(rc)[2]
+    flat = m.kind in ('PLANE', 'XRGYCR', 'XCTYAT')
+
+    def place(q):                                        # where the pixel's own point is
+        xy = (q - m.pixel) * m.ss
+        return m.scp + xy[:, :1] * m.urow + xy[:, 1:] * m.ucol if flat else image_to_ground(m, q)
+    vd = sm.element.find('ImageData/ValidData')
+    first = np.array([int(sm.ImageData.FirstRow or 0), int(sm.ImageData.FirstCol or 0)])
+    at = np.array([[0, 0], [0, n[1]], n, [n[0], 0]]) if vd is None else \
+        np.array([[int(v.find('Row').text), int(v.find('Col').text)] for v in vd.findall('Vertex')]) - first
+    xy, at = (rc - m.pixel) * m.ss, (at - m.pixel) * m.ss
+    A = np.c_[np.ones(len(xy)), xy]
+    for k, name in enumerate(('Row', 'Col')):
+        d = getattr(sm.Grid, name)
+        e = np.eye(2)[k]
+        slope = (np.linalg.norm(place(rc + e) - a, axis=1) - np.linalg.norm(place(rc - e) - a, axis=1)) / (2 * m.ss[k])
+        K = -float(d.Sgn if d.Sgn is not None else -1) * 2 * f / 299792458.0 * slope
+        c = np.linalg.lstsq(A, K, rcond=None)[0]
+        half, mid = 0.5 / m.ss[k], float(np.mean(K))
+        c[0] -= np.round(mid * m.ss[k]) / m.ss[k]
+        v = c[0] + at @ c[1:]
+        bw = float(d.ImpRespBW)
+        k1, k2 = float(v.min()) - bw / 2, float(v.max()) + bw / 2
+        if k1 < -half or k2 > half:
+            k1, k2 = -half, half
+        insert(d.element, poly('DeltaKCOAPoly', [[c[0], c[2]], [c[1], 0.0]]))
+        d.DeltaK1, d.DeltaK2 = k1, k2
+    return True
+
+
 def valid_data(sm, rc):
     """Set ImageData.ValidData and GeoData.ValidData, in place: the polygon of pixel vertices rc [k, 2] (row, col of
-    the full image, clockwise from the vertex of least row, then least column, as SICD orders them) and the same
-    vertices projected to the scene center point's height."""
+    the array, clockwise from the vertex of least row, then least column, as SICD orders them), written as rows and columns
+    of the full image, and the same vertices projected to the scene center point's height."""
     rc = np.asarray(rc, np.int64)
     fr, fc = int(sm.ImageData.FirstRow or 0), int(sm.ImageData.FirstCol or 0)
-    ll = np.asarray(_geodetic(image_to_ground(sm, (rc + [fr, fc]).astype(np.float64))))[:, :2]
+    ll = np.asarray(_geodetic(image_to_ground(sm, rc.astype(np.float64))))[:, :2]
     iv = ET.Element('ValidData', size=str(len(rc)))
     gv = ET.Element('ValidData', size=str(len(rc)))
-    for i, ((r, c), (lat, lon)) in enumerate(zip(rc.tolist(), ll)):
+    for i, ((r, c), (lat, lon)) in enumerate(zip((rc + [fr, fc]).tolist(), ll)):
         v = ET.SubElement(iv, 'Vertex', index=str(i + 1))
         ET.SubElement(v, 'Row').text = str(int(r))
         ET.SubElement(v, 'Col').text = str(int(c))

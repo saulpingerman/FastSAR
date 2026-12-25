@@ -220,6 +220,7 @@ def write_sicd(path, img, template=None, transpose=None, *, radiometric='auto'):
                                'takes a calibration (fastsar.rgiqe.calibration), and None leaves the block out without this warning')
         _for_our_pixels(sm, radiometric)
         _valid_data(sm, None, a)
+        _sicdxml.carrier(sm)
     corners = sm.GeoData.ImageCorners
     if corners is None:
         _sicdxml.derive_corners(sm)
@@ -237,12 +238,12 @@ def _for_our_pixels(sm, radiometric=None):
       times and frequencies. ImpRespBW and ImpRespWid, which a SICD must state, stay the template's: they hold for an
       image of the same pulses and band with the same weighting.
     - Dropped, since they describe the template's pixels: Radiometric (unless asked for: write_sicd's radiometric);
-      Grid's DeltaKCOAPoly (where its spectrum lies: backprojection's keeps the phase of each scatterer's range) and
-      its WgtType and WgtFunct; ImageData.AmpTable; ImageData.ValidData and GeoData.ValidData (set again where img has
+      Grid's WgtType and WgtFunct; ImageData.AmpTable; ImageData.ValidData and GeoData.ValidData (set again where img has
       pixels that are exactly 0); ImageCreation's Site and Profile; ImageFormation's Processing steps and
       PolarizationCalibration; PFA and RgAzComp, and RMA but for an RGZERO grid, whose pixels it places.
-    - Set: PixelType, Grid.Type and ImageFormAlgo (write_sicd); ImageCreation's application and date; DeltaK1 and
-      DeltaK2, which a SICD must state, to the whole sampled band; the beam compensations and autofocus to NO."""
+    - Set: PixelType, Grid.Type and ImageFormAlgo (write_sicd); ImageCreation's application and date; the place
+      of the spectrum, DeltaKCOAPoly, DeltaK1 and DeltaK2, to that of backprojection's image, which keeps the phase of each
+      scatterer's range (_sicdxml.carrier); the beam compensations and autofocus to NO."""
     from datetime import datetime, timezone
     from . import __version__, _sicdxml
     if radiometric != 'template':
@@ -257,7 +258,7 @@ def _for_our_pixels(sm, radiometric=None):
     for d in (sm.Grid.Row, sm.Grid.Col):
         d.DeltaKCOAPoly = d.WgtType = d.WgtFunct = None
         half = 0.5 / float(d.SS)
-        d.DeltaK1, d.DeltaK2 = -half, half
+        d.DeltaK1, d.DeltaK2 = -half, half           # (write_sicd: _sicdxml.carrier)
     f = sm.ImageFormation
     f.ImageFormAlgo = 'RMA' if rgzero else 'OTHER'
     f.Processing = f.PolarizationCalibration = None

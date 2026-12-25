@@ -32,7 +32,7 @@ def vendor(tmp_path_factory):
     sm.ImageFormation.ImageBeamComp = 'SV'
     sm.ImageCreation.Application = 'a vendor'
     _sicdxml.valid_data(sm, np.array([[5, 5], [5, 50], [50, 50], [50, 5]]))
-    return dict(dir=d, sm=sm, a=a)
+    return dict(dir=d, sm=sm, a=a, out=out)
 
 
 def _text(sm, path):
@@ -50,13 +50,21 @@ def test_what_the_template_says_of_its_pixels_is_left_out(vendor):
         products.write_sicd(p, 7.0 * vendor['a'], vendor['sm'], transpose=False, radiometric=None)          # said, so silent
     px, w = io.read_sicd(p)
     np.testing.assert_array_equal(px, (7.0 * vendor['a']).astype(np.complex64))
-    for gone in ('Radiometric', 'Grid/Row/DeltaKCOAPoly', 'Grid/Col/DeltaKCOAPoly', 'Grid/Row/WgtType', 'Grid/Col/WgtType',
+    for gone in ('Radiometric', 'Grid/Row/WgtType', 'Grid/Col/WgtType',
                  'ImageFormation/Processing', 'ImageData/ValidData', 'GeoData/ValidData', 'PFA', 'RMA', 'RgAzComp'):
         assert vendor['sm'].element.find(gone) is not None or gone in ('PFA', 'RMA', 'RgAzComp')      # the template's is not touched
         assert w.element.find(gone) is None, gone
-    for ax in ('Row', 'Col'):
-        g = getattr(w.Grid, ax)
-        assert float(g.DeltaK1) == -0.5 / float(g.SS) and float(g.DeltaK2) == 0.5 / float(g.SS)
+    # the place of the spectrum is the image's own: sicd_meta's of the same image, and where the pixels' spectrum lies
+    own = products.sicd_meta(vendor['out'])[0]
+    for k, ax in enumerate(('Row', 'Col')):
+        g, o = getattr(w.Grid, ax), getattr(own.Grid, ax)
+        ss = float(g.SS)
+        c = float(np.ravel(g.DeltaKCOAPoly.get_array())[0])
+        assert abs((c - float(np.ravel(o.DeltaKCOAPoly.get_array())[0]) + 0.5 / ss) % (1 / ss) - 0.5 / ss) < 0.02 / ss
+        f = np.fft.fft(vendor['a'], axis=k)
+        p = (np.abs(f) ** 2).sum(1 - k)
+        at = np.angle((p * np.exp(2j * np.pi * np.fft.fftfreq(len(p)))).sum()) / (2 * np.pi)          # cycles a pixel
+        assert abs((-float(g.Sgn) * c * ss - at + 0.5) % 1 - 0.5) < 0.03, (ax, c * ss, at)
     assert _text(w, 'ImageFormation/AzAutofocus') == _text(w, 'ImageFormation/ImageBeamComp') == 'NO'
     assert _text(w, 'ImageCreation/Application').startswith('FastSAR')
     for kept in ('CollectionInfo', 'Timeline', 'Position', 'RadarCollection', 'SCPCOA', 'GeoData/SCP', 'Grid/TimeCOAPoly',
@@ -84,3 +92,41 @@ def test_the_valid_area_is_the_images_own(vendor):
     products.write_sicd(p, a, vendor['sm'], transpose=False, radiometric=None)
     v = io.read_sicd(p)[1].element.find('ImageData/ValidData')
     assert min(int(r.text) for r in v.iter('Row')) == 20
+
+
+def test_a_template_that_is_a_chip(vendor):
+    """A chip of a larger image (FirstRow, FirstCol): the corners and the valid area lie where the same pixels lie in the whole."""
+    whole = str(vendor['dir'] / 'w.nitf')
+    chip = str(vendor['dir'] / 'k.nitf')
+    a = vendor['a'].copy()
+    r0, c0, n, m = 20, 30, 60, 50
+    a[:r0 + 6], a[r0 + n - 4:] = 0, 0
+    a[:, :c0], a[:, c0 + m:] = 0, 0
+    products.write_sicd(whole, a, vendor['sm'], transpose=False, radiometric=None)
+    t = vendor['sm'].copy()
+    t.ImageData.NumRows, t.ImageData.NumCols, t.ImageData.FirstRow, t.ImageData.FirstCol = n, m, r0, c0
+    t.GeoData.ImageCorners = None
+    products.write_sicd(chip, a[r0:r0 + n, c0:c0 + m], t, transpose=False, radiometric=None)
+    w, k = io.read_sicd(whole)[1], io.read_sicd(chip)[1]
+    v = lambda s, p, *q: np.array([[float(e.find(x).text) for x in q] for e in s.element.find(p)])
+    np.testing.assert_array_equal(v(w, 'ImageData/ValidData', 'Row', 'Col'), v(k, 'ImageData/ValidData', 'Row', 'Col'))
+    np.testing.assert_allclose(v(w, 'GeoData/ValidData', 'Lat', 'Lon'), v(k, 'GeoData/ValidData', 'Lat', 'Lon'), atol=1e-9)
+    want = _sicdxml._geodetic(_sicdxml.image_to_ground(w, np.array([[r0, c0], [r0, c0 + m - 1], [r0 + n - 1, c0 + m - 1], [r0 + n - 1, c0]], float)))
+    np.testing.assert_allclose(k.GeoData.ImageCorners.get_array(), np.asarray(want)[:, :2], atol=1e-9)
+
+
+@pytest.mark.needs('sarkit')
+def test_sarkit_accepts_the_place_of_the_spectrum(vendor):
+    import lxml.etree
+    from sarkit.verification import SicdConsistency
+    for first in ((0, 0), (300, 700)):
+        t = vendor['sm'].copy()
+        t.ImageData.FirstRow, t.ImageData.FirstCol = first
+        t.ImageData.SCPPixel.Row = int(t.ImageData.SCPPixel.Row) + first[0]
+        t.ImageData.SCPPixel.Col = int(t.ImageData.SCPPixel.Col) + first[1]
+        t.GeoData.ImageCorners = None
+        w = products.write_sicd(str(vendor['dir'] / 's.nitf'), vendor['a'], t, transpose=False, radiometric=None)
+        con = SicdConsistency(sicd_xml=lxml.etree.ElementTree(lxml.etree.fromstring(w.to_xml_bytes())))
+        con.check()
+        bad = [f for f in con.failures() if any(q in f for q in ('deltak', 'corner', 'valid'))]
+        assert not bad, bad
