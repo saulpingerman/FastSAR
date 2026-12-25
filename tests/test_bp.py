@@ -193,3 +193,23 @@ def test_scattered_points_against_the_cpu(b, trop):
     strong = np.abs(ref) > 0.3 * np.abs(ref).max()
     ph = np.degrees(np.angle(got * np.conj(ref)))[strong]
     assert strong.sum() > 5 and np.abs(ph).max() < 1.5, np.abs(ph).max()
+
+
+def test_troposphere_over_relief_within_a_block():
+    """Points a few hundred meters apart in height at C band with a troposphere, whose offset is not linear in height: the phase of
+    the cpu backend's float64 to a degree. (Points that shared a block were up to 5 degrees off.)"""
+    from fastsar import io, sim
+    P, K, f0, df, R0, g = 64, 128, 5.405e9, 5e5, 9e5, np.radians(55.0)
+    th = np.radians(np.linspace(-0.15, 0.15, P))
+    ant = R0 * np.stack([np.cos(g) * np.sin(th), -np.cos(g) * np.cos(th), np.full(P, np.sin(g))], 1)
+    kw = dict(troposphere=dict(delay=np.full(P, 2 * 2.4 / np.sin(g) / 299792458.0), origin=io.geodetic_to_ecf(35.0, -118.0, 0.0),
+                               R=sim.enu_axes(35.0, -118.0)))
+    f, worst = f0 + df * np.arange(K), []
+    for dh in (50.0, 150.0, 300.0):
+        q = np.array([[0.0, 0.0, 0.0], [50.0, 85.0, dh]])
+        ref = np.linalg.norm(ant - q[0], axis=1)
+        S = sum(np.exp(-4j * np.pi / 299792458.0 * (np.linalg.norm(ant - p, axis=1) - ref)[:, None] * f) for p in q).astype(np.complex64)
+        a, b = (bp.backproject(S, ant, f0, df, q, ref=ref, backend=x, window=False, **kw) for x in ('cpu', 'jax'))
+        worst.append(np.abs(np.degrees(np.angle(b / a))).max())
+    print('worst phase against the cpu, 50, 150 and 300 m of relief: ' + ', '.join(f'{w:.2f}' for w in worst), 'degrees')
+    assert max(worst) < 1.0

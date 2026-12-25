@@ -38,7 +38,7 @@ def _order(points, reach=None):
     size; other point sets go in
     Morton order on a grid fine enough that a block spans few cells (where the curve jumps between quadrants a block
     can span the jump). reach (m): a block with a point farther than this from its center is made again as blocks of
-    points that lie in one cube of 2 reach / sqrt(3) (_reach: what float32 offsets carry), each filled up with its last
+    points that lie in one cell of 2 reach / sqrt(3) a side (_reach, m, or one for each axis), each filled up with its last
     point; the other blocks stay as they are, so a grid of pixels a few meters apart has the blocks it has without
     it."""
     p = points.reshape(-1, 3).astype(np.float64)
@@ -74,7 +74,8 @@ def _order(points, reach=None):
     cen = 0.5 * (pb.min(1) + pb.max(1))
     d = pb - cen[:, None, :]
     if reach is not None:
-        far = (d ** 2).sum(-1).max(1) > reach ** 2
+        reach = np.broadcast_to(np.asarray(reach, np.float64), 3)
+        far = ((d / reach) ** 2).sum(-1).max(1) > 1
         if far.any():
             slots = np.repeat(far, BLOCK) & mask
             pts = index[slots]
@@ -98,10 +99,12 @@ def _order(points, reach=None):
 
 def _reach(kcyc, troposphere=None):
     """The distance (m) from its block's center to which a point's phase is carried by float32 offsets: rounding, some
-    1.2e-7 of the distance, then turns it by a degree at most (390 m at X band, 3 km at L band; kcyc: cycles per
-    meter of range). With a troposphere, whose offset is taken as linear across a block, 300 m at most."""
+    1.2e-7 of the distance, then turns it by about a degree (360 m at 9.65 GHz, 2.8 km at 1.257 GHz; kcyc: cycles per
+    meter of range). With a troposphere, whose offset is taken as linear across a block, 300 m at most, and 60 m in
+    height (the third axis: a troposphere's frame is local): its curvature turns points 100 m apart in height by 0.7
+    degree at C band, and goes with the square."""
     r = 1.0 / 360.0 / 1.2e-7 / kcyc
-    return r if troposphere is None else min(r, 300.0)
+    return r if troposphere is None else np.array([min(r, 300.0), min(r, 300.0), 60.0])
 
 
 def range_compress(S, nfft, xp=np):
