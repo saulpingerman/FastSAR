@@ -23,7 +23,7 @@ map GeoTIFFs and SICD and SIDD output.
 >   spotlights. One gain corrects an image or a threshold; it changes with the grid.
 > - Range widths from `quality.point_target` on unweighted images could be up to five times too narrow in clutter.
 > - Images of ICEYE's files, and SICDs written on a vendor's template or from NISAR, PALSAR or ERS raw data: make them
->   again.
+>   again. The default SICD of a squinted spotlight stated a range resolution up to 31% too fine; its pixels hold.
 >
 > [Results to make again](https://github.com/saulpingerman/FastSAR/blob/main/docs/migrating.md#results-to-make-again) is
 > the whole list, on the page that also has every call to change.

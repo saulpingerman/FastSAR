@@ -43,6 +43,10 @@ have may need correcting, or making again ([the whole list](docs/migrating.md#re
   of NISAR, PALSAR and ERS raw data state no readable collection start, and those of less than about two seconds of
   pulses misplace points above and below the image plane. The errors are in the metadata, not in the pixels: write the
   files again.
+- The resolution a spotlight's SICD states. `process_cphd`'s default SICD of a squinted spotlight stated a range
+  resolution up to 31% finer than its image has (17 to 27% in the median of nine Umbra collections between 5 and 28
+  degrees of squint). The pixels and the calibration are right. Write the files again, or take the resolution from
+  `quality.point_target`.
 - Threads. One `ImageFormer` on `cpu` or one `ExactFormer` on `cuda` called from several threads gave wrong images
   without an error, and so did `ExactFormer` and polar format on a GPU that another thread was using. Form such images
   again.
@@ -124,6 +128,9 @@ the other times against 0.5.0's; one Capella stripmap is more than 5% slower wit
   `form_cphd` and `process_cphd` add it to their notes, and each patch of `form_mosaic`'s `info` records it.
 - `io.read_nisar(doppler=)`, and `meta['doppler']` (the beam center, Hz) and `meta['prf']`; `io.nisar_product` returns
   JPL's Doppler centroid of each frequency (`doppler`, time by slant range, and `doppler_epoch`).
+- `form_cphd` warns (`FastSARWarning`) where its default spacing folds 1% or more of a squinted spotlight's spectrum,
+  and names a spacing that holds it. The pixels are right; resampling such an image is not exact. Of 18 spotlights two
+  would warn (1.3% and 1.7%). `process_cphd`'s spacing folds nothing.
 - `carrier_notch=` of `io.read_palsar` and `form_scansar` (in `form_cphd` and `process_cphd` through `reader_options=`):
   `True` cuts the band within 0.15 MHz of PALSAR's carrier out, where interference from the ground stands in some scenes.
   A `DataWarning` says when it does. The default keeps the samples.
@@ -284,6 +291,15 @@ Also removed:
 - `products.geocode_image(looks=)` takes the look factors of multilooked data. Without them they are taken from the
   shapes, as before, which leaves them open beyond about the square root of the image's pixels: 40 looks of 1,037
   pixels were read as 41, up to 24 pixels off at the image's edge. A `FastSARWarning` now says so.
+- The bandwidths and widths that spotlight products state (`Grid.Row` and `Grid.Col` `ImpRespBW` and `ImpRespWid`,
+  `out['bandwidth']`). `process_cphd`'s ground-plane SICD wrote the widest extent of the whole spectrum over the tasked
+  area, which a squint shears: on 18 spotlights the stated range resolution was more than 20% finer than the image's on
+  seven, 31% at worst, and the azimuth bandwidth 2 to 7% too wide. `form_cphd` stated the slant plane's numbers on any
+  axes, up to 28% too fine on track axes under squint. Both now state the band at the center of the aperture, as the
+  SICD standard defines it and ICEYE states it, never finer than the image: where the spectrum is sheared the width
+  stated is up to 25% wider than the image's on these files, and the new `out['impulse_width']` gives the image's own
+  width (within 1% of a point's, measured on simulated points on real and simulated tracks). Stripmap and sliding
+  spotlight products, pixels, spacings and calibration do not change.
 - The SICD of an image formed from NISAR, PALSAR or ERS raw data stated no readable `CollectStart` and counted its
   times from midnight, and its SIDD repeated the start. Both now state the first pulse's time, and the SICD counts from
   it. The old files also placed points wrongly where the pulses read span less than about two seconds: up to 0.5 m for
@@ -365,7 +381,8 @@ Also removed:
   delays stripmap echoes the same way.
 - ALOS PALSAR FBD and FBS lines end in filling (34 and 24 samples of I = Q = 0), which was read as echo. In images it lay
   50 dB or more under the signal over most of the swath and up to 5 dB over it in the last 500 m of slant range, over dark
-  ground. Quad-pol and ScanSAR data have no such filling and are unchanged.
+  ground. Quad-pol and ScanSAR data have no such filling: ScanSAR reads are unchanged, and in quad-pol a few samples
+  clipped at the end of a line change, 58 dB or more under the signal over the whole read.
 - ALOS PALSAR level 1.0 (`read_palsar`, `form_scansar`, `form_cphd`): each line's first sample is placed by its data
   window position, which JAXA's signal data record gives in whole nanoseconds, plus the whole pulse intervals before
   it. Up to 0.5.0 it was placed by the record's slant range to the first sample, which JAXA rounds to whole meters, so

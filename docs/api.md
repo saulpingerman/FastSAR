@@ -303,7 +303,8 @@ Warning classes ([versioning.md](versioning.md#warnings)); filter by class, sinc
   entry and `meta['mode']` is `'SCANSAR'`. `fastsar.form_scansar` forms the scene.
   `carrier_notch=True` cuts out the band within 0.15 MHz of the carrier, where interference from the ground can stand; a
   `DataWarning` says when it does ([real-data.md](real-data.md#alos-palsar-level-10)). Each line states its count of
-  pixels; stripmap lines hold 8 to 16 more samples of echo past it, which are kept, and then filling (I = Q = 0), which weighs nothing.
+  pixels; stripmap lines hold 8 to 16 more samples of echo past it, which are kept, and in FBD and FBS then filling (I = Q = 0).
+  Any sample past the count with I = Q = 0 weighs nothing.
 - `read_ers(path, *, meta=False, height=None, band_margin=1.0, block=1024, troposphere='model', reference_range=None,
   pulses=None, range_delay=None, time_bias=0.0, doppler='auto', orbit=None, chirp_rate=None)` (experimental):
   an ERS-1 or ERS-2 SAR raw product in CEOS format (ESA's `DAT_01.001` and `LEA_01.001`, ASF's `.raw` and `.ldr`

@@ -90,6 +90,9 @@ Files and metadata:
 - `products.write_sicd(path, img, template)` leaves out what the template says of its own pixels: the weighting, the
   valid area and the `Radiometric` block, this one with a `FastSARWarning`. `radiometric='template'` keeps the block,
   as 0.5 did, and `radiometric=` also takes a calibration of the image.
+- A spotlight product's `bandwidth`, and its SICD's `ImpRespBW`, `ImpRespWid`, `DeltaK1` and `DeltaK2`, are of the band
+  at the center of the aperture; 0.5 gave the extent of the whole spectrum. `impulse_width` is the image's own -3 dB
+  width.
 - SICDs and SIDDs of NISAR, PALSAR and ERS raw data state their start, and the SICD's times count from it.
   `meta['start']` of the raw readers is ISO 8601 UTC, as `read_cphd`'s, no longer `'<day> + <s> s'` or `'GPS <s> s'`.
 - The burst IDs of Sentinel-1 data from before 2017 (`meta['burst']['burst_id']`, `form_sentinel1`'s `burst_ids`)
@@ -139,6 +142,8 @@ If they were made with 0.5 or earlier:
 - Images of ICEYE's CPHDs, and what was calibrated or measured on them.
 - SICDs written with `products.write_sicd` on a vendor's template, and SICDs and SIDDs of NISAR, PALSAR and ERS raw
   data. Their pixels hold; write the files again.
+- The resolution and bandwidth in the ground-plane SICDs of squinted spotlights: up to 31% too fine along range. The
+  pixels and the calibration hold; write the files again.
 - Images that several threads formed at the same time with one `ImageFormer` or `ExactFormer`, and those that
   `ExactFormer` or polar format formed on a GPU another thread was using.
 - Images of `form_scansar` on a DEM with gaps, and positions taken from `form_sentinel1(grid='slc', height=dem)` on

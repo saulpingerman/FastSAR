@@ -408,16 +408,18 @@ The troposphere. The file gives no delay (`TDTropoSRP` is zero) and ICEYE's imag
 the modeled delay brings the image from 6.0 m of the vendor's in ground range to 0.3 m at the scene center. Since
 0.5.0 `read_cphd` removes it by default for ICEYE's files, with a note (`troposphere=False` keeps the delay).
 
-Autofocus. ICEYE's image carries a global azimuth autofocus (its SICD says `AzAutofocus` GLOBAL); the CPHD's
-samples do not. As formed, FastSAR's image differs from the vendor's by a phase over the aperture, 18 to 22 rad at
-one end of the azimuth band and under 1.1 rad at the other, on every chip; the coherence between the two images
-is 0.35 (0.27 to 0.39), and 0.63 (0.54 to 0.73) once that phase is taken out. Point-like returns are 0.16 to
-0.17 m wide in azimuth where the vendor's are 0.073 to 0.078 m, and 0.26 m in ground range in both. FastSAR's own
-phase gradient autofocus on one chip with bright returns finds the same phase: its returns come to 0.09 m, and
-taken out of the 25 chips of the lattice, as an autofocus of the whole image would, it leaves 0.36 rad rms
-against the vendor's image (the median over the chips) and a coherence of 0.63 (0.27 to 0.74). On chips without
-bright returns the phase gradient estimate is not to be trusted (the coherence falls). `form_cphd(autofocus=True)`
-and `process_cphd`, which autofocuses by default, are the calls for these collections.
+Autofocus. ICEYE's image carries a global azimuth autofocus (its SICD says `AzAutofocus` GLOBAL); the CPHD's samples do
+not. As formed, FastSAR's image differs from the vendor's by a phase over the aperture, 18 to 22 rad at one end of the
+azimuth band and under 1.1 rad at the other, on every chip; the coherence between the two images is 0.35 (0.27 to
+0.39), and 0.63 (0.54 to 0.73) once that phase is taken out. Point-like returns are 0.16 to 0.17 m wide in azimuth
+where the vendor's are 0.073 to 0.078 m, and 0.26 m in ground range in both. FastSAR's own phase gradient autofocus on
+one chip with bright returns finds the same phase: its returns come to 0.09 m, and taken out of the 25 chips of the
+lattice, as an autofocus of the whole image would, it leaves 0.36 rad rms against the vendor's image (the median over
+the chips) and a coherence of 0.63 (0.27 to 0.74). On chips without bright returns the phase gradient estimate is not
+to be trusted (the coherence falls). `form_cphd(autofocus=True)` and `process_cphd`, which autofocuses by default, are
+the calls for these collections. On a second X38 dwell (2026-04-02, 11.0 degrees) the coherence as formed is 0.19, and
+0.46 with FastSAR's own phase gradient estimate, one for the whole image; the points' width along the track goes from
+0.25 to 0.10 m, ICEYE's.
 
 Position, with the modeled troposphere and that autofocus: 0.07 m in azimuth (0.04 to 0.09 m), and 0.20 m in
 ground range at the scene center, falling by 0.33 m per km of ground range (+0.9 m at the near edge of the lattice,
@@ -608,7 +610,9 @@ that count (8 in FBD, 16 in FBS, 10 in quad-pol) still hold echo and are kept; w
 is filling, I = Q = 0. Through 0.5.0 the filling was taken for echo, and with the bias removed it became a constant at
 the end of every line. Images change by it only at the far edge: over most of the swath it lay 50 dB or more under the
 signal, but in the last 500 m of slant range it came up to the signal or, over dark ground, 3 to 5 dB over it, a bright
-strip along the edge. It is now left out.
+strip along the edge. It is now left out. The reader tells it by I = Q = 0 past the count, so an echo there that clips
+to that value in both channels is left out too: none to a few hundred samples in the FBD, FBS and quad-pol scenes
+checked, in about 100 of 35,000 pulses at most.
 
 The small difference between 1.0 and 0.5.0 (0.005 in HH) comes from where the image falls on JAXA's grid, not from its
 focus. 1.0 places the first sample 0.33 m farther than the whole meters the file states (the data window's position,

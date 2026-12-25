@@ -257,6 +257,10 @@ of the ground-plane product should check the following.
 - Spacings and bandwidths. `Grid.Row.SS` is a ground range spacing and `Grid.Row.ImpRespBW` a ground-plane
   bandwidth. A tool that takes them for slant range (c / 2B for the range resolution, or a division by the cosine
   of the grazing angle to reach the ground) applies the slant-to-ground factor twice.
+- Resolution. `ImpRespBW` is the band at the center of the aperture, as the standard defines it, and `ImpRespWid`
+  follows from it (0.886 over it, unweighted). Under squint that is wider than the ground-plane image's own width along
+  range, by up to 25% on the spotlights measured; `out['impulse_width']` gives the image's own. The slant-plane product
+  states both alike.
 - Pixel area. A tool that derives one radiometric quantity from another through the slant-plane area of a pixel,
   1 / (`Row.ImpRespBW` x `Col.ImpRespBW`), has the ground-plane area here. FastSAR writes all four scale factors
   of the `Radiometric` block itself, so none needs deriving ([Radiometric calibration](#radiometric-calibration)).
@@ -719,7 +723,7 @@ The note in the product says which pointing was used and gives the offsets.
 beta zero and gamma zero hold exactly, with the angles of the scene center point. The relation between RCS and
 beta zero through the area of a resolution cell, which sarpy computes as 1 / (`Row.ImpRespBW` x `Col.ImpRespBW`)
 and takes for a slant-plane area, does not carry over to a ground-plane SICD: those are ground-plane bandwidths
-there, and the bounding rectangle of a support that squint shears. Read the polynomial of the quantity wanted.
+there. Read the polynomial of the quantity wanted.
 
 **Measured.** In `tests/test_calibration.py` a simulated collection flown both ways, with an antenna beam that
 peaks off the scene center and with PTRef and PNRef in its file, is processed on both planes with both weightings,
