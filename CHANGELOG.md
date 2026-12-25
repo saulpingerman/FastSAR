@@ -24,6 +24,8 @@ was published on PyPI.
   its slots empty or with unevenly spaced pulses, where its error passes -32 dB; and a factorized image on a grid deeper
   than c / (2 df), which shows ghosts (exact backprojection refuses such a grid), or a polar-format one, which can show a
   scatterer one period from its place and not at it. Each says what to do. No image changes.
+- Documentation: [processing-chain.md](docs/processing-chain.md#2-form) says which way the image's axes point for a radar that looks
+  left and one that looks right, and shows how to crop at a latitude and longitude and to form a large scene in parts.
 - api.md gives the unit and the frame of every entry of the results and of the readers' `meta`
   ([Units and frames of the results](docs/api.md#units-and-frames-of-the-results)).
 - `stripmap.focus_orbit`: omega-k or the range-Doppler algorithm for a stripmap collected along an orbit, from

@@ -9,7 +9,8 @@ read (fastsar.toa), and everything below then applies to its frequency samples.
     col, meta = fastsar.io.read_cphd('x_CPHD.cphd', channel='HV', meta=True)  # a channel by polarization or identifier
     img = fastsar.backproject(col['S'], meta['tx'], col['fmin'], col['df'], points, rcv=meta['rcv'], ref=meta['ref'])
 
-The local frame has x along track, y along ground range away from the radar and z up (the ellipsoid normal), with its
+The local frame has y along ground range away from the radar, z up (the ellipsoid normal) and x = y x z, across the line of
+sight (in the direction of flight for a radar that looks left, against it for one that looks right), with its
 origin at the scene reference point (the mid-aperture one when it moves). With a SICD the output grid is the vendor's
 own (pixel counts, spacings and image-plane axes) and the origin moves to the point under the grid's center pixel, so
 that pixel (i, j) of the image is the SICD's column i and row j (when range runs along rows): img.T is the SICD

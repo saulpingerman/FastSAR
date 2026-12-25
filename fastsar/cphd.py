@@ -202,7 +202,8 @@ def form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spac
     reader_options: a dict of further keyword arguments for the reader of this file type (io.read_collection), such as
         pulses=(first, last) or polarization for the raw-data readers, or ref_freq for a CPHD 0.3 file with
         RefFreqIndex set (io.read_cphd).
-    axes: 'track' (e1 along the track, e2 across it) or, for a spotlight, 'los': e2 along the line of sight from the
+    axes: 'track' (e1 the direction of flight, e2 to its left: toward a radar that looks right, away from one that
+        looks left) or, for a spotlight, 'los': e2 along the line of sight from the
         mid-aperture antenna position to the scene center, projected on the ground and pointing away from the radar,
         e1 = e2 x up across it (the axes fastsar.planes resamples from, and the ones on which range runs along a
         grid axis whatever the squint); extent is then (across, along) the line of sight. 'auto': 'los' for a

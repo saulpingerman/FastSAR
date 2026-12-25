@@ -6,8 +6,10 @@ is needed. `io.read_sicd(path)` returns a SICD's pixels (a memory map) and its m
 ## Reading CPHD
 
 `io.read_cphd` returns the arguments of `form_image` and, with `meta=True`, metadata
-([api.md](api.md#fastsario)). Its local frame has x along track, y along ground range away from the radar and z along
-the ellipsoid normal, with its origin at the (mid-aperture) scene reference point. The reader handles:
+([api.md](api.md#fastsario)). Its local frame has y along ground range away from the radar at mid-aperture, z along
+the ellipsoid normal and x across both (y x z): along the track at broadside, in the direction of flight for a radar that
+looks left and against it for one that looks right. Its origin is the (mid-aperture) scene reference point. The reader
+handles:
 
 - per-pulse frequency grids, resampled by a 16-tap Kaiser sinc (-80 dB on a test signal); on Panama the largest
   offset is 0.0045 samples and the image changes by -65 dB (-63 to -70 dB on 512-pixel regions)

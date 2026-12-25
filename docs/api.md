@@ -41,8 +41,8 @@ experimental warn on first use ([below](#experimental)). The calls of 0.4 that 0
   a SIDD whose weighting was not given is Taylor weighted with a note, and a SICD carries no `Radiometric` block
   ([stack.md](stack.md#the-common-grid)). `troposphere`, `pmax`: as `form_cphd`'s. Returns the product dict
   (`form_cphd`'s entries on the product's grid) with `product`, `area`, `weighting`, `autofocus`, `autofocus_info`,
-  `radiometric` (a SICD's calibration, the content of its `Radiometric` block, or `None` where the collection
-  supports none; `notes` says which source was used or why there is none:
+  `radiometric` (of a SICD alone: a SIDD's dict has no such key; the calibration, the content of its `Radiometric` block, or
+  `None` where the collection supports none; `notes` says which source was used or why there is none:
   [product-options.md](product-options.md#radiometric-calibration)), `timing` (seconds per stage) and, when
   written, `path` and `metadata` (`io.SICDMetadata` or `sidd.SIDDMetadata`).
 - `quicklook(cphd, output=None, *, size=2048, resolution=None, correct=True, remap='nrl', backend='auto',
@@ -130,7 +130,8 @@ experimental warn on first use ([below](#experimental)). The calls of 0.4 that 0
   `height=` given), `graze` (rad), `pulses`, `dsin` (a
   moving beam's processed spread of the sine of the look angle) and `range_window` (`width`: the period of slant range
   the file's samples hold, c / (2 df); `held`: the fraction of the grid inside it, the pixels beyond being zero).
-  `axes`: `'track'`, `'los'` (a spotlight: e2 along the line of sight on the ground) or `'auto'`. `aperture`: `'auto'`,
+  `axes`: `'track'` (e1 the direction of flight, e2 to its left: toward a radar that looks right), `'los'` (a spotlight: e2
+  along the line of sight on the ground, away from the radar) or `'auto'`. `aperture`: `'auto'`,
   `'square'`, `'full'` or the pulses (first, last + 1). `azimuth_window`: a moving beam's weighting of each pixel's
   processed azimuth band, `'hann'` (the default with `window`), `'taylor'` or `'uniform'`. `band`: the frequencies to
   use, (first, last) in Hz or one pair per pulse, weighted over that band; with `aperture`, the selection a coherent
