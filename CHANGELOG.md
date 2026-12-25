@@ -16,7 +16,7 @@ Polar format can correct its wavefront curvature and then reaches interferometri
 the center of the radar's beam, where corner reflectors are 10 dB stronger.
 
 What changes without a change of call. First, errors of 0.5.0 and earlier that gave no sign of themselves: results you
-have may need correcting, or making again.
+have may need correcting, or making again ([the whole list](docs/migrating.md#results-to-make-again)).
 
 - Sentinel-1 products with VV and VH. Without `polarization=`, `io.read_sentinel1` and `form_sentinel1` read the VH
   file, the first by name, so images made that way are VH. They now read VV.
@@ -35,9 +35,9 @@ have may need correcting, or making again.
   had that scale.
 - `quality.point_target` on unweighted images, such as the default SICD, gave range widths up to five times too narrow
   for points less than about 45 dB above their clutter: measure again.
-- ICEYE's CPHDs. All samples of a file were taken for its band, which fills 63 or 90% of them. On a dwell of the first
-  kind the range sidelobes under the Taylor window stood at -18 dB instead of -35 dB, and levels in the default SICD
-  were 4 dB low. Form these images again.
+- ICEYE's CPHDs. All samples of a file were taken for its band, which fills 63 or 90% of them. On an X38 dwell the
+  range sidelobes under the Taylor window stood at -18 dB instead of -35 dB, and levels in the default SICD were 4 dB
+  low. Form these images again.
 - SICDs written on a vendor's template (`products.write_sicd(path, img, template)`) kept the vendor's calibration,
   which does not hold for FastSAR's pixels: sigma zero came out 104 dB too high on an Umbra spotlight. SICDs and SIDDs
   of NISAR, PALSAR and ERS raw data state no readable collection start, and those of less than about two seconds of
@@ -256,12 +256,13 @@ Also removed:
   away from it. It is now -wavelength / (4 pi), so that the phase times it is the motion from the first collection to
   the second, positive toward the radar. The phase and the height's factor do not change by this
   ([stack.md](docs/stack.md)).
-- `stack.interferogram(dem=)` looked up each pixel's height along the line of sight. A raised point appears where its
-  range and Doppler are the same, which at a squint is also to the side, so the wrong topographic phase was removed.
-  On simulated pairs over hills of 60 m, 0.57 rad rms stayed at 30 degrees of squint, and 1.68 of 1.74 rad at 43
-  degrees, where 0.04 rad is left now; at broadside it was right (0.02 rad). The phase now comes from the distances of
-  each ground point to the two antennas. Pixels for which the DEM has no height are 0, with a warning that counts
-  them. Form interferograms made with `dem=` again if the pair was seen at a squint or the ground is steep.
+- `stack.interferogram(dem=)` looked up each pixel's height along the line of sight, in three steps. A raised point
+  appears where its range and Doppler are the same, which at a squint is also to the side, so the wrong topographic
+  phase was removed on squinted pairs; and three steps are too few on steep ground. In simulation, over hills of 60 m,
+  0.57 rad rms stayed at 30 degrees of squint, and 1.68 of 1.74 rad at 43 degrees, where 0.04 rad is left now; at
+  broadside it was right (0.02 rad). The phase now comes from the distances of each ground point to the two antennas.
+  Pixels for which the DEM has no height are 0, with a warning that counts them. Form interferograms made with `dem=`
+  again if the pair was seen at a squint or the ground is steep.
 - `products.geolocate(height=)` stopped after ten steps of at most 100 m and returned the point it had reached without
   a word. At `height=0.0` that point was 398 m off on an Umbra scene 248 m above the ellipsoid and 443 and 800 m off
   on two Capella scenes above 1,100 m, and over sloping terrain it lay up to 320 m off the surface. Every point is now
