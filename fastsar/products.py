@@ -552,8 +552,8 @@ def _on_surface(p, a, v, llh, height, iterations=10, tol=1e-4):
         up = _up_at(llh, x(np.zeros(p.shape[:-1]))[off])
         top = np.arctan2(np.einsum('ij,ij->i', wo, up), np.einsum('ij,ij->i', uo, up))
         lo, hi = (np.where(top >= 0, top - np.pi, top), np.where(top >= 0, top, top + np.pi))
-        s = _crossing(lambda s: fo(s)[0], lo, hi, np.zeros(lo.shape))
         _, fo = circle(qo, rh, uo, wo, hs)
+        s = _crossing(lambda s: fo(s)[0], lo, hi, np.zeros(lo.shape))
         bare = np.isnan(hs)
     else:
         s, bare = _settle(lambda k, s: circle(qo[k], rh[k], uo[k], wo[k], hs)[1](s), rh[:, 0], t[off], v[off], hp[off])
@@ -762,7 +762,7 @@ def geocode_image(out, data=None, *, spacing=None, crs=None, height=None, order=
     data: an array on the image grid [nx, ny] (default |image|), or multilooked from it by integer factors
     (multilook(img, la, lr): its pixel (k, l) is the mean over pixels k la .. k la + la - 1 and l lr ...); real or
     complex. looks: those factors (la, lr); without them they are taken from the shapes, which leave them open beyond
-    about the square root of the image's pixels on an axis (an axis of 1,000 pixels in 26 fits 38 and 37 looks): the
+    about the square root of the image's pixels on an axis (1,000 pixels in 25 rows are 39 looks or 40): the
     largest that fit are then taken, with a FastSARWarning. crs: the map's coordinate reference system, default the UTM zone of the scene center; 'EPSG:4326' for
     longitude and latitude. spacing: the map's pixel size in crs units, one number or (x, y); default the data's
     coarser pixel spacing (for EPSG:4326 converted to degrees of longitude and latitude at the scene). height:
