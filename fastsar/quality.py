@@ -49,10 +49,17 @@ def _gap_line(e):
             t[:, np.abs((np.arange(n) - best[0] + n // 2) % n - n // 2) > wide] = np.inf
         i, o = np.unravel_index(np.argmin(t), t.shape)
         best = int(o), float(slopes[i])
-    level = w.sum(0)                                       # (w: of the last window, 3 bins)
-    if m > 1 and level.min() < 1.25 * t[i, o] + 1e-12 * e.sum():     # no better sloped (a band as wide as the rate has no gap)
-        return np.full(m, int(np.argmin(level)), np.int64)
     return best[0] + np.round(best[1] * r).astype(np.int64)
+
+
+def _or_level(e, line):
+    """The line of gaps found, or a level one where the energy in 3 bins about it is less than 1.25 times as much: a band as wide as
+    the sampling rate has no gap, and the slope found is then one of chance."""
+    m, n = e.shape
+    w = sum(np.roll(e, k, 1) for k in (-1, 0, 1))                                  # energy of the 3 bins about each
+    level = w.sum(0)
+    best = int(np.argmin(level))
+    return np.full(m, best, np.int64) if level[best] < 1.25 * w[np.arange(m), line % n].sum() + 1e-12 * e.sum() else line
 
 
 def _cut_off(e, own, line):
@@ -87,7 +94,7 @@ def _row_shifts(G, s_az):
     line = _gap_line(e)
     out = np.empty(m, np.int64)
     if _cut_off(e, c.astype(np.int64) + n // 2, line) > LINE:
-        out[order] = n // 2 - line
+        out[order] = n // 2 - _or_level(e, line)
         return out
     c = np.unwrap(c * 2 * np.pi / n) * n / (2 * np.pi)
     out[order] = -np.round(c).astype(np.int64)
