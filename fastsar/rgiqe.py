@@ -932,8 +932,11 @@ class Radiometry:
                     try:
                         a = r.read_support_array(gid)
                         p = _Pattern.from_array(a['Gain'] if a.dtype.names else a[..., 0], sa.X0, sa.Y0, sa.XSS, sa.YSS)
-                    except Exception:                              # an unreadable array: fall back on the polynomial
+                    except Exception as e:                         # an unreadable array: fall back on the polynomial
                         p = None
+                        _warnings.warn(f"the {part} gain array {gid!r} of the antenna ({k}) cannot be read ({type(e).__name__}: {e}): "
+                                       + ('its gain polynomial serves in its place, in the calibration too'
+                                          if getattr(gp, 'GainPoly', None) is not None else 'that part of the pattern is missing'))
                     if p is not None:
                         src.add('gain arrays')
                 if p is None and getattr(gp, 'GainPoly', None) is not None:

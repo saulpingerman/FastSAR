@@ -10,7 +10,7 @@ import xml.etree.ElementTree as ET
 import numpy as np
 import pytest
 
-from fastsar import _cphdxml, cphd, io, sim
+from fastsar import FastSARWarning, _cphdxml, cphd, io, sim
 
 pytestmark = pytest.mark.needs('sarpy')
 
@@ -364,6 +364,11 @@ def test_radiometry_reads_the_antenna(files):
     X = np.array([[0.0, 0.0, 0.0], [20.0, 10.0, 0.0], [-15.0, 25.0, 0.0]])
     np.testing.assert_array_equal(a.gain_db(X), b.gain_db(X))
     np.testing.assert_array_equal(a.nesz_db(X, 2.0, 1e6), b.nesz_db(X, 2.0, 1e6))
+    # an array that cannot be read: said, since the calibration goes with the pattern
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(rgiqe._Pattern, 'from_array', classmethod(lambda *k: 1 / 0))
+        with pytest.warns(FastSARWarning, match='gain array .* cannot be read .ZeroDivisionError'):
+            rgiqe.Radiometry(path, meta)
 
 
 def test_compressed_signal(files):

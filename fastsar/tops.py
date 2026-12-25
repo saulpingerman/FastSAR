@@ -802,7 +802,8 @@ def form_sentinel1(path, *, orbit=None, polarization=None, swaths=None, bursts=N
                    keep_image=True, image=None, progress=None, aux_cal=None, aux_ins=None, overlap='select', strip=1024,
                    dem=None, aux_pp1=None, nadir=None, noise=False):
     """Sentinel-1 IW or EW bursts from a Level-0 product (path as io.read_sentinel1) formed by exact backprojection
-    (BurstFormer; 'cpu' or 'cuda').
+    (BurstFormer; 'cpu' or 'cuda'). polarization: 'HH', 'HV', 'VV' or 'VH'; None: the product's co-polarized one, VV of a VV
+    and VH product and HH of an HH and HV one.
 
     grid 'slc': each burst on its SLC grid of zero-Doppler lines and slant-range samples (native_grid, by ESA's
     definitions; or the matching burst of an ESA SLC annotation file given as annotation=, matched by sensing time),

@@ -246,6 +246,8 @@ unchanged.
   `aperture='full'`: it selected pulses, which a moving beam does not take. Such a pair is now formed from the frequencies both collections
   have on the ground, each pixel from the pulses that see it. On simulated strips of stable ground at grazing angles 0.35 degrees apart the
   coherence is 1.00, where `aperture='full'` gives 0.82. No pair of two real passes has been tried.
+- An antenna gain array that cannot be read is no longer replaced by the gain polynomial in silence: a `FastSARWarning` says so, since the
+  calibration goes with the pattern. Where a moving beam's antenna block cannot be read, or not checked, the notes say so.
 - The filter taps and the quick look's tables that `cuda` keeps between calls are kept per device: on a second GPU of the process they
   were the first one's arrays.
 - `ImageFormer` on `cuda` where the GPU holds the history but no block of the upload beside it (2.5 to 2.9 GB free for a history of
@@ -255,11 +257,16 @@ unchanged.
 - `process_cphd` and `process_stack` on `jax` in a process with `jax_enable_x64` on: a `TypeError` from the resampling.
 - `backproject` on scattered points on `cuda` and `jax`: points that shared a block of 256 however far apart got phase errors from
   float32 offsets (8 degrees over 20 km at X band; 149 degrees over 80 km at L band with `troposphere=`). A block now reaches
-  360 m from its center at 9.65 GHz (11.6 km times the wavelength in meters), and with a troposphere at most 300 m, 60 m of them in
-  height, so the phase is within about a degree of the `cpu` backend's; two pulses at L band gave 1.8 degrees at the edge of a
-  block. Ground that is flat to 60 m within a block, in pixels up to 20 m apart, has the blocks and the image it had; pixels 40 m
-  apart at X band, and coarse or steep grids with `troposphere=`, change slightly, toward the `cpu` backend's values. A million scattered points
-  over 10 km take 0.8 s on an RTX PRO 6000 where they took 0.5, 5.5 s over 250 km at C band, and 26 s and 4.5 GB over 240 km at L band with a troposphere.
+  360 m from its center at 9.65 GHz (11.6 km times the wavelength in meters), so the phase is within about a degree of the `cpu`
+  backend's on level ground and on relief; two pulses at L band gave 1.8 degrees at the edge of a block. Pixels up to 20 m apart keep their
+  blocks and their bits; 40 m apart at X band they change slightly, toward the `cpu` backend's values.
+- `backproject(troposphere=)` on `cuda` and `jax` takes the delay as linear across a block, which turned points hundreds of meters
+  apart in height by up to 5 degrees at C band. Blocks now reach at most 300 m, 60 m of them in height. On grids of terrain at C band with posts of 10 to
+  40 m, slopes up to 0.1 keep their bits; on slopes of 0.3 and 0.6 images change by -34 to -47 dB, and their worst phase error against
+  `cpu` falls from between 1 and 3.5 degrees to about 0.5.
+- What this costs on scattered points: a million over 10 km take about 0.8 s on an RTX PRO 6000 where they took 0.5, and over 250 km at C band
+  about 5 s. A million over 240 km at L band with a troposphere, where almost every point takes a block of its own, need more than 14 GB of host
+  memory; form such lists in parts.
 - `products.geolocate`, `locate` and `geocode_image` take the center of the aperture formed: after `form_cphd(aperture=)` they took
   that of all the pulses read, 0.6 to 1.1 m off along the track at 200 m of height off the image plane.
 - `products.geocode_image(looks=)`: the look factors of multilooked data. Taken from the shapes, as before, they can be wrong beyond
