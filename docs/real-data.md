@@ -5,11 +5,10 @@ is needed. `io.read_sicd(path)` returns a SICD's pixels (a memory map) and its m
 
 ## Reading CPHD
 
-`io.read_cphd` returns the arguments of `form_image` and, with `meta=True`, metadata
-([api.md](api.md#fastsario)). Its local frame has y along ground range away from the radar at mid-aperture, z along
-the ellipsoid normal and x across both (y x z): along the track at broadside, in the direction of flight for a radar that
-looks left and against it for one that looks right. Its origin is the (mid-aperture) scene reference point. The reader
-handles:
+`io.read_cphd` returns the arguments of `form_image` and, with `meta=True`, metadata ([api.md](api.md#fastsario)). Its
+local frame has y along ground range away from the radar at mid-aperture, z along the ellipsoid normal and x across
+both (y x z): along the track at broadside, in the direction of flight for a radar that looks left and against it for
+one that looks right. Its origin is the (mid-aperture) scene reference point. The reader handles:
 
 - per-pulse frequency grids, resampled by a 16-tap Kaiser sinc (-80 dB on a test signal); on Panama the largest
   offset is 0.0045 samples and the image changes by -65 dB (-63 to -70 dB on 512-pixel regions)
@@ -396,13 +395,14 @@ correlation peak at all. With the grid in place every chip matches, and the two 
 
 The band. The samples outside FX1 to FX2 hold no echo: 63% of the X38 dwell's samples hold its band (and 99.99% of its
 power), 63% of an X47 dwell's, and 90% on three collections of X49, X50 and X56. `read_cphd` reads the samples of the
-band alone, with a note, where a file's band is narrower than its grid by 5% or more and the power falls at both of its
-edges; `samples=(0, K)` reads them all. Up to 0.5.0 all samples were taken for the band. On the X38 dwell the Taylor window
-then ran past the band (range sidelobes of -18 dB for -35 dB), the SICD stated the grid's 1.9 GHz, and a
-0 dBsm scatterer on the file's geometry came out of `process_cphd` at -4.0 dBsm (uniform) and -1.6 dBsm (Taylor); now -0.06 and
--0.01 dBsm. With `PTRef` as the file states it, sigma zero over the central 1.4 km is 1.9 dB under that of ICEYE's SICD.
-That difference is not explained: ICEYE compensates its antenna pattern, which the file does not describe, and the SICD's own
-factors for RCS and beta zero are 3.6 dB apart from the relation its resolution cell gives.
+band alone, with a note, where a file's band is narrower than its grid by 5% or more and the power falls at both of
+its edges; `samples=(0, K)` reads them all. Up to 0.5.0 all samples were taken for the band. On the X38 dwell the
+Taylor window then ran past the band (range sidelobes of -18 dB for -35 dB), the SICD stated the grid's 1.9 GHz, and a
+0 dBsm scatterer on the file's geometry came out of `process_cphd` at -4.0 dBsm (uniform) and -1.6 dBsm (Taylor); now
+-0.06 and -0.01 dBsm. With `PTRef` as the file states it, sigma zero over the central 1.4 km is 1.9 dB under that of
+ICEYE's SICD. That difference is not explained: ICEYE compensates its antenna pattern, which the file does not
+describe, and the SICD's own factors for RCS and beta zero are 3.6 dB apart from the relation its resolution cell
+gives.
 
 The troposphere. The file gives no delay (`TDTropoSRP` is zero) and ICEYE's image includes the correction:
 the modeled delay brings the image from 6.0 m of the vendor's in ground range to 0.3 m at the scene center. Since
@@ -497,7 +497,7 @@ pulses were resampled onto uniform times by cubic splines while the history, ref
 turns from pulse to pulse at each scatterer's Doppler, about that half PRF: the resample cost the reflectors 6 dB
 of peak and widened them along the track from 5.2 to 8.4 m (exact backprojection over JPL's band with and without
 it). Since 1.0 `read_nisar(doppler='auto')` (the default) estimates the centroid from the echoes, by the
-correlation of neighbouring pulses that `read_ers` uses, on blocks of 256 pulses spread over the read (about a
+correlation of neighboring pulses that `read_ers` uses, on blocks of 256 pulses spread over the read (about a
 second); NISAR's dithered intervals (423 to 621 us) resolve the PRF's ambiguity, which evenly timed echoes leave
 open (the reference points then stay at zero Doppler, with a warning). It places the reference points at the beam
 center, and takes the centroid out of the history before the resample, which now uses band-limited weights from the
@@ -519,8 +519,9 @@ standard atmosphere's delay (`troposphere='model'`) of each pulse's reference po
 `height`, from every range bin of the pulse. A pixel at another range sees the atmosphere at another elevation, and one
 on higher ground has less of it above; up to 0.5.0 such pixels kept the difference. Since 1.0 the readers record the
 delay they removed (`meta['troposphere']`) and the formers take each pixel's own instead: `backproject(troposphere=)`
-for each point (on `cuda` and `jax` for each block of 256 points, at its center and with its first-order change across
-the block, on the device), `form_cphd` for each mosaic patch at its center, and `form_sentinel1` for each block of 256
+for each point (on `cuda` and `jax` for each block of up to 256 points, at most 300 m from its center and 60 m in height,
+with its first-order change across the block, on the device), `form_cphd` for each mosaic patch at its center, and
+`form_sentinel1` for each block of 256
 pixels; `form_scansar`'s 50 m power product keeps the burst's. On the Rosamond reflectors (above) the per-pulse removal
 put the slant range at +3.648, +3.768 and +3.383 m with the reference at mid swath, at the reflectors' 938 km and at
 1,040 km: right only at the reflectors' own range, and 0.39 m apart. Each pixel's own delay gives +3.769 m for all three

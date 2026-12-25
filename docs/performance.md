@@ -79,13 +79,13 @@ s on their TPUs. Another v5e VM, in the 0.4.0 release checks (warm, median of th
 2.22 s on its TPU after a first call of 26 s; on such a VM `backend='tpu'` is the faster for repeated images. The L4
 draws 0.06 kWh per 1000 float32 images (mean `nvidia-smi` power, host excluded).
 
-These are the release records of the study (FastSAR 1.0.0; public API only, the CPU kernels compiled on each instance),
-`results/release_1_0_0` of [sar-accel-study](https://github.com/saulpingerman/sar-accel-study). 1.0.0 re-recorded the
-three Umbra collections and the five Capella collections on the six devices with the release's code. Every factorized
-and exact image is bitwise that of the 0.5.0 records: 63 Umbra images and the 75 Capella region images. The 24
-polar-format images differ by the corrected default, whose errors are 0.5.0's within 0.04 dB. Three rows are new: polar
-format in subimages on every device ([below](#polar-format-with-subimages)), and omega-k and RDA at 16,384 by 4,096
-samples ([below](#omega-k-and-rda)). The second L4 instance's images are the first's.
+These are the release records of the study (FastSAR 1.0.0; public API only, the CPU kernels compiled on each
+instance), `results/release_1_0_0` of [sar-accel-study](https://github.com/saulpingerman/sar-accel-study). 1.0.0
+re-recorded the three Umbra collections and the five Capella collections on the six devices. Every factorized and
+exact image is bitwise that of the 0.5.0 records: 63 Umbra images and the 75 Capella region images. The 24
+polar-format images differ by the corrected default, whose errors are 0.5.0's within 0.04 dB. Three rows are new:
+polar format in subimages on every device ([below](#polar-format-with-subimages)), and omega-k and RDA at 16,384 by
+4,096 samples ([below](#omega-k-and-rda)). The second L4 instance's images are the first's.
 
 The median change in time against the 0.5.0 records is +1.4% on the L4, +0.1% on the A100, -0.1% on the H100, +1.4% on
 the c4d-highmem-16, +0.7% on the v5e and +0.3% on the v6e on the Umbra collections, and +0.4, +2.8, 0.0, -0.5 and +2.0%
@@ -274,8 +274,8 @@ pinned pool is emptied.
 ## Memory
 
 When device or host memory is short, a former takes a slower path and issues a `fastsar.MemoryWarning`. An image that
-needs more than the whole of the host's memory raises a `MemoryError` before any work, and one that needs more than is free
-warns: form such a scene in parts ([processing-chain.md](processing-chain.md#a-large-scene-in-parts)).
+needs more than the whole of the host's memory raises a `MemoryError` before any work, and one that needs more than is
+free warns: form such a scene in parts ([processing-chain.md](processing-chain.md#a-large-scene-in-parts)).
 `former.memory()` reports the requirement in advance, in about 15 µs.
 
 At full speed the phase history stays on the device and the first level runs in groups of 8 children (4 on a TPU).

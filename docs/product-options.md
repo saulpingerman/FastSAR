@@ -832,7 +832,7 @@ mode corrects one error for the whole image: where the error changes over the sc
 guard declines and a spatially variant mode is the one to ask for. The
 global modes apply a circular correction, so a strip as long as the blur at each azimuth end of the image is
 contaminated. The blur must be much shorter than the block of the spatially variant modes, and a response cut
-by a zero region cannot be restored. Along azimuth the spatially variant correction blends neighbouring
+by a zero region cannot be restored. Along azimuth the spatially variant correction blends neighboring
 strips: a coefficient that changes by more than about one radian per strip step leaves a residual, which a
 smaller block or a larger `overlap` reduces. The block PGA estimate is single-threaded and slow.
 

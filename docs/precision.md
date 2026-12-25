@@ -58,13 +58,13 @@ of the ships is spread over a dark sea. The factorized rows were formed with the
 
 At each level factorized backprojection low-pass filters and decimates in frequency and in pulse index with
 Kaiser-windowed sinc filters of 70 dB ([algorithms.md](algorithms.md#factorized-backprojection)). `pmax` is the
-passband those filters keep, as a fraction of each level's output band: a wider passband decimates more, leaving
-fewer samples to the later levels, and its filters are longer. `pmax='auto'`, the default of `form_image`,
-`ImageFormer`, `form_cphd`, `process_cphd`, `process_stack` and `patches.form_mosaic`, takes the plan of the device
-class the former runs on (`former.plan['device_class']`: `cpu-x86_64`, `cpu-arm64`, `cuda-8.0` for the A100,
-`cuda-8.9` for the L4, `cuda-9.0` for the H100, `tpu-v5e`, `tpu-v6e`; any other class, such as another GPU or
-`jax-gpu`, takes the common plan). In 1.0 every class and the common plan take 0.4 with 70 dB filters, 0.5.0's plan,
-so the default images are 0.5.0's, bit for bit.
+passband those filters keep, as a fraction of each level's output band: a wider passband decimates more, leaving fewer
+samples to the later levels, and its filters are longer. `pmax='auto'`, the default of `form_image`, `ImageFormer`,
+`form_cphd`, `process_cphd`, `process_stack` and `patches.form_mosaic`, takes the plan of the device class the former
+runs on (`former.plan['device_class']`: `cpu-x86_64`, `cpu-arm64`, `cuda-8.0` for the A100, `cuda-8.9` for the L4,
+`cuda-9.0` for the H100, `tpu-v5e`, `tpu-v6e`; any other class, such as another GPU or `jax-gpu`, takes the common
+plan). In 1.0 every class and the common plan take 0.4 with 70 dB filters, 0.5.0's plan, so the plan changes no image
+of 0.5.0's.
 
 A wider passband is not reliably faster. On the three Umbra record scenes at their record grids, 0.6 took 0.73 to
 0.78 of 0.4's time on the record GPUs and came out more accurate (-61.3 to -64.4 dB from the float64 references
@@ -96,7 +96,7 @@ A number given as `pmax` is taken as it is.
   "plan: passband 0.4, 70 dB filters (cuda, compute capability 8.9; the default of this device class)"; a mosaic's
   note gives the plan of its patches, and `info` each patch's.
 - A number between 0 and 1 pins the plan: that passband, at 70 dB, on every device and every 1.x release.
-  `pmax=0.4` gives 0.5.0's images.
+  `pmax=0.4` keeps 0.5.0's plan.
 - `backend='auto'` on a GPU whose final stage cannot hold the plan forms on the `cpu` backend (`former.fallback`)
   and takes the cpu's plan. `precision='float16'` on `cuda` takes its class's plan (with `T=32` as before), and a
   float16 image that overflows is formed again at float32 with the plan the float16 former took.

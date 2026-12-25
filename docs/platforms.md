@@ -38,14 +38,14 @@ What each function runs on:
 | `form_scansar` | yes | yes | yes, on a GPU | no |
 | `form_sentinel1`, `tops.BurstFormer` | yes | yes | no | no |
 
-Polar format with subimage curvature correction (`form_image(..., algorithm='pfa', pfa_subimages=...)`) forms on
-every backend, as one polar-format picture does. The single picture of `cuda` and that of `cpu` differ by about -46 dB, the error
-of the 6-tap read both make at the apparent positions, each on its own transform lengths; `pfa_subimages` or
-`pfa_read='kaiser'` bring that error under -53 dB ([algorithms.md](algorithms.md#subimages-curvature-correction)). Omega-k and the range-Doppler algorithm run on every backend too:
-C++ kernels on `cpu`, CUDA kernels on `cuda`, and one compiled program on `jax` and `tpu`, whose phase remainders are
-float32 on a GPU or a TPU and float64 on a CPU or for `dtype='float64'`
-([precision.md](precision.md#omega-k-and-the-range-doppler-algorithm)). `backend='auto'` takes the TPU, else the
-GPU, else the CPU, as `form_image` does.
+Polar format with subimage curvature correction (`form_image(..., algorithm='pfa', pfa_subimages=...)`) forms on every
+backend, as one polar-format picture does. The single picture of `cuda` and that of `cpu` differ by about -46 dB, the
+error of the 6-tap read both make at the apparent positions, each on its own transform lengths; `pfa_subimages` or
+`pfa_read='kaiser'` bring that error under -53 dB ([algorithms.md](algorithms.md#subimages-curvature-correction)).
+Omega-k and the range-Doppler algorithm run on every backend too: C++ kernels on `cpu`, CUDA kernels on `cuda`, and
+one compiled program on `jax` and `tpu`, whose phase remainders are float32 on a GPU or a TPU and float64 on a CPU or
+for `dtype='float64'` ([precision.md](precision.md#omega-k-and-the-range-doppler-algorithm)). `backend='auto'` takes
+the TPU, else the GPU, else the CPU, as `form_image` does.
 
 Sentinel-1 bursts are formed on `cpu` and `cuda` only; `jax` and `tpu` are out for 1.0, and a burst former for them
 is planned for 1.1.
@@ -95,16 +95,16 @@ at all also works. Each process starts the backend for itself, and a GPU's memor
 
 The calls share the host's cores and the device's memory, so threads that form at the same time gain little on one device.
 
-**Several GPUs.** A `cuda` call runs on CuPy's current device (`with cupy.cuda.Device(1): ...`), and a former on the device it was
-made on. For two GPUs at once give each a thread with a former of its own.
+**Several GPUs.** A `cuda` call runs on CuPy's current device (`with cupy.cuda.Device(1): ...`), and a former on the
+device it was made on. For two GPUs at once give each a thread with a former of its own.
 
 **CuPy streams.** A `cuda` call works on CuPy's current stream. For one of your own take `cupy.cuda.Stream()`; on
 `Stream(non_blocking=True)` CuPy's own Fourier transforms met memory faults here, without FastSAR too. With
 `CUPY_CUDA_PER_THREAD_DEFAULT_STREAM=1` the threads that prepare a mosaic's patches would each work on a stream of
 their own, and images can be wrong: make such calls inside `with cupy.cuda.Stream():`.
 
-**An image from `cuda` handed back to CuPy.** The image a `cuda` call returns lies in page-locked memory, and `cupy.asarray(img)`
-copies from it after it returns. Work on `img` in place only once that copy is complete
+**An image from `cuda` handed back to CuPy.** The image a `cuda` call returns lies in page-locked memory, and
+`cupy.asarray(img)` copies from it after it returns. Change `img` in place only once that copy is complete
 (`cupy.asarray(img, blocking=True)`, or a synchronization of the stream); dropping `img` is safe.
 
 ## Experimental

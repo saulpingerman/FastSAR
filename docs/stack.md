@@ -38,11 +38,11 @@ A grid is a plane fixed to the Earth: a dict with `origin` (ECEF, pixel (0, 0)),
 `e2` (ECEF, `e1` x `e2` upward), the spacings `spx` and `spy` and the `shape`. Pixel (i, j) lies at
 `origin + i spx e1 + j spy e2`.
 
-- `stack.ground_grid(center, extent, spacing, azimuth=0.0)` builds one that is horizontal at its center.
-  `center` is (latitude, longitude, height above the ellipsoid; a center without a height lies on the ellipsoid, with a
-  warning), `extent` and `spacing` are in meters along `e1`
-  and `e2`, and `azimuth` is the direction of `e2` in degrees clockwise from north; `e1` lies 90 degrees clockwise
-  of it. A radar that looks along `e2` has its shadows down the rows of the display.
+- `stack.ground_grid(center, extent, spacing, azimuth=0.0)` builds one that is horizontal at its center. `center` is
+  (latitude, longitude, height above the ellipsoid; a center without a height lies on the ellipsoid, with a warning),
+  `extent` and `spacing` are in meters along `e1` and `e2`, and `azimuth` is the direction of `e2` in degrees
+  clockwise from north; `e1` lies 90 degrees clockwise of it. A radar that looks along `e2` has its shadows down the
+  rows of the display.
 - `stack.as_grid(grid)` accepts that dict, the same quantities under other names (a `center` in ECEF or `lat`,
   `lon` and `height`; `azimuth` in place of the axes; `extent` in place of the shape), or a product of
   `form_cphd`, `process_cphd` or this module, which stands for its own pixels.
@@ -70,11 +70,11 @@ pixel's azimuth band, the baseband step and the autofocus along the track
 formed there with its weighting, not at baseband and without autofocus, with a note; an autofocus asked for by
 name is refused.
 
-The plane is flat and the Earth is not. At a distance d from the center the plane stands d^2 / (2 R) above the
-surface of the center's height: 0.7 m at 3 km, 8 m at 10 km, 71 m at 30 km. Ground at the center's height then
-appears displaced away from the radar by that height times the tangent of the grazing angle, at squint to the side as
-well, and so by a different vector for each look direction. Over tens of kilometers a stack is better cut into grids of a few kilometers,
-each horizontal at its own center.
+The plane is flat and the Earth is not. At a distance d from the center the plane stands d^2 / (2 R) above the surface
+of the center's height: 0.7 m at 3 km, 8 m at 10 km, 71 m at 30 km. Ground at the center's height then appears
+displaced away from the radar by that height times the tangent of the grazing angle, at squint to the side as well,
+and so by a different vector for each look direction. Over tens of kilometers a stack is better cut into grids of a
+few kilometers, each horizontal at its own center.
 
 ## Registration
 
@@ -226,11 +226,6 @@ the limits follow the pulse. `form_cphd(band=)` gives the samples outside no wei
 window over the band of each pulse, and along the aperture as a function of the look direction, so that two
 collections cut to one support carry one weighting of it.
 
-The pulses of a file are numbered as `read_cphd` reads them, with an empty pulse in each slot the file leaves out of its
-pulse train. A moving beam (stripmap, sliding spotlight) forms each pixel from the pulses that see it, and `form_cphd`
-takes no selection of pulses there: `process_stack` cuts the two bands alone, to the ground-range wavenumbers both
-have at the grid's center. This was checked on simulated strips; no pair of two real passes has been tried.
-
 That last point is why the cut belongs in the phase history. Cutting the two images to their common band
 afterwards (`coherence(common_band=True)`) removes what one has alone, but each image was weighted over its own
 aperture, and the same part of the spectrum then carries the left side of one window and the right side of the
@@ -249,6 +244,12 @@ aperture displaced by 30% gives 0.52 alone, 0.68 after the image cut and 0.950 o
 angles 0.6 degrees apart (a quarter of the critical difference) give 0.74, 0.79 and 0.951. Unweighted, the
 image cut reaches 0.94 in both, as the common support does.
 
+The pulses of a file are numbered as `read_cphd` reads them, with an empty pulse in each slot the file leaves out of
+its pulse train. A moving beam (stripmap, sliding spotlight) forms each pixel from the pulses that see it, and
+`form_cphd` takes no selection of pulses there, so `process_stack` cuts the two bands alone, to the ground-range
+wavenumbers both have at the grid's center. This was checked on simulated strips; no pair of two real passes has been
+tried.
+
 **Registration.** `register(..., coherent=True)` refines the translation found on the detected images by
 maximizing the complex correlation of tiles within half a pixel of it, and reports what that added (`gain`).
 On the pairs measured it moved the translation by 0.01 to 0.1 pixel and raised the tiles' correlation by 0.2 to
@@ -256,14 +257,14 @@ On the pairs measured it moved the translation by 0.01 to 0.1 pixel and raised t
 
 **Products.** All take a registered pair formed on its common support, and `process_stack` forms it that way.
 
-- `stack.interferogram(a, b, window=7, dem=None)`: the phase of a b* averaged over the window, and the
-  coherence. Both images lie on one plane, so ground in the plane has no phase and there is no flat-earth
-  fringe; one linear fringe, which a difference of orbit errors leaves, is removed where the image has one, and
-  the topographic phase of a surface `dem(lat, lon)` if one is given: that of the ground point each pixel shows,
-  which has the pixel's range and Doppler (`products.geolocate`'s search), by its distances from the two antennas. A point h above the plane turns the phase
-  by 2 pi h / `height_of_ambiguity`, and motion d toward the radar from a to b by -4 pi d / wavelength. The phase
-  times `height_per_radian` is the height, and times `displacement_per_radian` (negative) the motion along the line
-  of sight, positive toward the radar. a is the reference collection, the first given by default, and
+- `stack.interferogram(a, b, window=7, dem=None)`: the phase of a b* averaged over the window, and the coherence. Both
+  images lie on one plane, so ground in the plane has no phase and there is no flat-earth fringe; one linear fringe,
+  which a difference of orbit errors leaves, is removed where the image has one, and the topographic phase of a
+  surface `dem(lat, lon)` if one is given: that of the ground point each pixel shows, which has the pixel's range and
+  Doppler (`products.geolocate`'s search), by its distances from the two antennas. A point h above the plane turns the
+  phase by 2 pi h / `height_of_ambiguity`, and motion d toward the radar from a to b by -4 pi d / wavelength. The
+  phase times `height_per_radian` is the height, and times `displacement_per_radian` (negative) the motion along the
+  line of sight, positive toward the radar. a is the reference collection, the first given by default, and
   `baseline['days']` is b's start less a's. `flatness` summarizes what is left at the scale of 128 pixels.
 - `stack.coherent_sum(a, b)`: the second image brought to the first's phase (the fringe, and the phase of the
   surroundings of each pixel) and amplitude, and added. Signal adds in amplitude and noise in power, so the
@@ -350,10 +351,10 @@ of the window.
 - `dem` is the surface of `product='interferogram'`, whose topographic phase is removed. Terrain-informed
   focusing (`process_cphd(dem=)`) is not applied to the collections of a stack: it corrects an image on a
   collection's own axes along its line of sight, and the common grid follows one collection's at most.
-- The two collections of a pair product are formed from their common support (`aperture='auto'`; `'square'`
-  forms each as it would be alone), and their translation is refined on the complex images. The product has
-  `support` (`common_support`'s figures; `pulses` is `None` for moving beams) and `baseline`. The support is planned from
-  CPHD files: a pair of raw files is formed as each would be alone, with a `FastSARWarning`.
+- The two collections of a pair product are formed from their common support (`aperture='auto'`; `'square'` forms each
+  as it would be alone), and their translation is refined on the complex images. The product has `support`
+  (`common_support`'s figures; `pulses` is `None` for moving beams) and `baseline`. The support is planned from CPHD
+  files: a pair of raw files is formed as each would be alone, with a `FastSARWarning`.
 - The average and the coherent sum are written as a SIDD (`remap='nrl'`, shadows down). Coherence is written as
   a GeoTIFF of one band, change as one of two bands (coherence, intensity ratio) and the interferogram as one of
   two (phase, coherence), in the UTM zone of the grid's center. The grid is written without resampling, with

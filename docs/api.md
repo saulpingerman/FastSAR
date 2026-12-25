@@ -226,19 +226,19 @@ experimental warn on first use ([below](#experimental)). The calls of 0.4 that 0
 - `plane_points(nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), height=None)`: the `form_image` grid as
   points [nx, ny, 3]. `available_backends()`: backends this machine runs, in `'auto'` order.
 
-Backends: `'cpu'`, `'cuda'`, `'tpu'`, `'jax'`, `'metal'` (`ExactFormer` on Apple GPUs, experimental; the
-factorized former runs on the CPU), `'auto'`. Precision: `'float32'`, `'float16'` (CUDA, JAX),
-`'single-pass'`, `'three-pass'` (TPU) ([precision.md](precision.md)). The `cuda` and `jax` formers stream a
-history that does not fit in device memory from host memory, with a `MemoryWarning`. A TPU that cannot hold the
-history (the `tpu` former refuses it when it is built, before the device is used), a GPU that cannot form one
-first-level child, or a `jax` device that cannot hold one streamed block of pulses and one first-level child raises
-`MemoryError`.
+Backends: `'cpu'`, `'cuda'`, `'tpu'`, `'jax'`, `'metal'` (`ExactFormer` on Apple GPUs, experimental; the factorized
+former runs on the CPU), `'auto'`. Precision: `'float32'`, `'float16'` (CUDA, JAX), `'single-pass'`, `'three-pass'`
+(TPU) ([precision.md](precision.md)). The `cuda` and `jax` formers stream a history that does not fit in device memory
+from host memory, with a `MemoryWarning`. A TPU that cannot hold the history (the `tpu` former refuses it when it is
+built, before the device is used), a GPU that cannot form one first-level child, or a `jax` device that cannot hold
+one streamed block of pulses and one first-level child raises `MemoryError`, and so does an image larger than the
+host's memory.
 
 Warning classes ([versioning.md](versioning.md#warnings)); filter by class, since the messages may change:
 
 - `FastSARWarning`: the base of every run-time warning, a `UserWarning`.
-- `MemoryWarning`: a former fell back to a slower path for lack of memory, or an image needs more host memory than is free
-  ([performance.md](performance.md#memory)).
+- `MemoryWarning`: a former fell back to a slower path for lack of memory, or an image needs more host memory than is
+  free ([performance.md](performance.md#memory)).
 - `TerrainWarning`: a DEM disagrees with the collection's scene height (`fastsar.terrain`).
 - `DataWarning`: the input file departs from its format or from its producer's other files, and the reader
   worked around it; the result's notes keep the message.
@@ -252,7 +252,9 @@ Warning classes ([versioning.md](versioning.md#warnings)); filter by class, sinc
   phase_sign=None, ref_freq=None, pulses=None, samples=None)`: one channel as `dict(S, ant, fmin, df)`, plus
   `nx, ny, spx, spy, e1, e2` with a SICD. `pulses`, `samples`: (first, last + 1) of the channel's vectors and of
   the samples of each; only those are read from the file, and `meta` then holds `samples` and `signal_bytes`
-  ([real-data.md](real-data.md#reading-cphd)).
+  ([real-data.md](real-data.md#reading-cphd)). Without `samples`, a file whose stated band fills 95% or less of its
+  sample grid (ICEYE's) is read at the samples that hold the band, with a note
+  ([real-data.md](real-data.md#iceye-dwell-spotlight)).
   Reads CPHD 1.0.x and 1.1.0 in the frequency (FX) and time-of-arrival (TOA) domains, and 0.3 in the frequency
   domain (TOA and 0.3 files are experimental); a TOA file's vectors are transformed to the frequency domain as
   they are read (`fastsar.toa`,
@@ -302,7 +304,7 @@ Warning classes ([versioning.md](versioning.md#warnings)); filter by class, sinc
   an ERS-1 or ERS-2 SAR raw product in CEOS format (ESA's `DAT_01.001` and `LEA_01.001`, ASF's `.raw` and `.ldr`
   level 0 frame, or the Canadian station's `.dat` and `.ldr`) as `read_cphd` returns a CPHD.
   `orbit=(time, position, velocity)` (seconds of the day of the leader's vectors, ECF m and m/s) takes a precise
-  orbit, which the Canadian station's frames need to geolocate within tens of metres; FastSAR has no reader of DEOS
+  orbit, which the Canadian station's frames need to geolocate within tens of meters; FastSAR has no reader of DEOS
   or PRC orbit files yet, so the caller builds the arrays. `pulses=(first, last + 1)` reads a part; `doppler=` gives the
   beam center's Doppler frequency where it is more than half a PRF from zero (ERS-2 from February 2000, when it lost its
   gyroscopes: `doppler='auto'` warns on such data). `chirp_rate=` (Hz/s) sets the range replica's rate, by default
@@ -365,22 +367,22 @@ Warning classes ([versioning.md](versioning.md#warnings)); filter by class, sinc
 
 - `multilook(img, la=1, lr=1)`, `to_db(power, floor=1e-30)`, `interferogram(a, b, la=1, lr=1)`, `coherence(a, b,
   w1=5, w2=5)`, `pauli(hh, hv, vv, vh=None, ...)`.
-- `geolocate(out, i, j, height=None, iterations=10, tol=1e-4)`: latitude, longitude, ellipsoid height of pixels of
-  a `form_cphd` output, on the image plane or on a surface (number or `dem(lat, lon)`).
+- `geolocate(out, i, j, height=None, iterations=10, tol=1e-4)`: latitude, longitude, ellipsoid height of pixels of a
+  `form_cphd` output, on the image plane or on a surface (number or `dem(lat, lon)`); NaN, with a `FastSARWarning`,
+  where no point of the surface appears at the pixel.
 - `locate(out, lat, lon, height=None)`: fractional pixel coordinates [..., 2] of ground points at `height` above the
   ellipsoid (a number or an array), or on the image plane (`None`), where it undoes `geolocate` without a height.
-- `geocode_image(out, data=None, *, spacing=None, crs=None, height=None, order=1, looks=None)`: data on a north-up map grid
-  (default the scene's UTM zone) as `dict(data, transform, crs)`, the arguments of `write_geotiff`.
+- `geocode_image(out, data=None, *, spacing=None, crs=None, height=None, order=1, looks=None)`: data on a north-up map
+  grid (default the scene's UTM zone) as `dict(data, transform, crs)`, the arguments of `write_geotiff`.
 - `read_dem(path, offset=0.0)`: a DEM GeoTIFF, or a list of tiles, as `dem(lat, lon)`; `offset` adds the geoid
   height. Tiles on one grid (adjacent Copernicus tiles) are joined into one raster, interpolated across their seams.
 - `project(points, ant, nx, ny, spx, spy, e1, e2)`, `sample(img, ij, order=1)`, `geocode(img, grid, ant, points,
   order=1)`: the same model on a `form_image` grid (`grid`: a dict of `nx, ny, spx, spy, e1, e2`).
 - `write_sicd(path, img, template=None, transpose=None, *, radiometric='auto')`: a SICD of a `form_cphd` output (`img`
-  the product dict), or of an image on a template SICD's grid, with what the template says of the collection and the grid
-  and not of its own pixels ([products.md](products.md#sicd-output)); `radiometric`: a calibration of the image
-  (`rgiqe.calibration`'s), `'template'` for the template's block, `None` for none; `'auto'` is none, with a warning where the
-  template has one. `sicd_meta(out)`: the metadata (`io.SICDMetadata`) and the
-  SICD-ordered array.
+  the product dict), or of an image on a template SICD's grid, with what the template says of the collection and the
+  grid and not of its own pixels ([products.md](products.md#sicd-output)); `radiometric`: a calibration of the image
+  (`rgiqe.calibration`'s), `'template'` for the template's block, `None` for none; `'auto'` is none, with a warning
+  where the template has one. `sicd_meta(out)`: the metadata (`io.SICDMetadata`) and the SICD-ordered array.
 - `write_geotiff(path, data, transform, crs='EPSG:4326', nodata=nan)`: [rows, cols] or [bands, rows, cols].
 
 SICD, SIDD and CPHD files are read and written by FastSAR itself; GeoTIFFs, DEMs and map projections other than
@@ -583,7 +585,8 @@ this release), and `'auto'` takes the GPU where CuPy has one and otherwise the C
   convention (and in ESA's digital numbers with `aux_cal` and `aux_ins`).
 - `tops.native_grid(meta, height=0.0, spacing=None)`: a burst's SLC grid by ESA's definitions from Level-0 alone;
   `tops.annotation_grid(annotation, burst)` the grid of an ESA SLC annotation, `tops.grid_heights(g)` its pixels'
-  heights, and `tops.zero_doppler_grid(meta, times, ranges, height=0.0, step=32)` the points [L, N, 3] of a grid.
+  heights, and `tops.zero_doppler_grid(meta, times, ranges, height=0.0, step=32)` the points [L, N, 3] of a grid (NaN,
+  with a `FastSARWarning`, where a DEM given as `height` has no height).
 - `tops.radiometry(meta, pts, aux_cal=None, aux_ins=None, *, ...)`: the factor that takes a burst's image to beta
   nought; `tops.noise_floor(meta, maps, factor, *, ...)` the receiver's noise in it.
 - `tops.slc_doppler(meta, grid, height=0.0, step=(16, 64))`: each pixel's azimuth spectrum center on an SLC grid,
@@ -672,8 +675,8 @@ or given on an orbit ([stripmap-burst.md](stripmap-burst.md)).
 
 ## `fastsar.quality`, `fastsar.sim`
 
-- `quality.point_target(img, ij, d_az=1.0, d_rg=1.0, *, ...)`: resolution, PSLR, ISLR, peak, in clutter too (within about 3% of
-  the widths of the point alone where it stands 30 dB over the clutter, 10% at 20 dB).
+- `quality.point_target(img, ij, d_az=1.0, d_rg=1.0, *, ...)`: resolution, PSLR, ISLR, peak, in clutter too (within
+  about 3% of the widths of the point alone where it stands 30 dB over the clutter, 10% at 20 dB).
   `quality.upsample(patch, up=16)`.
 - `sim.make_collect(*, ...)` builds a `sim.Collect`; `sim.simulate(col, pos, amp, eps=1e-12, nthreads=0)` (needs
   finufft), `sim.simulate_brute(col, pos, amp)`, `sim.add_noise(S, sigma, rng)`.

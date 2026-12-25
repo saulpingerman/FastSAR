@@ -33,15 +33,16 @@ lies at `origin + i*spx*e1 + j*spy*e2` in `read_cphd`'s local frame. Pixels beyo
 samples hold (one period c / (2 df) about each pulse's reference point) are zero, and a note says how much of the
 grid that is ([real-data.md](real-data.md#reading-cphd)).
 
-`e1` is the direction of flight and `e2` points 90 degrees to its left, so that `e1` x `e2` is up on every image. For a
-radar that looks left `e2` points away from it, and pixels of higher j are farther; for one that looks right `e2` points
-toward it, and they are nearer. With `axes='los'` (a spotlight), and in the products that `process_cphd` and `quicklook`
-make of a spotlight, `e2` is the line of sight on the ground, away from the radar whichever side it looks to.
+`e1` is the direction of flight and `e2` points 90 degrees to its left; `e1` x `e2` is up on every image. For a radar
+that looks left `e2` points away from it, and pixels of higher j are farther; for one that looks right `e2` points
+toward it, and they are nearer. With `axes='los'` (a spotlight), and in the products that `process_cphd` and
+`quicklook` make of a spotlight, `e2` is the line of sight on the ground, away from the radar whichever side it looks
+to.
 
 ### A crop at a latitude and longitude
 
 A grid about the place, formed directly. The height matters: ground h meters off the grid's plane appears displaced by
-about h times the tangent of the grazing angle. It is that of a DEM there, or of an image of the scene.
+about h times the tangent of the grazing angle. Take it from a DEM, or from an image of the scene.
 
 ```python
 from fastsar import products, stack
@@ -74,8 +75,8 @@ for i0, i1 in zip(rows, rows[1:]):
         pulses = part['pulses']                                          # the first part's aperture for all of them
 ```
 
-The parts join without a step in phase or place, to the former's accuracy. Every part reads the file again. A moving beam
-takes no `aperture=` in pulses: leave it out.
+The parts join without a step in phase or place, to the former's accuracy. Every part reads the file again. A moving
+beam takes no `aperture=` in pulses: leave it out.
 
 Lower-level calls:
 
@@ -125,10 +126,11 @@ ij = products.locate(out, lat, lon, h)                      # inverse: fractiona
 geo = products.geocode_image(out, products.multilook(out['image'], 2, 2), height=dem)   # north up, UTM
 ```
 
-With a height (a number or `dem(lat, lon)`), `geolocate` returns where the scatterer imaged at the pixel lies on
-that surface. `geocode_image` takes the amplitude by default, or real or complex data on the image grid or
-multilooked from it. Its map can use any rasterio CRS or `'EPSG:4326'`; without a DEM it lies at the ellipsoid
-height of the image center ([products.md](products.md#geolocation-and-terrain-correction)).
+With a height (a number or `dem(lat, lon)`), `geolocate` returns where the scatterer imaged at the pixel lies on that
+surface, or NaN with a warning where the surface has no such point. `geocode_image` takes the amplitude by default, or
+real or complex data on the image grid or multilooked from it. Its map can use any rasterio CRS or `'EPSG:4326'`;
+without a DEM it lies at the ellipsoid height of the image center
+([products.md](products.md#geolocation-and-terrain-correction)).
 
 `products.geocode` samples a `form_image` image at local 3-D points (via `io.geodetic_to_ecf`, `io.ecf_to_local`):
 

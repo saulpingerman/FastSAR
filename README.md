@@ -11,17 +11,22 @@ ScanSAR scenes burst by burst by exact backprojection, and provides autofocus, t
 focusing, radiometric calibration, products of several collections of one scene, interferometry, geolocation,
 map GeoTIFFs and SICD and SIDD output.
 
-> **Coming from 0.5.0 or earlier?** 1.0.0 fixes three errors that gave wrong numbers in silence. Results you already have:
+> **Coming from 0.5.0 or earlier?** 1.0.0 fixes errors that gave wrong results in silence. Among results you may have:
 >
+> - Sentinel-1 images of products with VV and VH, made without `polarization=`, are VH.
+> - `products.geolocate(height=)` could be hundreds of meters off on steep ground or far from the image plane, and
+>   `products.locate` without a height was off by the scene's height times the tangent of the grazing angle.
 > - Displacements computed with `stack.interferogram`'s `displacement_per_radian` (0.3.0 to 0.5.0) have the wrong sign:
->   multiply them by -1. The phase, the coherence and the height were right.
+>   multiply them by -1. Interferograms made with `dem=` of pairs seen at a squint kept topographic phase: form them
+>   again.
 > - Pixels of `form_image(algorithm='pfa')` were on a scale of their own, 84,000 to 905,000 times too small on real
->   spotlights. One gain corrects an image or a threshold; it changes with the grid. `quicklook`, `form_cphd`,
->   `process_cphd` and their products were right.
-> - SICDs and SIDDs made from NISAR, PALSAR or ERS raw data lack a readable start time, and misplace points off the image
->   plane where they hold less than about two seconds of pulses: write them again.
+>   spotlights. One gain corrects an image or a threshold; it changes with the grid.
+> - Range widths from `quality.point_target` on unweighted images could be up to five times too narrow in clutter.
+> - Images of ICEYE's files, and SICDs written on a vendor's template or from NISAR, PALSAR or ERS raw data: make them
+>   again.
 >
-> [Migrating](https://github.com/saulpingerman/FastSAR/blob/main/docs/migrating.md#from-05-to-10) lists what else changes.
+> [Results to make again](https://github.com/saulpingerman/FastSAR/blob/main/docs/migrating.md#results-to-make-again) is
+> the whole list, on the page that also has every call to change.
 
 ![FastSAR image of the Panama Canal's Pacific entrance from an Umbra spotlight collection](https://raw.githubusercontent.com/saulpingerman/FastSAR/main/docs/images/hero_panama.jpg)
 
@@ -168,7 +173,7 @@ docs, on small simulated files.
 |---|---|---|
 | Capella CPHD | stripmap, spotlight, sliding spotlight | checked against vendor SICDs; files of Capella's processor 2.45 to 2.58 read on the grid their samples hold (since 0.4.1: earlier releases compressed them by a sixth in range, [details](https://github.com/saulpingerman/FastSAR/blob/main/docs/real-data.md#capellas-older-cphd-files)); stripmaps and sliding spotlights of processor 3.10 to 3.19 hold inconsistent phase histories and are read with a warning (since 0.5.0 from 3.16 on as well); a 2022 dynamic stripmap's file holds 1.3 km of the 2.4 km of slant range its vendor imaged: checked over that part (0.8 m, coherence 0.8), empty beyond it |
 | Umbra CPHD | spotlight | three open-data collections on the vendor's grid |
-| ICEYE CPHD | dwell spotlight, spot | a 28 GB dwell checked against the vendor's SICD on 52 chips over its 5 km scene: within 0.3 m at the center, coherence 0.63 after autofocus, which these files need (`process_cphd` autofocuses by default; since 0.5.0 the modeled troposphere delay, which their files do not state, is removed by default); ground range within 3.3 parts in 10,000 of ICEYE's; the same check passed on three files held out from the development |
+| ICEYE CPHD | dwell spotlight, spot | a 28 GB dwell checked against the vendor's SICD on 52 chips over its 5 km scene: within 0.3 m at the center, coherence 0.63 after autofocus, which these files need (`process_cphd` autofocuses by default; since 0.5.0 the modeled troposphere delay, which their files do not state, is removed by default); ground range within 3.3 parts in 10,000 of ICEYE's; the same check passed on three files held out from the development; since 1.0 only the samples that hold the band are read, 63 or 90% of a file's (earlier releases took all of them for the band, with higher sidelobes in weighted images and levels up to 4 dB low) |
 | NISAR L0B (RRSD) | stripmap | `io.read_nisar`; formed about the center of the beam since 1.0; corner reflectors placed against the survey and JPL's RSLC |
 | Sentinel-1 Level-0 | stripmap, wave | `io.read_sentinel1`; a 2019 stripmap within 0.1 m of ESA's SLC in slant range (since 1.0: up to 0.5.0 stripmap images lay about 1.1 m nearer to the radar on Sentinel-1A); wave is experimental: ESA distributes no wave Level-0 product, so no wave read has been compared with ESA's WV SLC |
 | Sentinel-1 Level-0 | IW (TOPS) | [`form_sentinel1`](https://github.com/saulpingerman/FastSAR/blob/main/docs/sentinel1.md) (no longer experimental since 0.4.1): bursts by exact backprojection on one ground plane in beta nought or on ESA's SLC grid (CPU and GPU); 15 held-out Sentinel-1A, 1C and 1D datatakes checked against ESA's SLCs (on the ten formed after the internal-delay fix of 0.4.0, coherence 0.946 to 0.981 and subswath seams within 0.5 dB), nine of them also against surveyed corner reflectors in California and Oklahoma: every reflector within 0.7 m of its surveyed position along the track, where ESA's SLCs place them 0.2 to 5.5 m off, and each pass's mean slant-range offset -0.13 to +0.26 m once the ionosphere's modeled delay is removed ([accuracy](https://github.com/saulpingerman/FastSAR/blob/main/docs/sentinel1.md#accuracy)) |
