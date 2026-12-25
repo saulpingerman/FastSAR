@@ -418,6 +418,7 @@ class ExactFormer:
                  window=True, interp='cubic', upsample=None, ref=None, center=None, chunk=1024, profiles='auto'):
         from .api import _backend, _check_positions, _check_grid, _window, _Turn
         self._turn = _Turn()                 # calls of this former take turns (__call__)
+        self._device = None                  # (cuda: the device it was made on, where its calls run)
         if interp not in ('cubic', 'linear'):
             raise ValueError(f"interp must be 'cubic' or 'linear', got {interp!r}")
         if profiles not in ('auto', 'float32', 'float16', 'float16-pair'):
@@ -541,6 +542,7 @@ class ExactFormer:
     # ---------------------------------------------------------------- CUDA
     def _setup_cuda(self):
         import cupy as cp
+        self._device = int(cp.cuda.Device().id)
         self._tb, px = CUDA_BLOCKS[self.tile]
         opts = ('-use_fast_math', f'-DPX={px}', f'-DTB={self._tb}', f'-DTX={self.tx}') + (('-DCUBIC',) if self.cubic else ()) + {'float32': (), 'float16': ('-DHALF',), 'float16-pair': ('-DHALFPAIR',)}[self.profiles]
         m = cp.RawModule(code=_CUDA_SRC, options=opts + ('-DALONG1=0',))
@@ -773,8 +775,9 @@ class ExactFormer:
     def __call__(self, S):
         """S [P, K] complex phase history (numpy, or cupy on the cuda backend) -> complex64 image [nx, ny]. Calls of one
         former from several threads take turns (they share its upload buffers)."""
-        with self._turn:
-            return self._call(S)
+        from ._xp import here, on_device
+        with self._turn, on_device(self._device):
+            return self._call(here(S))
 
     def _call(self, S):
         from .api import _check_history

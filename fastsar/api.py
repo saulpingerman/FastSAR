@@ -337,7 +337,8 @@ def _plans_note(plans):
 
 def _check_history(S, P=None, name='phase history', finite=True):
     """S [P, K] complex (numpy or cupy) with at least 2 pulses and 2 samples, all finite (finite=False: the scan
-    for NaN and inf is left to the caller); -> S unchanged. Real or integer samples are refused (an I/Q pair
+    for NaN and inf is left to the caller); -> S unchanged (a CuPy
+    array of another GPU than the current one: its copy here). Real or integer samples are refused (an I/Q pair
     interleaved along the last axis is S[..., 0] + 1j * S[..., 1])."""
     if not hasattr(S, 'ndim'):
         S = np.asarray(S)
@@ -349,6 +350,9 @@ def _check_history(S, P=None, name='phase history', finite=True):
         raise ValueError(f'{name} has {S.shape[0]} pulses but there are {P} antenna positions')
     if S.shape[0] < 2 or S.shape[1] < 2:
         raise ValueError(f'{name} needs at least 2 pulses and 2 samples, got shape {tuple(S.shape)}')
+    if not isinstance(S, np.ndarray):
+        from ._xp import here
+        S = here(S)                                 # a CuPy history of another GPU
     # a sum per block of rows: one pass, no full-size temporary
     for i in range(0, S.shape[0] if finite else 0, 4096):
         if not np.isfinite(complex(S[i:i + 4096].sum())):
@@ -695,6 +699,7 @@ class ImageFormer:
                               range_gate=range_gate, **({} if padded is None else dict(padded=padded))))
         self._f32 = None
         self._turn = _Turn()                 # calls of this former take turns (__call__)
+        self._device = None                  # (cuda: the device it was made on, where its calls run)
         if self.K < 2:
             raise ValueError(f'K must be at least 2 frequency samples, got {K}')
         if not (np.isfinite(fmin) and np.isfinite(df) and fmin > 0 and df > 0):
@@ -819,6 +824,7 @@ class ImageFormer:
                 raise ValueError("cuda precision: 'float32' or 'float16'")
             if precision == 'float16' and T != 32:
                 raise ValueError('cuda float16 uses the tensor-core final stage, which is built for T=32')
+            self._device = int(ffbp_cuda.cp.cuda.Device().id)
             self._form = ffbp_cuda.make_ffbp_cuda(plan, coll, final_mode='f16tc' if precision == 'float16' else 'fp32',
                                                   store='f16' if precision == 'float16' else 'fp32', wf=wf)
         elif self.backend == 'cpu':
@@ -1002,8 +1008,9 @@ class ImageFormer:
 
         Calls of one former from several threads take turns, and each gets the image it would get alone; stage() does
         not wait for a turn, so that the next history can be prepared while one forms."""
-        with self._turn:
-            return self._call(S)
+        from ._xp import here, on_device
+        with self._turn, on_device(self._device):
+            return self._call(here(S))
 
     def _call(self, S):
         if self.precision != 'float16':

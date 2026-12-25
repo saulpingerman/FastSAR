@@ -95,6 +95,9 @@ at all also works. Each process starts the backend for itself, and a GPU's memor
 
 The calls share the host's cores and the device's memory, so threads that form at the same time gain little on one device.
 
+**Several GPUs.** A `cuda` call runs on CuPy's current device (`with cupy.cuda.Device(1): ...`), and a former on the device it was
+made on. For two GPUs at once give each a thread with a former of its own.
+
 **An image from `cuda` handed back to CuPy.** The image a `cuda` call returns lies in page-locked memory, and `cupy.asarray(img)`
 copies from it after it returns. Work on `img` in place only once that copy is complete
 (`cupy.asarray(img, blocking=True)`, or a synchronization of the stream); dropping `img` is safe.

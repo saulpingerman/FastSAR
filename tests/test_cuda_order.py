@@ -206,3 +206,33 @@ def test_surface_rows_on_the_callers_stream():
             out.append(g.off.get())
             g.close()
     np.testing.assert_array_equal(out[0], out[1])
+
+
+def test_a_former_runs_on_its_own_device(scene, monkeypatch):
+    """A former's calls run on the GPU it was made on, whichever is current (with another one current, its kernels met another
+    device's memory and the process lost its GPU); a CuPy history of another GPU is copied there. With one GPU: the device
+    asked for; with two: the images."""
+    import cupy as cp
+    ant, S = scene
+    makes = {'ImageFormer': lambda: fastsar.ImageFormer(ant, F0, DF, K, *GRID, backend='cuda'),
+             'ExactFormer': lambda: fastsar.ExactFormer(ant, F0, DF, K, *GRID, backend='cuda')}
+    here = cp.cuda.Device().id
+    n = cp.cuda.runtime.getDeviceCount()
+    for name, make in makes.items():
+        f = make()
+        want = f(S)
+        assert f._device == here
+        if n > 1:
+            with cp.cuda.Device((here + 1) % n):
+                np.testing.assert_array_equal(f(S), want)
+                np.testing.assert_array_equal(f(cp.asarray(S)), want)
+                assert cp.cuda.Device().id != here
+        seen, device = [], cp.cuda.Device
+
+        def asked(*a):
+            seen.append(a)
+            return device(*a)
+        with monkeypatch.context() as m:
+            m.setattr(cp.cuda, 'Device', asked)
+            np.testing.assert_array_equal(f(S), want)
+        assert seen[0] == (here,), (name, seen[:2])

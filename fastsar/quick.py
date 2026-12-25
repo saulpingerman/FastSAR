@@ -272,7 +272,7 @@ def _fft_size(n):
     return int(f(int(max(n, 2))))
 
 
-_SHARED = []
+_SHARED = {}                     # by device
 
 
 def _fft_cuda(n):
@@ -286,11 +286,12 @@ def _fft_cuda(n):
     (CUDA_CACHE_MAXSIZE), which a machine that meets many lengths reaches. The longer lengths are made of several
     kernels the library ships. So the length is a power of 2, 3 or 5 up to the
     points of a block's shared memory (12,672 on an L4), and above them the host's 2^a 3^b 5^c (pfa2._fft_size)."""
-    if not _SHARED:
-        import cupy as cp
-        _SHARED.append(int(cp.cuda.Device().attributes['MaxSharedMemoryPerBlockOptin']) // 8)
+    import cupy as cp
+    dev = cp.cuda.Device()
+    if dev.id not in _SHARED:
+        _SHARED[dev.id] = int(dev.attributes['MaxSharedMemoryPerBlockOptin']) // 8
     n = int(max(n, 2))
-    best = _fft_size(max(n, _SHARED[0] + 1))                 # beyond one kernel's points
+    best = _fft_size(max(n, _SHARED[dev.id] + 1))                 # beyond one kernel's points
     for q in (2, 3, 5):
         p = q
         while p < n:

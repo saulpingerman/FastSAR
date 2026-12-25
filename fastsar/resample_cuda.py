@@ -162,7 +162,7 @@ def _pass(src, pos, m, axis, out, kernel, taps, pad, after=None):
     real = src.dtype.kind != 'c'
     ch, dt = (1, np.float32) if real else (2, np.complex64)
     hs, ho = not isinstance(src, cp.ndarray), not isinstance(out, cp.ndarray)
-    src = np.ascontiguousarray(src, dt) if hs else cp.ascontiguousarray(src, dt)
+    src = np.ascontiguousarray(src, dt) if hs else cp.ascontiguousarray(_xp.here(src), dt)
     L, n = (src.shape[0], src.shape[1]) if axis == 1 else (src.shape[1], src.shape[0])
     tab, pad, guard, n2 = resample._plan(n, kernel, taps, pad)
     nphase, taps = tab.shape[0] - 1, tab.shape[1]

@@ -97,7 +97,10 @@ class BurstFormer:
         backend = _burst_backend(backend, 'BurstFormer')
         if precision not in ('float32', 'float64') or (precision == 'float64' and backend != 'cpu'):
             raise ValueError("precision is 'float32', or 'float64' on 'cpu'")
-        self.backend, self.precision = backend, precision
+        self.backend, self.precision, self._device = backend, precision, None
+        if backend == 'cuda':
+            import cupy
+            self._device = int(cupy.cuda.Device().id)              # where its calls run
         P, K = col['S'].shape
         self.P = P
         self.beam = bp._beam(s1.tops_beam(meta, bandwidth=bandwidth, window=_hamming(window), antenna_length=antenna_length,
@@ -148,7 +151,12 @@ class BurstFormer:
     def plane(self, origin, n0, n1, sp0, sp1, e1, e2, mask=None):
         """The burst's image [n0, n1] (complex64; a CuPy array on 'cuda') at the points origin + i sp0 e1 + j sp1 e2
         (local frame). mask [n0, n1] (bool, NumPy or CuPy): only the blocks of 256 pixels that hold a True pixel are
-        formed; the others stay zero."""
+        formed; the others stay zero. On 'cuda' the work runs on the GPU the former was made on, and the image is there."""
+        from ._xp import here, on_device
+        with on_device(self._device):
+            return self._plane(origin, n0, n1, sp0, sp1, e1, e2, here(mask))
+
+    def _plane(self, origin, n0, n1, sp0, sp1, e1, e2, mask):
         import os
         import time
         from . import bp
