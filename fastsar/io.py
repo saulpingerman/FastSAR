@@ -1026,6 +1026,24 @@ def _fill_rows(x, sl):
     return np.stack([np.interp(u, sl, x[:, c].astype(np.float64)) for c in range(x.shape[1])], 1)
 
 
+def _rows_read(r, m, arrays, channel, v03, tg, t, good, pulses=None):
+    """The rows _read_cphd makes of a channel's vectors, from their parameters and the samples of a few at either end: the ends
+    of the aperture without positions or samples trimmed (_scan_beyond), and an empty row in each slot of the pulse train the
+    file leaves out (_pulse_slots). t [P]: the transmit times; good [P]: the vectors with finite positions; pulses: a selection
+    of the vectors, (first, last + 1). -> (lo, hi): the vectors kept, first and last + 1; the row of each [hi - lo]."""
+    P = len(t)
+    pa, pb = _selection(pulses, P, 'pulses')
+    try:
+        ends = [_scan_beyond(r, m, arrays, channel, v03, tg, int(arrays[channel].NumSamples), *s)['kept'] for s in ((0, P, 1), (P - 1, -1, -1))]
+    except (ValueError, OSError):                  # no samples to look at: a compressed block, a file cut after its parameters
+        ends = [None if not good.any() else int(k) for k in (np.argmax(good), P - 1 - np.argmax(good[::-1]))]
+    lo, hi = (pa, pb) if None in ends else (max(pa, ends[0]), min(pb, ends[1] + 1))
+    if hi - lo < 2:
+        lo, hi = pa, pb
+    slots = _pulse_slots(t[pa:pb])
+    return (lo, hi), np.arange(hi - lo) if slots is None else slots[lo - pa:hi - pa] - slots[lo - pa]
+
+
 def range_window(toa1, toa2, df, P):
     """The slant range the frequency samples of each pulse hold. Samples df apart are periodic in range with the
     period c / (2 df): they hold one period of slant range and do not say which, and an echo from beyond it would

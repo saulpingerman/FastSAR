@@ -190,6 +190,10 @@ unchanged.
   not say so: a simulated pair with its apertures 30% apart came out at a coherence of 0.60 where the channel by its index gave 1.00. The
   planning failed on the name, and any failure was taken for a file that is not a CPHD. `stack.geometry` takes a channel as
   `read_cphd` does, an error in the planning is raised, and a pair of raw files, for which no support is planned, warns.
+- `stack.common_support` numbered the pulses of a file, `form_cphd(aperture=)` those `read_cphd` makes of it, which fill the slots a file
+  leaves out of its pulse train and lack the ends without samples. A pair of which one file leaves out 9% of its train (two of 61 real
+  files leave out 4 and 9%) was formed from apertures a tenth of their width apart, at a coherence of 0.96 where 1.00 was there.
+  `stack.geometry` now counts the pulses as read (`pulses=`: of a selection), and `process_stack` plans on the pulses its `reader_options` select.
 - The filter taps and the quick look's tables that `cuda` keeps between calls are kept per device: on a second GPU of the process they
   were the first one's arrays.
 - `ImageFormer` on `cuda` where the GPU holds the history but no block of the upload beside it (2.5 to 2.9 GB free for a history of

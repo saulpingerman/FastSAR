@@ -226,11 +226,13 @@ def _grid_of(out):
 
 
 # ---------------------------------------------------------------------------------------------- geometry of a pair
-def geometry(source, channel=0):
+def geometry(source, channel=0, *, pulses=None):
     """The collection geometry a stack is planned from, without the phase history: from a CPHD file (its
     per-pulse parameters alone are read, and 16 pulses' samples of a Capella file whose grid is wider than its band:
     io.band_over_samples) or a product of form_cphd. channel: of a file, as read_cphd's: an index, an identifier or a
-    polarization.
+    polarization. pulses: of a file, the vectors to read, as read_cphd's. The pulses of a file are those read_cphd makes of
+    it and form_cphd(aperture=) counts: without the vectors at the ends of the aperture that have no positions or samples
+    (a few vectors' samples are read there), and with an empty pulse in each slot of the pulse train the file leaves out.
 
     -> dict(ant [P, 3] (antenna phase centers, ECEF: the mean of the transmit and receive positions), srp [3] (the
     mid-aperture scene reference point, ECEF), band (first, last frequency, Hz), times [P] (transmit, s from the
@@ -245,11 +247,11 @@ def geometry(source, channel=0):
     r = io._open_cphd(source)
     m = r.cphd_meta
     v03 = str(getattr(r, 'cphd_version', '') or '').startswith('0.3')
-    channel = io._cphd_channel(r, m, v03, channel)[0]
+    channel, arrays = io._cphd_channel(r, m, v03, channel)[:2]
     vb = r.read_pvp_array(channel)
     tx, rcv, srp = (np.asarray(vb[k], np.float64) for k in ('TxPos', 'RcvPos', 'SRPPos'))
     f0, fs = (np.asarray(vb[k], np.float64) for k in (('Fx0', 'Fx_SS') if v03 else ('SC0', 'SCSS')))
-    K = int((m.Data.ArraySize if v03 else m.Data.Channels)[channel].NumSamples)
+    K, tg = int(arrays[channel].NumSamples), None
     if not v03 and str(getattr(m.Global, 'DomainType', 'FX')) == 'TOA':       # the frequencies the reader makes of it
         tg = io._toa_grid(r, channel, K)
         f0, fs, K = tg['f0'], tg['df'], tg['K']
@@ -264,11 +266,18 @@ def geometry(source, channel=0):
             f0 = io.band_on_grid(f0, fs, np.asarray(vb['FX1'], np.float64), np.asarray(vb['FX2'], np.float64), K,
                                  part['power'])[0]
             f0, K = f0 + part['samples'][0] * fs, part['samples'][1] - part['samples'][0]
-    P = len(tx)
+    t = np.asarray(vb['TxTime'], np.float64)
+    good = np.isfinite(np.concatenate([tx, rcv, srp], 1)).all(1)
+    (lo, hi), rows = io._rows_read(r, m, arrays, channel, v03, tg, t, good, pulses)
+    ok, mid = good[lo:hi], (lo + hi) // 2
+    if not ok.any():
+        raise ValueError(f'{source}: no pulse has valid positions')
+    u = np.arange(rows[-1] + 1)                                      # interior vectors without positions and empty slots
+    tx, rcv, srp = (np.stack([np.interp(u, rows[ok], v[lo:hi][ok, c]) for c in range(3)], 1) for v in (tx, rcv, srp))
     coll = getattr(m, 'CollectionID', None) or getattr(m, 'CollectionInfo', None)
     start = io._opt(m, 'Global.Timeline.CollectionStart') or io._opt(m, 'Global.CollectStart')
-    return dict(ant=0.5 * (tx + rcv), srp=srp[P // 2], band=(float(f0[P // 2]), float(f0[P // 2] + (K - 1) * fs[P // 2])),
-                times=np.asarray(vb['TxTime'], np.float64), start=None if start is None else io._start(start),
+    return dict(ant=0.5 * (tx + rcv), srp=srp[len(srp) // 2], band=(float(f0[mid]), float(f0[mid] + (K - 1) * fs[mid])),
+                times=io._fill_rows(t[lo:hi], rows), start=None if start is None else io._start(start),
                 name=getattr(coll, 'CoreName', None), collector=getattr(coll, 'CollectorName', None),
                 path=str(source), pulses=None)
 
@@ -348,8 +357,9 @@ def common_support(a, b, point=None):
     collection's phase history that covers it: what a coherent pair is formed from.
 
     a, b: CPHD files (their per-pulse parameters alone are read) or products of form_cphd (the whole collection
-    each came from is considered, not the pulses it used). point: the ground point (ECEF, or (latitude, longitude,
-    height)) the geometry is taken at, default a's scene reference point.
+    each came from is considered, not the pulses it used; the pulses of a file are numbered as read_cphd reads them,
+    geometry). point: the ground point (ECEF, or (latitude, longitude, height)) the geometry is taken at, default a's
+    scene reference point.
 
     A pulse that looks at the point from the direction phi samples, at frequency f, the ground wavenumber of
     radius 2 f cos(graze) / c in that direction. The common support is the interval of directions both apertures
@@ -2059,7 +2069,7 @@ def process_stack(cphds, output=None, *, product='mean', grid=None, reference=0,
     if grid is None or product != 'mean':
         raw = next((f'{p} is {kind}' for p, (reader, kind) in zip(paths, map(io._reader_of, paths)) if reader is not io.read_cphd), None)
         if raw is None:
-            geos = [geometry(p, channel) for p in paths]
+            geos = [geometry(p, channel, pulses=(reader_options or {}).get('pulses')) for p in paths]
         elif grid is None:
             raise ValueError(f'the default grid is planned from the per-pulse parameters of CPHD files, and {raw}: give grid= '
                              '(fastsar.stack.ground_grid)')

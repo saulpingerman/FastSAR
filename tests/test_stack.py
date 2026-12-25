@@ -538,6 +538,50 @@ def test_trimming_restores_coherence(pairs, which):
     assert width(r) <= width(own)
 
 
+def rewritten(path, out, drop=(), zero=()):
+    """The CPHD of a single channel without the vectors `drop`, the samples of the vectors `zero` 0."""
+    from fastsar import _cphdxml
+    r = io._open_cphd(path)
+    v, S = np.array(r.read_pvp_array(0)), r.read_chip()
+    S[np.asarray(zero, int)] = 0
+    keep, b = np.setdiff1d(np.arange(len(v)), drop), open(path, 'rb').read()
+    x = b[b.index(b'<CPHD'):b.index(b'</CPHD>') + 7].decode()
+    for tag in ('NumVectors', 'RefVectorIndex'):
+        x = x.replace(f'<{tag}>{len(v) // (1 if tag == "NumVectors" else 2)}</{tag}>', f'<{tag}>{len(keep) // (1 if tag == "NumVectors" else 2)}</{tag}>')
+    _cphdxml.write_cphd(str(out), x, [v[keep]], [S[keep]])
+    return str(out)
+
+
+def test_common_support_counts_the_pulses_read(pairs, tmp_path):
+    """common_support's pulses are those form_cphd(aperture=) counts, where a file leaves vectors out of its pulse train (the
+    reader fills the slots) and where its first vectors hold no samples (the reader trims them): the two apertures cover one
+    interval of look directions, and the pair has the coherence of files that hold every vector, those with samples of 0."""
+    P = len(stack.geometry(pairs.az[0])['ant'])
+    early = np.arange(P // 4, 3 * P // 4, 4)                          # an eighth of the train, in the part that is common
+    a = rewritten(pairs.az[0], tmp_path / 'a.cphd', drop=early, zero=np.arange(17))
+    b = rewritten(pairs.az[1], tmp_path / 'b.cphd', zero=np.arange(9))
+    whole = rewritten(pairs.az[0], tmp_path / 'whole.cphd', zero=early)
+    for f, n, k in ((a, P - 17, 17), (b, P - 9, 9)):
+        g, m = stack.geometry(f), io.read_cphd(f, meta=True)[1]
+        assert len(g['ant']) == n and np.allclose(io.ecf_to_local(g['ant'], m), m['tx'], atol=1e-6)
+        assert np.allclose(g['times'], m['tx_time'], atol=1e-9) and np.allclose(g['srp'], m['srp'], atol=1e-6)
+        assert np.allclose(g['ant'], stack.geometry(pairs.az[0 if f == a else 1])['ant'][k:], atol=1e-6)
+        part, mp = stack.geometry(f, pulses=(5, 200)), io.read_cphd(f, meta=True, pulses=(5, 200))[1]
+        assert len(part['ant']) == len(mp['tx']) and np.allclose(io.ecf_to_local(part['ant'], mp), mp['tx'], atol=1e-6)
+    (oa, ob), cs = on_support((a, b), pairs.grid)
+    look = []
+    for o in (oa, ob):
+        u = pairs.grid['center'] - io.local_to_ecf(o['meta']['tx'], o['meta'])[list(np.subtract(o['pulses'], (0, 1)))]
+        look.append(np.degrees(np.arctan2(u @ pairs.grid['e1'], u @ pairs.grid['e2'])))
+    step = abs(look[0][1] - look[0][0]) / (cs['pulses'][0][1] - cs['pulses'][0][0])
+    med = [np.median(fastsar.process_stack(p, product='coherence', grid=pairs.grid, backend='cpu')['image'][24:-24, 24:-24])
+           for p in ((whole, pairs.az[1]), (a, b))]
+    print(f'{len(early)} of {P} vectors left out: apertures {np.round(look, 3).tolist()} degrees (a pulse is {step:.4f}), coherence '
+          f'{med[1]:.4f} against {med[0]:.4f} with every vector in the files')
+    assert np.abs(np.sort(look[0]) - np.sort(look[1])).max() < 1.5 * step
+    assert abs(med[1] - med[0]) < 0.004
+
+
 def test_a_pair_never_loses_its_support_in_silence(pairs, tmp_path, monkeypatch):
     """The channel of a pair by its name is the channel by its index, common support included: 0.5 took the name's failure in the
     planning for a file that is not a CPHD, and with a grid given formed each collection alone. A file whose parameters

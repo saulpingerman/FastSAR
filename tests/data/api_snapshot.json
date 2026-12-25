@@ -539,7 +539,7 @@
   "fastsar.stack.coherence": "function(a, b, window=7, *, common_band=True, fringe='tiles', tile=384, floor=True)",
   "fastsar.stack.coherent_sum": "function(a, b, window=15, *, equalize=True, coherence_window=7, dark=0.01)",
   "fastsar.stack.common_support": "function(a, b, point=None)",
-  "fastsar.stack.geometry": "function(source, channel=0)",
+  "fastsar.stack.geometry": "function(source, channel=0, *, pulses=None)",
   "fastsar.stack.ground_grid": "function(center, extent, spacing, azimuth=0.0)",
   "fastsar.stack.interferogram": "function(a, b, window=7, *, fringe=True, dem=None, dem_step=4, floor=True)",
   "fastsar.stack.mean": "function(products, *, equalize=None, weights=None, tile=32)",

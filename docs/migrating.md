@@ -40,6 +40,8 @@ Behavior that changes without a change of call (the
   0.5's zero Doppler.
 - The raw readers' troposphere delay is taken at each pixel by `backproject(troposphere=meta['troposphere'])`,
   `form_cphd` and `form_sentinel1`.
+- `stack.geometry` and `stack.common_support` number the pulses of a file that leaves vectors out of its pulse train as `read_cphd`
+  makes them, so that a pair with such a file is formed from slightly different pulses than 0.5's, and is more coherent.
 - `stripmap.omegak`, `rda`, `focus_stripmap` and `burst.focus_burst` take `backend='auto'` (a GPU or a TPU where
   there is one) and run wholly on the device.
 - `process_stack`'s coherent pairs with a channel given by its name and a grid are formed from their common support, as with its
