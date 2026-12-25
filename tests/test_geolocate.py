@@ -228,6 +228,43 @@ def test_no_good_point_is_lost_beside_gaps(mask):
     assert len(said) == 1
 
 
+@pytest.mark.parametrize('graze, squint', [(40.0, 0.0), (45.0, 20.0), (80.0, 10.0), (88.0, 0.0)])
+@pytest.mark.parametrize('cover', ['whole', 'the west part', 'voids'])
+def test_a_points_answer_is_its_own(graze, squint, cover):
+    """A pixel's point on the ground does not depend on the other pixels of the call: all at once, one by one and in another order give the
+    same. The ground is up to 1.5 km from the plane, falls 600 m where the DEM ends, and is asked for at places alone, never at NaN.
+    (The search looked between the heights that other points of the call had met: up to 46% of the good points were lost.)"""
+    out = scene(graze, squint=squint, nx=24, ny=24, sp=60.0)
+    i, j = (v.ravel() for v in np.meshgrid(np.arange(24.0), np.arange(24.0), indexing='ij'))
+
+    def dem(lat, lon, cover=cover):
+        asked.append(bool(np.isfinite(lat).all() and np.isfinite(lon).all()))
+        x = io.ecf_to_local(io.geodetic_to_ecf(lat, lon, np.full(np.shape(lat), H0)), out['meta'])
+        h = H0 + 900.0 + 120.0 * np.sin(x[..., 0] / 400.0) * np.cos(x[..., 1] / 300.0) - 600.0 / (1.0 + np.exp(-(x[..., 0] + 150.0) / 60.0))
+        known = {'whole': np.ones(h.shape, bool), 'the west part': x[..., 0] < cut,
+                 'voids': (np.floor(x[..., 0] / 250.0) + np.floor(x[..., 1] / 250.0)) % 2 == 0}[cover]
+        return np.where(known, h, np.nan)
+    cut, asked = 0.0, []                                 # the middle of the ground that the image shows: far from it at 80 degrees
+    whole = np.stack(products.geolocate(out, i, j, height=lambda la, lo: dem(la, lo, 'whole')))
+    cut = float(np.median(io.ecf_to_local(io.geodetic_to_ecf(*whole), out['meta'])[:, 0]))
+    get = lambda k: np.stack(_said(lambda: products.geolocate(out, i[k], j[k], height=dem))[0])
+    every = np.arange(len(i))
+    a = get(every)
+    turn = np.random.default_rng(2).permutation(every)
+    b = np.empty_like(a)
+    b[:, turn] = get(turn)
+    few = every[::23]
+    c = np.concatenate([get(np.array([k])) for k in few], 1)
+    ok = np.isfinite(a[0])
+    ecf = lambda q: io.geodetic_to_ecf(*q)
+    assert np.array_equal(ok, np.isfinite(b[0])) and np.array_equal(ok[few], np.isfinite(c[0]))
+    assert np.linalg.norm(ecf(a[:, ok]) - ecf(b[:, ok]), axis=-1).max() < 0.05
+    assert np.linalg.norm(ecf(a[:, few][:, ok[few]]) - ecf(c[:, ok[few]]), axis=-1).max() < 0.05
+    print(f'graze {graze:.0f}, squint {squint:.0f}, {cover}: {ok.mean():.2f} of the pixels have a point')
+    assert np.abs(a[2, ok] - dem(a[0, ok], a[1, ok])).max() < 2.1e-3 and (ok.all() if cover == 'whole' else 0.2 < ok.mean() < 0.95)
+    assert all(asked)                                    # (a function that indexes an array would raise at a NaN place)
+
+
 @pytest.mark.needs('rasterio')
 @pytest.mark.parametrize('surface', ['1000 m over the plane', 'slope', 'ridge'])
 def test_the_map_holds_the_image(surface):

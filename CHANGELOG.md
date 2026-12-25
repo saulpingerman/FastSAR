@@ -300,7 +300,7 @@ unchanged.
   320 m off a sloping surface. It now follows every point until it is on the surface to 2 mm, at any height the pixel's
   circle of range and Doppler reaches, and where the surface has no point there (a height out of reach, no height off a DEM or in
   a gap of it, the face of a vertical step) it returns NaN with a warning that counts them. Points beside a gap in a DEM are looked
-  for at every 12 m along that circle. `geocode_image`'s map reaches every point the image shows; it was cut, to 68% of the image at
+  for at every 3 m along that circle. `geocode_image`'s map reaches every point the image shows; it was cut, to 68% of the image at
   1,000 m above the plane. 0.5.0 and earlier have the same error; points within ten steps are unchanged.
 - `stripmap.omegak`, `rda`, `focus_orbit`, `range_compress` and `backproject`, `burst.focus_burst` and `backproject`, and
   `patches.echoes_to_fx`, `form_stripmap` and `backproject` raise a `TypeError` for real-valued echoes, as `form_image` does; they
