@@ -518,6 +518,7 @@ def test_autofocus_recovers_an_error_on_the_default_product(rad):
     s = (np.arange(PL) - PL / 2) / (c.aperture / 2)
     ms.collection('quad_u.cphd', tg, amp, P=PL, phase=rad * s ** 2)
     blurred = responses(fastsar.process_cphd('quad_u.cphd', backend='cpu', extent=LONG, autofocus=False), c, 12, 10)
+    blurred[np.isnan(blurred[:, 0]), 0] = np.inf         # a width that does not end inside the patch
     o = fastsar.process_cphd('quad_u.cphd', backend='cpu', extent=LONG)
     info, r = o['autofocus_info'], responses(o, c, 12, 10)
     print(f'  unweighted, {rad} rad: fit {info["fit"].round(2)}, width {np.median(blurred[:, 0]):.3f} -> '
