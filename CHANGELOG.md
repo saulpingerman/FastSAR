@@ -168,12 +168,20 @@ unchanged.
 - A former made on one GPU and called while another GPU was the current one: its kernels read the other device's memory, and the process
   lost its GPU (`CUDA_ERROR_ILLEGAL_ADDRESS`; on a machine with two L4s). `ImageFormer`, `ExactFormer` and `tops.BurstFormer` run on the GPU
   they were made on, whichever is current, and a CuPy history or image of another GPU is copied to the one at work.
-- Terrain in the Sentinel-1 SLC grids (`tops.zero_doppler_grid` and `form_sentinel1(grid='slc')` with a DEM as `height`) and in
-  `stack.interferogram(dem=)`: the search for the ground at each pixel stopped after four and three steps, settled or not. On
-  simulated slopes of 0.3 the points were up to 32 m off the surface (0.5: 422 m), and the topographic phase was that
-  of heights up to 1.9 m off (0.5: 18 m). Points that had not settled to 2 mm are now followed until they are on the surface; the
-  others keep their values. A point that shows no point of the surface (the face of a vertical step) is NaN, with a warning that
-  counts them, and its pixel is 0.
+- Terrain in the Sentinel-1 SLC grids (`tops.zero_doppler_grid` and `form_sentinel1(grid='slc')` with a DEM as `height`): the
+  search for the ground at each pixel stopped after four steps, settled or not. On simulated slopes of 0.3 the points were up to
+  32 m off the surface (0.5: 422 m). Points that had not settled to 2 mm are now followed until they are on it; the others keep their
+  values. A pixel without a height, which took the height at the start without a word, and one that shows the face of a vertical
+  step are NaN, counted in a warning, and 0 in the image. Many DEMs have no tiles over the sea: a function that returns the
+  sea's height there keeps such pixels.
+- `stack.interferogram(dem=)`: the height a pixel shows was looked up along the line of sight's ground direction. A raised point
+  shows where its range and its Doppler are the same, which at squint is also to the side: at 20 degrees of squint and 60
+  of grazing 43 degrees from that direction, nothing at broadside. On a real pair with hills of 60 m, 1.8 rad rms of
+  topographic phase stayed, and the search stopped after three steps besides. The ground point of each pixel is now found by
+  `geolocate`'s search, and the phase taken from the distances to the two antennas: 4 pi f / c times the pixel's distance less the
+  ground point's, of the first pass less the second's, where it was the height times one factor (0.002 rad rms stays on the same
+  hills, and 0.008 on a slope of 0.05 where 0.6 stayed). Pixels without a ground point
+  are 0, with a warning that counts them.
 - The filter taps and the quick look's tables that `cuda` keeps between calls are kept per device: on a second GPU of the process they
   were the first one's arrays.
 - `ImageFormer` on `cuda` where the GPU holds the history but no block of the upload beside it (2.5 to 2.9 GB free for a history of

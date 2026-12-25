@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 
 import fastsar
-from fastsar import io, quality, sim, stack
+from fastsar import io, products, quality, sim, stack
 
 pytestmark = pytest.mark.needs('finufft')
 
@@ -612,6 +612,70 @@ def test_topographic_phase_of_a_slope(tmp_path, slope):
     assert turn(fit(raw['image'], want)).std() < 0.5                       # (the slope's fringes run through the 3 x 3 window)
     assert turn(fit(flat['image'], np.ones_like(want))).std() < 0.3
     assert turn(fit(raw['image'], np.conj(want))).std() > 1.0              # the other sign does not fit
+
+
+@pytest.mark.parametrize('squint', [25.0, 0.0])
+def test_topographic_phase_against_a_simulation(tmp_path, squint):
+    """A hill of 10 m on a slope, seen `squint` degrees off broadside at 60 degrees of grazing from two tracks: a raised point then
+    shows to the side of the line of sight as well as before it, and the surface given leaves none of the simulated echoes'
+    phase. (Looked up along the line of sight alone the heights were meters off.)"""
+    rng, n = np.random.default_rng(5), 9000
+    files, cols = [], []
+    hill = lambda x, y: 0.12 * y + 10.0 * np.exp(-((x - 5.0) ** 2 + (y + 4.0) ** 2) / (2 * 20.0 ** 2))         # local x, y (m)
+    pos = np.c_[rng.uniform(-75, 75, (n, 2)), np.zeros(n)]
+    pos[:, 2] = hill(pos[:, 0], pos[:, 1])
+    amp = rng.standard_normal(n) + 1j * rng.standard_normal(n)
+    for k, graze in enumerate((60.0, 60.06)):
+        c = sim.make_collect(res=0.8, scene=90.0, r0=8e3, graze_deg=graze)
+        mid = c.ant[c.Np // 2]
+        along = c.ant[-1] - c.ant[0]
+        along /= np.linalg.norm(along)
+        c = dataclasses.replace(c, ant=c.ant + np.linalg.norm(mid[:2]) * np.tan(np.radians(squint)) * along)
+        files.append(str(tmp_path / f'{k}.cphd'))
+        sim.write_cphd(files[-1], c, sim.simulate_brute(c, pos, amp).astype(np.complex64), LAT, LON, H0)
+        cols.append(c)
+    E, N, U = sim.enu_axes(LAT, LON)
+    c0 = io.geodetic_to_ecf(LAT, LON, H0)
+
+    def dem(lat, lon):
+        x = io.geodetic_to_ecf(lat, lon, np.full(np.shape(lat), H0)) - c0
+        return H0 + hill(x @ E, x @ N)
+    a = fastsar.form_cphd(files[0], backend='cpu', aperture='full')
+    b = fastsar.form_cphd(files[1], backend='cpu', aperture='full', grid=stack.as_grid(a))
+    # the heights the pixels show: at the surface point of each, the range and Doppler are the pixel's
+    step = 8
+    ground, grid = stack._ground(a, dem, step)
+    g = stack.as_grid(a)
+    h = (ground - g['origin']) @ np.cross(g['e1'], g['e2'])
+    nx, ny = a['image'].shape
+    i, j = np.arange(0, nx + step, step), np.arange(0, ny + step, step)
+    P = a['origin'] + (i * a['spx'])[:, None, None] * a['e1'] + (j * a['spy'])[None, :, None] * a['e2']
+    q = 0.5 * (a['meta']['tx'] + a['meta']['rcv'])[a['pulses'][0]:a['pulses'][1]]
+    A, v = q[len(q) // 2], q[len(q) // 2 + 1] - q[len(q) // 2 - 1]
+    v = v / np.linalg.norm(v)
+    llh = products.geolocate(a, *np.meshgrid(i, j, indexing='ij'), height=dem)
+    X = io.ecf_to_local(io.geodetic_to_ecf(*llh), a['meta'])
+    assert np.abs(np.linalg.norm(X - A, axis=-1) - np.linalg.norm(P - A, axis=-1)).max() < 0.01 and np.abs((X - P) @ v).max() < 0.01
+    assert np.abs(X[..., 2] - P[..., 2] - h).max() < 0.02 and np.ptp(h) > 8
+    flat = stack.interferogram(a, b, window=5, fringe=False, dem=dem)
+    raw = stack.interferogram(a, b, window=5, fringe=False)
+    core = (slice(nx // 6, -(nx // 6)), slice(ny // 6, -(ny // 6)))
+    good = flat['coherence'][core] > 0.7
+    rms = lambda r: float(np.std(np.angle(np.exp(1j * (r['image'][core][good] - np.angle(np.exp(1j * r['image'][core][good]).mean()))))))
+    print(f'height of ambiguity {raw["height_of_ambiguity"]:.1f} m; phase {rms(raw):.2f} rad rms, with the surface removed {rms(flat):.2f}')
+    assert good.mean() > 0.6 and rms(raw) > 1.0 and rms(flat) < 0.25
+    # sign and size: the simulated echoes' phase is 1.00 times the phase of the surface, by the factor that lines it up best
+    model = 2 * np.pi * stack._topography(a, b, ground, grid)[:-1, :-1]
+    at = (slice(0, step * model.shape[0], step), slice(0, step * model.shape[1], step))
+    k = np.zeros(raw['image'].shape, bool)
+    k[core] = good
+    r = raw['image'][:step * model.shape[0], :step * model.shape[1]][at]
+    use = k[:step * model.shape[0], :step * model.shape[1]][at]
+    size = np.arange(-1.5, 1.505, 0.01)
+    fits = [abs(np.exp(1j * (r[use] - s * model[use])).mean()) for s in size]
+    best = size[int(np.argmax(fits))]
+    print(f'the echoes hold {best:.2f} times the phase of the surface (coherence {max(fits):.3f}; {fits[50]:.3f} at the other sign)')
+    assert abs(best - 1.0) < 0.05 and max(fits) > 0.95 and fits[50] < 0.8
 
 
 def test_interferogram_of_a_height_step(pairs, tmp_path, need):

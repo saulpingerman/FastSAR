@@ -1584,18 +1584,6 @@ def _sensitivity(a, b, point):
     return float(rho * (np.tan(np.arccos(cg[0])) - np.tan(np.arccos(cg[1]))))
 
 
-def _plane_fit(a, b):
-    """_sensitivity over the grid of a: -> (c0, c1, c2) with the sensitivity at pixel (i, j) c0 + c1 i + c2 j."""
-    g = _grid_of(a)
-    nx, ny = g['shape']
-    pts, val = [], []
-    for i in (0.0, nx / 2.0, nx - 1.0):
-        for j in (0.0, ny / 2.0, ny - 1.0):
-            pts.append((1.0, i, j))
-            val.append(_sensitivity(a, b, g['origin'] + i * g['spx'] * g['e1'] + j * g['spy'] * g['e2']))
-    return np.linalg.lstsq(np.array(pts), np.array(val), rcond=None)[0]
-
-
 def _upsample(c, shape, step, xp):
     """A lattice c [ni, nj] of values at every step-th pixel, bilinearly at every pixel of shape (an array of xp)."""
     c = xp.asarray(np.asarray(c, np.float32))
@@ -1610,51 +1598,48 @@ def _upsample(c, shape, step, xp):
     return along(along(c, shape[1], 1), shape[0], 0)
 
 
-def _height(out, dem, step=4, iterations=3):
-    """The height (m) above a product's grid plane of the surface dem(lat, lon) -> height (m above the WGS-84
-    ellipsoid; arrays of degrees) where each pixel shows it, at every step-th pixel [ni, nj] (the lattice reaches
-    past the last pixel). A point h above the plane appears displaced toward the radar by h tan(graze) of ground
-    range, so the pixel's height is the surface's that far behind it, found by repeated substitution, and where that has not
-    settled to 2 mm by geolocate's search (a surface steep enough to lay over itself has several such points; one is
-    returned). NaN where the surface has no height, and, with a FastSARWarning that counts them, where the pixel shows the
-    face of a vertical step."""
-    from .products import _settle, _H_TOL
-    g = _grid_of(out)
-    nx, ny = g['shape']
-    n = np.cross(g['e1'], g['e2'])
-    i, j = np.arange(0, nx + step, step), np.arange(0, ny + step, step)
-    P = g['origin'] + (i * g['spx'])[:, None, None] * g['e1'] + (j * g['spy'])[None, :, None] * g['e2']
+def _center(out):
+    """The center of the aperture a product was formed from, and the direction of flight there (ECEF), as its grid sees them:
+    a grid displaced by a registration (shift) leaves the orbit where the file states it."""
+    from .products import _aperture
     geo = geometry(out)
     lo, hi = geo.get('pulses') or (0, len(geo['ant']))
-    u = g['center'] - geo['ant'][(lo + hi) // 2]
-    ug = u - (u @ n) * n
-    back = ug / np.linalg.norm(ug) * (-(u @ n) / np.linalg.norm(ug))             # tan(graze), away from the radar
-    h = np.zeros(P.shape[:2])
-    for _ in range(int(iterations)):
-        lat, lon, _h = io.ecf_to_geodetic((P + h[..., None] * back).reshape(-1, 3))
-        H = np.asarray(dem(np.asarray(lat), np.asarray(lon)), np.float64)
-        h = ((io.geodetic_to_ecf(lat, lon, H) - g['origin']) @ n).reshape(P.shape[:2])
-    q, start = P.reshape(-1, 3), h.ravel()
-
-    def above(k, s):                                              # s: the height in units of a circle's radius
-        z = s * _R_UNIT
-        lat, lon, _h = io.ecf_to_geodetic(q[k] + z[:, None] * back)
-        return z - (io.geodetic_to_ecf(lat, lon, np.asarray(dem(np.asarray(lat), np.asarray(lon)), np.float64)) - g['origin']) @ n, z
-    v = above(np.arange(len(q)), start / _R_UNIT)[0]
-    k = np.flatnonzero(~(np.abs(v) <= _H_TOL))
-    if len(k):
-        s, blank = _settle(lambda m, s: above(k[m], s), np.full(len(k), _R_UNIT), start[k] / _R_UNIT)
-        h = start.copy()
-        h[k] = s * _R_UNIT
-        h = h.reshape(P.shape[:2])
-        lost = int(np.count_nonzero(~np.isfinite(s) & ~blank))
-        if lost:
-            _warnings.warn(f'{lost} of {len(q)} points of the grid show no point of the surface given (a vertical step): no '
-                           'topographic phase there, and the interferogram is 0')
-    return h
+    a, v = _aperture(geo['ant'][lo:hi])
+    if out.get('shift') is not None and any(out['shift']):
+        R = np.asarray(out['meta']['R'], np.float64)
+        a = a + out['shift'][0] * (np.asarray(out['e1'], np.float64) @ R) + out['shift'][1] * (np.asarray(out['e2'], np.float64) @ R)
+    return a, v
 
 
-_R_UNIT = 7e5             # m: _height's heights as angles on a circle of this radius, for products._settle
+def _ground(out, dem, step=4):
+    """The points (ECEF) of the surface dem(lat, lon) -> height (m above the WGS-84 ellipsoid; arrays of degrees) that a
+    product's pixels show, at every step-th pixel (the lattice reaches past the last one), and the pixels' own points on
+    the grid plane: (X, P), [ni, nj, 3]. The surface point has the pixel's range and Doppler from the center of the aperture
+    formed (products._on_surface, geolocate's own search): h above the plane it lies h tan(graze) behind the pixel along the
+    line of sight's ground direction, and at squint also to the side of it. NaN, with a FastSARWarning that counts them,
+    where the surface has no height or the pixel shows the face of a vertical step."""
+    from .products import _nan_note, _on_surface
+    g = _grid_of(out)
+    nx, ny = g['shape']
+    i, j = np.arange(0, nx + step, step), np.arange(0, ny + step, step)
+    P = g['origin'] + (i * g['spx'])[:, None, None] * g['e1'] + (j * g['spy'])[None, :, None] * g['e2']
+    a, v = _center(out)
+    X, bare, face = _on_surface(P, a, v, io.ecf_to_geodetic, dem)
+    why = _nan_note(P[..., 0].size, bare, face)
+    if why:
+        _warnings.warn(f'interferogram: of the lattice its topographic phase is taken on, {why}; the interferogram is 0 there')
+    return X, P
+
+
+def _topography(a, b, X, P):
+    """The topographic phase of a b* (cycles) at the pixels of a whose grid points are P and which show the ground points X
+    (ECEF): each image's phase at a pixel is 4 pi f / c times the pixel's distance from its antenna less the ground
+    point's, at the middle of its band and of its aperture. In a the two distances are the same; what b sees is the phase:
+    to first order in the height above the plane, 2 pi h / height_of_ambiguity."""
+    f = [0.5 * (o['band'][0] + o['band'][1]) for o in (a, b)]
+    at = [_center(o)[0] for o in (a, b)]
+    far = lambda q: np.linalg.norm(P - q, axis=-1) - np.linalg.norm(X - q, axis=-1)
+    return 2.0 / C * (f[0] * far(at[0]) - f[1] * far(at[1]))
 
 
 def interferogram(a, b, window=7, *, fringe=True, dem=None, dem_step=4, floor=True):
@@ -1702,7 +1687,9 @@ def interferogram(a, b, window=7, *, fringe=True, dem=None, dem_step=4, floor=Tr
     notes = list(a.get('notes', []))
     if dem is not None:
         step = int(max(1, dem_step))
-        h = _height(a, dem, step)
+        X, P = _ground(a, dem, step)
+        h = (X - g0['origin']) @ np.cross(g0['e1'], g0['e2'])
+        cyc = _topography(a, b, X, P)
         none = ~np.isfinite(h)
         if none.any():                                # pixels whose height is not known hold no phase
             if none.all():
@@ -1711,13 +1698,11 @@ def interferogram(a, b, window=7, *, fringe=True, dem=None, dem_step=4, floor=Tr
             valid = valid & ~out_
             za, zb = xp.where(out_, 0, za), xp.where(out_, 0, zb)
             x = xp.where(out_, 0, x)
-            h = np.where(none, 0.0, h)
-        kc = _plane_fit(a, b)
-        ii, jj = np.arange(h.shape[0]) * step, np.arange(h.shape[1]) * step
-        cyc = _upsample(h * (kc[0] + kc[1] * ii[:, None] + kc[2] * jj[None, :]), x.shape, step, xp)
+            cyc = np.where(none, 0.0, cyc)
+        cyc = _upsample(cyc, x.shape, step, xp)
         turn = lambda u, c: u * (xp.cos(2 * np.pi * c) - 1j * xp.sin(2 * np.pi * c)).astype(xp.complex64)
         x = _rowwise(turn, x, cyc)
-        notes.append(f'interferogram: the topographic phase of the surface given removed ({np.ptp(h):.1f} m of relief '
+        notes.append(f'interferogram: the topographic phase of the surface given removed ({np.nanmax(h) - np.nanmin(h):.1f} m of relief '
                      'above the grid plane)')
         del cyc
     f, found = np.zeros(2), False

@@ -71,8 +71,8 @@ name is refused.
 
 The plane is flat and the Earth is not. At a distance d from the center the plane stands d^2 / (2 R) above the
 surface of the center's height: 0.7 m at 3 km, 8 m at 10 km, 71 m at 30 km. Ground at the center's height then
-appears displaced toward the radar by that height over the tangent of the grazing angle, and by a different
-vector for each look direction. Over tens of kilometers a stack is better cut into grids of a few kilometers,
+appears displaced away from the radar by that height times the tangent of the grazing angle, at squint to the side as
+well, and so by a different vector for each look direction. Over tens of kilometers a stack is better cut into grids of a few kilometers,
 each horizontal at its own center.
 
 ## Registration
@@ -253,7 +253,8 @@ On the pairs measured it moved the translation by 0.01 to 0.1 pixel and raised t
 - `stack.interferogram(a, b, window=7, dem=None)`: the phase of a b* averaged over the window, and the
   coherence. Both images lie on one plane, so ground in the plane has no phase and there is no flat-earth
   fringe; one linear fringe, which a difference of orbit errors leaves, is removed where the image has one, and
-  the topographic phase of a surface `dem(lat, lon)` if one is given. A point h above the plane turns the phase
+  the topographic phase of a surface `dem(lat, lon)` if one is given: that of the ground point each pixel shows,
+  which has the pixel's range and Doppler (`products.geolocate`'s search), by its distances from the two antennas. A point h above the plane turns the phase
   by 2 pi h / `height_of_ambiguity`, and motion d toward the radar from a to b by -4 pi d / wavelength. The phase
   times `height_per_radian` is the height, and times `displacement_per_radian` (negative) the motion along the line
   of sight, positive toward the radar. a is the reference collection, the first given by default, and
