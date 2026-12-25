@@ -165,6 +165,11 @@ unchanged.
 
 ### Fixed
 
+- `quality.point_target` on an unweighted image, such as the default SICD of `process_cphd`: a point under about 45 dB over its
+  clutter came out up to five times too narrow in range (11 of the 40 brightest returns of a Capella spotlight seen broadside, 37 of
+  40 of a squinted Umbra one), with a peak up to 3 dB off, because the measure took the clutter's least energy for the edge of the
+  band, row by row. The edge is now one line through all rows. A lone unweighted point sampled at 0.96 of its band is within 1% of
+  its true widths and peak, where it was up to 10% off; a lone Taylor-weighted one measures as before, bit for bit.
 - Terrain in the Sentinel-1 SLC grids (`tops.zero_doppler_grid` and `form_sentinel1(grid='slc')` with a DEM as `height`) and in
   `stack.interferogram(dem=)`: the search for the ground at each pixel stopped after four and three steps, settled or not. On
   simulated slopes of 0.3 the points were up to 32 m off the surface (0.5: 422 m), and the topographic phase was that

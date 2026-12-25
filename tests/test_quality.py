@@ -1,0 +1,80 @@
+"""quality.point_target against the analytic response of a rectangular or a Taylor-weighted band, alone and in clutter of the same band:
+any place of the band on the sampling circle, sampled at 0.96 to 0.5 of the rate, on the axes or sheared by a squint."""
+import numpy as np
+import pytest
+from scipy.signal.windows import taylor
+
+from fastsar import quality
+
+N = 128
+
+
+def _window(name, u):
+    return np.interp(u, np.linspace(-0.5, 0.5, 4097), taylor(4097, 4, 35, norm=False)) if name == 'taylor' else np.ones_like(u)
+
+
+def _image(rng, window, occ, shear, scr):
+    """A unit point near the center and complex Gaussian clutter scr dB under it (None: none), of one band: occ of the sampling rate on
+    both axes, at a random place on the range axis' circle, moving with the azimuth frequency by shear."""
+    fa, fr = np.meshgrid(np.fft.fftfreq(N), np.fft.fftfreq(N), indexing='ij')
+    at, (di, dj) = rng.uniform(-0.5, 0.5), rng.uniform(-0.5, 0.5, 2)
+    d = (fr - at - shear * fa + 0.5) % 1 - 0.5
+    W = ((abs(fa) < occ / 2) & (abs(d) < occ / 2)) * _window(window, np.clip(fa / occ, -0.5, 0.5)) * _window(window, np.clip(d / occ, -0.5, 0.5))
+    p = np.fft.ifft2(W * np.exp(-2j * np.pi * (fa * (N // 2 + di) + (at + shear * fa + d) * (N // 2 + dj))))
+    p /= W.sum() / N ** 2
+    if scr is None:
+        return p, (N // 2 + di, N // 2 + dj)
+    c = np.fft.ifft2(W * np.fft.fft2(rng.normal(size=(N, N)) + 1j * rng.normal(size=(N, N))))
+    return p + c / np.sqrt(np.mean(abs(c) ** 2)) * 10 ** (-scr / 20), (N // 2 + di, N // 2 + dj)
+
+
+def _widths(window, occ, shear):
+    """The analytic 3 dB widths (pixels) of the cuts through the peak along azimuth and range."""
+    u = (np.arange(400) + 0.5) / 400 - 0.5
+    y = np.linspace(0.0, 2.0, 2001)
+    h = lambda y: abs(np.exp(2j * np.pi * np.outer(y, u * occ)) @ _window(window, u))
+    out = []
+    for P in (h(y) ** 2, (h(y) * h(shear * y)) ** 2):
+        k = np.argmax(P < 0.5 * P[0])
+        out.append(2 * np.interp(0.5 * P[0], [P[k], P[k - 1]], [y[k], y[k - 1]]))
+    return np.array(out)
+
+
+# clutter bounds: a few times the scatter that clutter of that level gives a width measured on the exact band
+@pytest.mark.parametrize('window', ['uniform', 'taylor'])
+def test_point_in_clutter(window):
+    """The widths, place and peak alone and in clutter 60 to 15 dB under the peak. In an unweighted image sampled at 0.96 of its band, as
+    process_cphd's, a point 15 to 45 dB over its clutter came out up to five times too narrow in range, since each row of the patch's
+    spectrum took its own least energy for the gap, and a lone one up to 10% off."""
+    rng = np.random.default_rng(4)
+    for occ in (0.96, 0.9, 0.7, 0.5):
+        for shear in (0.0, 0.3, -1.2):
+            t = _widths(window, occ, shear)
+            for scr, tol in ((None, 0.02), (60, 0.02), (45, 0.04), (30, 0.12), (20, 0.3), (15, 0.6)):
+                for _ in range(3):
+                    img, at = _image(rng, window, occ, shear, scr)
+                    m = quality.point_target(img, (N // 2, N // 2))
+                    r = np.array([m['res_az'], m['res_rg']]) / t
+                    steep = 0.05 * (abs(shear) > 1)                    # cuts along the axes of a response that lies across them
+                    assert np.abs(r - 1).max() < tol + steep, (window, occ, shear, scr, r)
+                    assert np.hypot(m['i'] - at[0], m['j'] - at[1]) < tol + steep, (window, occ, shear, scr)
+                    if scr is None or scr >= 45:
+                        assert abs(m['peak'] - 1) < 0.03, (window, occ, shear, scr, m['peak'])
+
+
+def test_lone_weighted_point_is_unchanged(monkeypatch):
+    """A Taylor-weighted lone point is measured from the rows' own gaps, bit for bit as before the line of gaps (LINE = inf is that rule)."""
+    rng = np.random.default_rng(7)
+    imgs = [_image(rng, 'taylor', occ, shear, None)[0] for occ in (0.96, 0.9, 0.8, 0.65, 0.5) for shear in (0.0, 0.1, 0.35, -1.2, 2.5) for _ in range(2)]
+    now = [quality.point_target(a, (N // 2, N // 2)) for a in imgs]
+    monkeypatch.setattr(quality, 'LINE', np.inf)
+    assert now == [quality.point_target(a, (N // 2, N // 2)) for a in imgs]
+
+
+@pytest.mark.parametrize('half', [8, 11, 16, 24])
+def test_small_patches(half):
+    rng = np.random.default_rng(half)
+    t = _widths('uniform', 0.8, 0.0)
+    for _ in range(4):
+        m = quality.point_target(_image(rng, 'uniform', 0.8, 0.0, 40)[0], (N // 2, N // 2), half=half)
+        assert np.abs(np.array([m['res_az'], m['res_rg']]) / t - 1).max() < 0.08
