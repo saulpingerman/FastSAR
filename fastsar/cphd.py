@@ -584,10 +584,14 @@ def _form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spa
         azimuth_fraction=azimuth_fraction, precision=precision, target_db=target_db, autofocus=autofocus,
         troposphere=troposphere, reader_options=reader_options, aperture=aperture, azimuth_window=azimuth_window,
         band=band, range_gate=range_gate, pmax=pmax))
-    return dict(image=img, origin=origin, e1=e1, e2=e2, spx=float(spx), spy=float(spy), mode=mode,
-                band=bd, bandwidth=(1.0 / ares, 2 * bwid * np.cos(graze) / C),
-                window=(('taylor', 'taylor') if window else None) if spot else (
-                    (awin, 'taylor' if window else 'uniform') if awin else None),
-                phase_error=phi if autofocus else None, meta=meta, notes=notes, plane='ground', axes=axes,
-                center=origin + (nx / 2.0) * spx * e1 + (ny / 2.0) * spy * e2, height=float(hz), graze=float(graze),
-                pulses=used, dsin=dsin, range_window=None if wcen is None else dict(width=wwid, held=held), **on_grid)
+    res = dict(image=img, origin=origin, e1=e1, e2=e2, spx=float(spx), spy=float(spy), mode=mode,
+               band=bd, bandwidth=(1.0 / ares, 2 * bwid * np.cos(graze) / C),
+               window=(('taylor', 'taylor') if window else None) if spot else (
+                   (awin, 'taylor' if window else 'uniform') if awin else None),
+               phase_error=phi if autofocus else None, meta=meta, notes=notes, plane='ground', axes=axes,
+               center=origin + (nx / 2.0) * spx * e1 + (ny / 2.0) * spy * e2, height=float(hz), graze=float(graze),
+               pulses=used, dsin=dsin, range_window=None if wcen is None else dict(width=wwid, held=held), **on_grid)
+    if spot:                                         # what it states of its resolution: along the grid's own axes
+        from . import planes
+        res.update(planes._stated(planes._frame(res), planes._used(res), bd, e1, e2, res['window']))
+    return res

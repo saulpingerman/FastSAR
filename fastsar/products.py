@@ -297,7 +297,11 @@ def sicd_meta(out):
     aperture time for the whole image (the mid-aperture pulse's): SICD's projection of a pixel is then the
     range-Doppler model of geolocate and locate, and for a slant-plane image the map of fastsar.planes. Impulse
     response bandwidths and widths are nominal (the data's spatial frequency support, and the 3 dB width that
-    support and the window give), or the band measured from the collection where the product carries it (support).
+    support and the window give), or the band measured from the collection where the product carries it (center_band, or support).
+    ImpRespBW is the band at the center of the aperture, as the standard has it, and ImpRespWid the window's factor over it
+    (0.886 for a uniform one). On ground axes a squint shears the spectrum, and ImpRespWid is then wider than the image's own width
+    along range, by up to a quarter on real spotlights; out['impulse_width'] is the image's own. DeltaK1 and DeltaK2 are the
+    band's ends, as sarkit and sarpy check them, not the sheared spectrum's.
     An image as formed keeps backprojection's phase: the band of each axis is centered at its spatial frequency,
     KCtr, modulo the sampling rate, and DeltaK1 and DeltaK2 are that center less and plus half of ImpRespBW, or the
     whole sampled band when it wraps. A baseband image (planes.deramp) has its band where its support entry says,
@@ -366,7 +370,8 @@ def sicd_meta(out):
     win = tuple(None if w == 'uniform' else w for w in (out.get('window') or (None, None)))
     width = {'taylor': 1.184, 'hann': 1.441, None: 0.8859, 'sva': 0.8859}         # 3 dB width times bandwidth
     base = bool(out.get('baseband'))
-    sup = out.get('support') if base else None      # the spectrum's limits along e1 and e2, on the SICD's axes
+    # the band's limits at the center of the aperture along e1 and e2, on the SICD's axes
+    sup = (out.get('center_band') or out.get('support')) if base else None
     flip = lambda lim, sgn: None if lim is None else tuple(sgn * v for v in lim)[::sgn]
     # (spacing, bandwidth, window, measured limits) of the row and the column axis
     along = {1: (out['spx'], out['bandwidth'][0], win[0], None if sup is None else sup[0]),

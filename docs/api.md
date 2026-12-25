@@ -126,7 +126,8 @@ experimental warn on first use ([below](#experimental)). The calls of 0.4 that 0
   standard atmosphere's (`io.troposphere_delay`), for files that give none (ICEYE); `False`: none. `sicd`: path, `.xml`
   or SICD metadata. `spacing`, `extent`: (along, across track) in m. `height`: grid height above the ellipsoid. Returns
   a dict: `image` [nx, ny] complex64, `origin` (pixel (0, 0)), `e1`, `e2`, `spx`, `spy`, `mode`, `band` (first and last
-  frequency), `bandwidth` (spatial frequency support along e1, e2), `window`, `phase_error` (or None), `meta` (from
+  frequency), `bandwidth` (spatial frequency band along e1, e2, at the center of the aperture for a spotlight), `window`,
+  for a spotlight `impulse_width` (the image's own -3 dB widths along e1, e2, m) and `center_band`, `phase_error` (or None), `meta` (from
   `read_cphd`), `notes`, and the grid's geometry: `plane`, `axes`, `center`, `height` (local z, not the
   `height=` given), `graze` (rad), `pulses`, `dsin` (a
   moving beam's processed spread of the sine of the look angle) and `range_window` (`width`: the period of slant range
@@ -723,7 +724,9 @@ Earth-fixed WGS-84, in meters. `local = (ecef - meta['origin']) @ meta['R'].T` (
 | `height` | local z of the plane, m (see above) |
 | `graze` | rad, at mid-aperture (see above) |
 | `band` | (first, last) frequency, Hz |
-| `bandwidth` | cycles per m along `e1` and `e2` (two-way wavenumber over 2 pi) |
+| `bandwidth` | cycles per m along `e1` and `e2` (two-way wavenumber over 2 pi); a spotlight's: at the center of the aperture, SICD's `ImpRespBW` |
+| `impulse_width` | m along `e1` and `e2`: the image's own -3 dB widths at the scene center, with its window (spotlights, but not a SIDD) |
+| `center_band` | cycles per m: the ends of `bandwidth`, (least, greatest) along `e1` and `e2` (spotlights) |
 | `dsin` | spread of the sine of the look angle, no unit |
 | `phase_error` | rad per pulse used |
 | `pulses` | (first, last + 1) of the pulses read |
