@@ -181,6 +181,86 @@ def support(fr, ant, band, d1, d2):
     return dict(k1=lim(k1), k2=lim(k2), k1_mid=lim(k1[:, 1]), k1_min=lim(k1[:, 0]))
 
 
+def _center_band(fr, ant, band, d1, d2):
+    """The band at the center of the aperture, as SICD's ImpRespBW means it ("Spatial bandwidth ... used to form the impulse
+    response ... Measured at the center of support for the SCP"). Two lines cross at the center of the baseband spectrum (support):
+    the center pulse over the whole band, and the center frequency over all pulses. Along d1 and along d2 the longer of
+    their projections: on axes along the line of sight, the azimuth band at the center frequency and 2 B cos(graze) / c.
+    -> ((least, greatest) along d1, (least, greatest) along d2), cycles/m. Under squint the ground spectrum is sheared, and its
+    extents (support) are wider than these, by up to 1.8 on real spotlights."""
+    u = fr['scp'] - np.asarray(ant, np.float64)
+    u = u[np.unique(np.round(np.linspace(0, len(u) - 1, 513)).astype(int))]
+    u /= np.linalg.norm(u, axis=1, keepdims=True)
+    fc = 0.5 * (band[0] + band[1])
+    pulse, line = (2 / C) * np.outer([band[0] - fc, band[1] - fc], fr['e2']), (2 * fc / C) * (u - fr['e2'])
+    out = []
+    for d in (d1, d2):
+        k = [v @ np.asarray(d, np.float64) for v in (pulse, line)]
+        out.append(max(((float(v.min()), float(v.max())) for v in k), key=lambda q: q[1] - q[0]))
+    return tuple(out)
+
+
+def _stated(fr, ant, band, d1, d2, window=None):
+    """What a spotlight product states of its resolution along d1 and d2: dict(bandwidth, center_band, impulse_width).
+    center_band: the band at the center of the aperture (_center_band), (least, greatest) along each; bandwidth: its widths
+    (cycles/m), SICD's ImpRespBW. impulse_width: the image's own -3 dB widths (m) at the scene center, the response cut along
+    each axis and summed over the pulses and the frequencies with the image's window (out['window']: names along azimuth and range,
+    or None; 'sva' counts as the uniform aperture it starts from). It is the transform of the whole support projected on
+    the axis: on a support that squint shears it is finer than the center band gives. On axes turned from the line of sight it
+    is coarser, and there the band stated is the one that gives the image's width, so that no product claims more than it has."""
+    from .cphd import _taylor
+    ant, t, x = np.asarray(ant, np.float64), np.arange(len(ant)), (np.arange(256) + 0.5) / 256        # the middles of equal parts
+    u = fr['scp'] - np.stack([np.interp(x * (len(ant) - 1), t, ant[:, i]) for i in range(3)], 1)
+    u /= np.linalg.norm(u, axis=1, keepdims=True)
+    f = band[0] + (band[1] - band[0]) * (np.arange(64) + 0.5) / 64
+    K = (2 / C) * (f[None, :, None] * u[:, None] - 0.5 * (band[0] + band[1]) * fr['e2'])
+
+    def weights(w, n):
+        if w == 'taylor':
+            return np.asarray(_taylor(n), np.float64)
+        if w in (None, 'uniform', 'sva'):
+            return np.ones(n)
+        a = 0.5 if w == 'hann' else float(w[1] if isinstance(w, (tuple, list)) else w)
+        return a - (1 - a) * np.cos(2 * np.pi * (np.arange(n) + 0.5) / n)
+
+    def width(k, w, x):                                         # of the transform of the support projected on the axis
+        h, e = np.histogram(k, 512, weights=w)
+        c = 0.5 * (e[1:] + e[:-1])
+        z = np.exp(2j * np.pi * np.outer(x, c - c.mean())) @ h
+        p = np.abs(z) ** 2                                       # (the same on either side of the peak: the weights are real)
+        m = int(np.argmax(p < 0.5 * p[0]))
+        return 2 * float(x[m - 1] + (p[m - 1] - 0.5 * p[0]) / (p[m - 1] - p[m]) * (x[m] - x[m - 1])) if m else np.nan
+    window = window or (None, None)
+    one, w = np.ones(K.shape[:2]).ravel(), np.outer(weights(window[0], len(u)), weights(window[1], len(f))).ravel()
+    cen, own = [], []
+    for d, (lo, hi) in zip((d1, d2), _center_band(fr, ant, band, d1, d2)):
+        if not hi - lo > 1e-6:                                    # one pulse, or a train that does not move: no resolution
+            cen.append((-5e-7, 5e-7))
+            own.append(np.nan)
+            continue
+        k, x = (K @ np.asarray(d, np.float64)).ravel(), np.linspace(0.0, 2.0 / (hi - lo), 401)
+        b, mid = 0.8859 / width(k, one, x), 0.5 * (lo + hi)
+        if b < 0.995 * (hi - lo):
+            lo, hi = mid - b / 2, mid + b / 2
+        cen.append((lo, hi))
+        own.append(width(k, w, x))
+    return dict(bandwidth=tuple(hi - lo for lo, hi in cen), center_band=tuple(cen), impulse_width=tuple(own))
+
+
+def _folded(fr, ant, band, d1, d2, spacing, window=None):
+    """The share of a spotlight's spectrum (energy, with the image's window 'taylor' or None) at the scene center that a grid of this
+    spacing along d1 and d2 folds: the part beyond 1 / (2 spacing) from the spectrum's center on either axis."""
+    from .cphd import _taylor
+    ant, x = np.asarray(ant, np.float64), (np.arange(256) + 0.5) / 256
+    u = fr['scp'] - np.stack([np.interp(x * (len(ant) - 1), np.arange(len(ant)), ant[:, i]) for i in range(3)], 1)
+    u /= np.linalg.norm(u, axis=1, keepdims=True)
+    f = band[0] + (band[1] - band[0]) * x
+    K = (2 / C) * (f[None, :, None] * u[:, None] - 0.5 * (band[0] + band[1]) * fr['e2'])
+    w = np.asarray(_taylor(256), np.float64) ** 2 if window else np.ones(256)
+    out = (np.abs(K @ np.asarray(d1, np.float64)) * spacing[0] > 0.5) | (np.abs(K @ np.asarray(d2, np.float64)) * spacing[1] > 0.5)
+    return float(w @ out @ w / w.sum() ** 2)
+
+
 def _slant_axes(fr, hz, h=1.0):
     """The ground displacement [3] of a meter of azimuth and of a meter of range at the scene center."""
     return ((slant_to_ground(fr, h, 0.0, hz) - slant_to_ground(fr, -h, 0.0, hz)) / (2 * h),
@@ -403,11 +483,12 @@ def _to_slant(out, spacing, bounds=None, *, margin=0, valid=None, taps=8, knots=
                 ok &= v[np.clip(np.rint(x), 0, nx - 1).astype(np.intp), np.clip(np.rint(y), 0, ny - 1).astype(np.intp)]
             img[sl][~ok] = 0
         _rows(mask, na, int(max(1, min(64, (1 << 17) // nr))))
-    sup = support(fr, _used(out), out['band'], *_slant_axes(fr, hz))
+    axes = _slant_axes(fr, hz)
+    sup = support(fr, _used(out), out['band'], *axes)
     res = {k: v for k, v in out.items() if k not in ('image', 'valid')}
     res.update(image=img, origin=scp - i0 * sa * fr['e1'] - j0 * sr * fr['e2'], e1=fr['e1'], e2=fr['e2'], spx=sa, spy=sr,
                plane='slant', scp=scp, scp_pixel=(i0, j0), baseband=True, support=(sup['k1'], sup['k2']),
-               bandwidth=(sup['k1_mid'][1] - sup['k1_mid'][0], sup['k2'][1] - sup['k2'][0]),
+               **_stated(fr, _used(out), out['band'], *axes, out.get('window')),
                ground=dict(origin=o, e1=e1, e2=e2, spx=spx, spy=spy, shape=(nx, ny), margin=mg))
     return res
 
@@ -534,7 +615,8 @@ def _to_ground(out, origin, e1, e2, spacing, shape, *, kernel=None, taps=8, pad=
     g = o + (xk * spx)[None, :, None] * e1 + (yk * spy)[:, None, None] * e2                  # [nyk, nxk, 3]
     pos1 = resample.KnotMap(yk, xk, ground_to_slant(fr, g)[0] / sa + i0, nx)
     kw = dict(kernel=kernel, pad=pad) if kernel != 'sinc' else dict(kernel='sinc', taps=taps, pad=pad)
-    res = {k: v for k, v in out.items() if k not in ('image', 'scp_pixel', 'ground', 'support', 'bandwidth')}
+    res = {k: v for k, v in out.items()
+           if k not in ('image', 'scp_pixel', 'ground', 'support', 'bandwidth', 'center_band', 'impulse_width')}
     if _cuda is not None or _jax is not None:                        # the slant image is given up: freed after pass 1
         img, out['image'] = [img], None
     img = dev.warp(img, pos0, pos1, (ny, nx), transposed=True, **kw, **kw_dev) if dev is not None else \

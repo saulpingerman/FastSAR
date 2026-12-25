@@ -763,13 +763,19 @@ def _spotlight(out, st, product, area, spacing, lap, cuda, jaxdev=False, black_s
         elif valid is not None:
             xp = _xp.module(out['image'])
             out['image'] = xp.where(xp.asarray(valid), out['image'], 0)
-        out['bandwidth'] = (s['bx'], s['by_full'])
+        # what a product states is the band at the center of the aperture; by_full, the widest offset of the whole
+        # spectrum over the area, is for the spacing alone
+        out.update(planes._stated(planes._frame(out), planes._used(out), out['band'], out['e1'], out['e2'], out.get('window')))
         lap('mask', out['image'])
         return out, tight
     if product == 'sicd' and spacing is not None and (sp[0] > 1.0001 / s['ba'] or sp[1] > 1.0001 / s['br']):
         out['notes'].append(f"spacing {sp[0]:.3f} x {sp[1]:.3f} m is coarser than the band of the data allows "
                             f"({1 / s['ba']:.3f} x {1 / s['br']:.3f} m): the image is aliased")
     ground = {k: out[k] for k in ('origin', 'e1', 'e2', 'spx', 'spy')}
+    if product == 'sidd':
+        k = planes.support(planes._frame(out), planes._used(out), out['band'],
+                           *planes._slant_axes(planes._frame(out), out['height']))
+        sidd_band = (k['k1_mid'][1] - k['k1_mid'][0], k['k2'][1] - k['k2'][0])
     sl = planes._to_slant(out, sp, st.get('slant_bounds'), margin=mg, valid=valid,
                           **({'_cuda' if cuda else '_jax': dict(mid=place['mid'], out=place['slant'])} if place else {}))
     out['image'] = None                                              # the caller's dict too: the ground image is freed
@@ -803,7 +809,10 @@ def _spotlight(out, st, product, area, spacing, lap, cuda, jaxdev=False, black_s
         lap('sva', sl['image'])
     if product == 'sicd':
         return sl, tight
-    # a SIDD: detected on the slant plane, projected to square ground pixels on axes along the line of sight
+    # a SIDD: detected on the slant plane, projected to square ground pixels on axes along the line of sight. Its stated
+    # resolution stays with the extents that its pixel is 0.7 of
+    sl['bandwidth'] = sidd_band
+    del sl['center_band'], sl['impulse_width']
     if jaxdev:
         sl['image'] = _detect_jax(sl['image'], place['detected'])
     else:
