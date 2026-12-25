@@ -124,7 +124,8 @@ experimental warn on first use ([below](#experimental)). The calls of 0.4 that 0
   echoes. `'auto'` (default): the delay the file gives per pulse (`TDTropoSRP`; none where it gives none), and for
   raw data the standard atmosphere's; `'file'`: the file's, with a note where it gives none; `'model'`: a
   standard atmosphere's (`io.troposphere_delay`), for files that give none (ICEYE); `False`: none. `sicd`: path, `.xml`
-  or SICD metadata. `spacing`, `extent`: (along, across track) in m. `height`: grid height above the ellipsoid. Returns
+  or SICD metadata. `spacing`, `extent`: (along, across track) in m. Where the default spacing of a squinted spotlight folds
+  1% or more of its spectrum, a `FastSARWarning` names the share and a spacing that holds it. `height`: grid height above the ellipsoid. Returns
   a dict: `image` [nx, ny] complex64, `origin` (pixel (0, 0)), `e1`, `e2`, `spx`, `spy`, `mode`, `band` (first and last
   frequency), `bandwidth` (spatial frequency band along e1, e2, at the center of the aperture for a spotlight), `window`,
   for a spotlight `impulse_width` (the image's own -3 dB widths along e1, e2, m) and `center_band`, `phase_error` (or None), `meta` (from

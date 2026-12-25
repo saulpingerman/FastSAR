@@ -247,6 +247,20 @@ def _stated(fr, ant, band, d1, d2, window=None):
     return dict(bandwidth=tuple(hi - lo for lo, hi in cen), center_band=tuple(cen), impulse_width=tuple(own))
 
 
+def _folded(fr, ant, band, d1, d2, spacing, window=None):
+    """The share of a spotlight's spectrum (energy, with the image's window 'taylor' or None) at the scene center that a grid of this
+    spacing along d1 and d2 folds: the part beyond 1 / (2 spacing) from the spectrum's center on either axis."""
+    from .cphd import _taylor
+    ant, x = np.asarray(ant, np.float64), (np.arange(256) + 0.5) / 256
+    u = fr['scp'] - np.stack([np.interp(x * (len(ant) - 1), np.arange(len(ant)), ant[:, i]) for i in range(3)], 1)
+    u /= np.linalg.norm(u, axis=1, keepdims=True)
+    f = band[0] + (band[1] - band[0]) * x
+    K = (2 / C) * (f[None, :, None] * u[:, None] - 0.5 * (band[0] + band[1]) * fr['e2'])
+    w = np.asarray(_taylor(256), np.float64) ** 2 if window else np.ones(256)
+    out = (np.abs(K @ np.asarray(d1, np.float64)) * spacing[0] > 0.5) | (np.abs(K @ np.asarray(d2, np.float64)) * spacing[1] > 0.5)
+    return float(w @ out @ w / w.sum() ** 2)
+
+
 def _slant_axes(fr, hz, h=1.0):
     """The ground displacement [3] of a meter of azimuth and of a meter of range at the scene center."""
     return ((slant_to_ground(fr, h, 0.0, hz) - slant_to_ground(fr, -h, 0.0, hz)) / (2 * h),

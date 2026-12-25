@@ -12,6 +12,7 @@ Needs sarpy only through sarkit's own dependencies."""
 import dataclasses
 import io as _io
 import os
+import re
 import sys
 import warnings
 
@@ -19,7 +20,7 @@ import numpy as np
 import pytest
 
 import fastsar
-from fastsar import products, quality, sim, terrain
+from fastsar import planes, products, quality, sim, terrain
 
 LAT, LON, H0, HEADING = 40.79, -77.86, 351.0, 30.0
 TG = np.array([[0.0, 0.0, 0.0], [20.0, 0.0, 0.0], [0.0, 15.0, 0.0], [-18.0, -22.0, 0.0], [12.0, -9.0, 0.0]])
@@ -321,3 +322,31 @@ def test_stated_resolution_of_a_short_aperture(tmp_path):
         assert out['impulse_width'][1] < 1.01 * 0.8859 / (0.8 * full)
         check(out, axes)
     assert out['bandwidth'][0] < 0.05 * full and out['impulse_width'][0] == pytest.approx(0.8859 / out['bandwidth'][0], rel=0.03)
+
+
+@pytest.mark.parametrize('graze,squint,folds,los', [(75.0, 0.0, False, False), (75.0, 30.0, True, False), (45.0, 38.0, True, True)])
+def test_default_spacing_that_folds_says_so(tmp_path, graze, squint, folds, los):
+    """form_cphd warns, once and in the notes, where its default spacing folds 1% or more of the spectrum (squint: the angle at the
+    antenna), and what it advises holds the spectrum: the spacing it prints, with the aperture it names, and axes='los' where it names that.
+    A spacing given is the caller's."""
+    ground = np.degrees(np.arctan(np.tan(np.radians(squint)) / np.cos(np.radians(graze))))
+    p = _steep(str(tmp_path / 's.cphd'), ground, False, graze)
+
+    def form(**kw):
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter('always')
+            out = fastsar.form_cphd(p, backend='cpu', extent=(60.0, 60.0), **kw)
+        got = [x for x in w if 'folds' in str(x.message)]
+        assert all(issubclass(x.category, fastsar.FastSARWarning) for x in got)
+        args = planes._frame(out), planes._used(out), out['band'], out['e1'], out['e2'], (out['spx'], out['spy']), out['window']
+        return out, [str(x.message) for x in got], planes._folded(*args)
+    out, msg, share = form()
+    assert len(msg) == folds and (share >= 0.01) == folds and sum('folds' in n for n in out['notes']) == folds
+    if not folds:
+        return
+    spacing = tuple(float(v) for v in re.search(r'spacing=\(([\d.]+), ([\d.]+)\)', msg[0]).groups())
+    good, said, share = form(spacing=spacing, aperture='square')
+    assert good['pulses'] == out['pulses'] and share == 0.0 and not said
+    assert ("axes='los'" in msg[0]) == los
+    if los:
+        assert form(axes='los')[2] < 0.01 and not form(axes='los')[1]
