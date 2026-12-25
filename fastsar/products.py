@@ -563,7 +563,8 @@ def _on_surface(p, a, v, llh, height, iterations=10, tol=1e-4):
         s = _crossing(lambda s: fo(s)[0], lo, hi, np.zeros(lo.shape))
         bare = np.isnan(hs)
     else:
-        s, bare = _settle(lambda k, s: circle(qo[k], rh[k], uo[k], wo[k], hs)[1](s), rh[:, 0], t[off], v[off], hp[off])
+        s, bare = _settle(lambda k, s: circle(qo[k], rh[k], uo[k], wo[k], hs)[1](s), rh[:, 0], t[off], v[off], hp[off],
+                          where=(lambda k, s: llh(circle(qo[k], rh[k], uo[k], wo[k], hs)[0](s)), height))
     t = np.array(t)
     t[off] = s
     none = ~np.isfinite(s)
@@ -593,58 +594,54 @@ def _newton(f, rho, t, steps, tol):
     return t
 
 
-def _settle(f, rho, t, v, h, before=None):
+def _settle(f, rho, t, v, h, before=None, where=None):
     """The surface points on circles [n] that a first search has not reached. f(k, t): (height above the surface, height) of
     the points k at their angles t; t, v, h [n]: where the search stands and the two heights there; before: t and v of its
-    last step but one, if it has them. For those that stand over the surface secant steps, one evaluation each, in which a place
+    last step but one, if it has them; where: (place(k, t) -> latitude, longitude and height, dem(lat, lon)), or None where the
+    surface is one height a point. For those that stand over the surface secant steps, one evaluation each, in which a place
     without a height counts as as high as the surface where the point last met it; then, for every point left and each on its
-    own, _scan over the heights the surface has. -> (t [n],
-    NaN where the surface has no point; whether the point has no height at its place on the image plane [n])."""
+    own, _scan over the heights the surface has, unless there is no height on its way (_heights_under). -> (t [n], NaN where
+    the surface has no point; whether the point has no height at its place on the image plane [n])."""
     n = len(rho)
     t, bare = np.where(np.isfinite(t), t, 0.0), ~np.isfinite(v)
-    ground = h - v                                              # the surface's height where a point last met it
-    known = ground[np.isfinite(ground)]
-    done = np.zeros(n, bool)
-    if len(known):
-        k = np.flatnonzero(~bare)
-        r, t1, v1, g = rho[k], t[k], v[k], ground[k]
-        a, b = (np.full(len(k), np.nan),) * 2 if before is None else (before[0][k], before[1][k])
-        for _ in range(10):
-            with np.errstate(divide='ignore', invalid='ignore'):
-                d = -v1 * (t1 - a) / (v1 - b)
-            d = np.clip(np.where(np.isfinite(d), d, np.where(v1 > 0, 5.0, -5.0) / r), -300.0 / r, 300.0 / r)
-            a, b, t1 = t1, v1, t1 + d
-            z, hk = f(k, t1)
-            ok = np.isfinite(z)
-            g = np.where(ok, hk - z, g)
-            v1 = np.where(ok, z, hk - g)
-            end = np.abs(v1) <= _H_TOL
-            t[k[ok & end]], done[k[ok & end]] = t1[ok & end], True
-            m = ~end
-            k, r, g, a, b, t1, v1 = k[m], r[m], g[m], a[m], b[m], t1[m], v1[m]
-            if not len(k):
-                break
-        known = np.append(known, g)
-    left = np.flatnonzero(~done)
-    if len(left) and not len(known):
-        # no point has met the surface: its heights, if it has any here, from at most 4,096 points over all heights on Earth
-        p = left[::-(-len(left) // 4096)]
-        for s in range(0, len(p), 1024):
-            q = p[s:s + 1024]
-            z, hq = _samples(f, q, rho[q], *_heights(f, q, rho[q], -500.0, 9000.0), _STEP)[1:]
-            known = np.append(known, (hq - z)[np.isfinite(z)])
-    t[left] = np.nan
-    if len(known):
-        lo, hi = known.min() - 100.0, known.max() + 100.0
-        for s in range(0, len(left), 4096):
-            q = left[s:s + 4096]
-            t[q] = _scan(f, q, rho[q], lo, hi)
-            q = q[np.isnan(t[q])]
-            if len(q):                              # still over the surface at the lowest height, or under it at the highest
-                a, b = _heights(f, q, rho[q], lo, hi)
-                q = q[(f(q, a)[0] > 0) | (f(q, b)[0] < 0)]
-            if len(q):
-                t[q] = _scan(f, q, rho[q], lo - 5000.0, hi + 5000.0)
+    k = np.flatnonzero(~bare)
+    r, t1, v1, g, done = rho[k], t[k], v[k], (h - v)[k], np.zeros(n, bool)
+    a, b = (np.full(len(k), np.nan),) * 2 if before is None else (before[0][k], before[1][k])
+    known = g                                                   # the surface's height where the points last met it
+    for _ in range(10):
+        if not len(k):
+            break
+        with np.errstate(divide='ignore', invalid='ignore'):
+            d = -v1 * (t1 - a) / (v1 - b)
+        d = np.clip(np.where(np.isfinite(d), d, np.where(v1 > 0, 5.0, -5.0) / r), -300.0 / r, 300.0 / r)
+        a, b, t1 = t1, v1, t1 + d
+        z, hk = f(k, t1)
+        ok = np.isfinite(z)
+        g = np.where(ok, hk - z, g)
+        v1 = np.where(ok, z, hk - g)
+        end = np.abs(v1) <= _H_TOL
+        t[k[ok & end]], done[k[ok & end]] = t1[ok & end], True
+        m = ~end
+        k, r, g, a, b, t1, v1 = k[m], r[m], g[m], a[m], b[m], t1[m], v1[m]
+    t[~done] = np.nan
+    left = np.flatnonzero(~done & (~bare if where is None else True))
+    known = np.append(known, g)
+    span = (known.min() - 100.0, known.max() + 100.0) if len(known) else (-500.0, 9000.0)
+    for _ in range(1 if len(known) else 2):                     # (the second time with the heights found the first)
+        if where is not None and len(left):
+            has, got = _heights_under(where, left, *_heights(lambda k, s: (None, where[0](k, s)[2]), left, rho[left], *span))
+            left = left[has]
+            if got is not None:
+                span = (min(got[0] - 100.0, span[0] if len(known) else np.inf), max(got[1] + 100.0, span[1] if len(known) else -np.inf))
+    for s in range(0, len(left), 4096):
+        q = left[s:s + 4096]
+        t[q] = _scan(f, q, rho[q], *span)
+        q = q[np.isnan(t[q])]
+        if len(q):                                  # still over the surface at the lowest height, or under it at the highest
+            a, b = _heights(f, q, rho[q], *span)
+            q = q[(f(q, a)[0] > 0) | (f(q, b)[0] < 0)]
+        if len(q):
+            t[q] = _scan(f, q, rho[q], span[0] - 5000.0, span[1] + 5000.0)
     return t, bare
 
 
@@ -652,66 +649,97 @@ def _heights(f, k, rho, lo, hi):
     """The angles at which the circles k pass the heights lo and hi (to some metres), on the pixels' side of the circle."""
     dt = 1.0 / rho
     h0, h1 = f(k, np.zeros(len(k)))[1], f(k, dt)[1]
+    g = h1 - h0
+    g = np.where(np.abs(g) > 0.05, g, 0.05 * np.where(g < 0, -1, 1)) / dt
     out = []
     for want in (lo, hi):
-        t, g, h = np.zeros(len(k)), h1 - h0, h0
-        for _ in range(3):
-            t = np.clip(t + (want - h) / np.where(np.abs(g) > 0.05, g, 0.05 * np.where(g < 0, -1, 1)) * dt, -0.5, 0.5)
-            h = f(k, t)[1]
+        t = np.clip((want - h0) / g, -0.5, 0.5)
+        for _ in range(2):
+            t = np.clip(t + (want - f(k, t)[1]) / g, -0.5, 0.5)
         out.append(t)
     return out
 
 
+def _heights_under(where, k, a, b, step=8.0):
+    """Whether the ground under each circle k between its angles a and b has a height anywhere, and the least and greatest height
+    there (None: none, or not looked): the surface is looked up once on a lattice of `step` metres that lies along the
+    circles' ways over the ground, and each way takes the lattice's points beside it. Points so far apart that the lattice
+    would be larger than their own samples are all kept."""
+    place, dem = where
+    (la0, lo0, _), (la1, lo1, _) = place(k, a), place(k, b)
+    m = 6371e3 * np.pi / 180.0
+    lat, lon = float(np.mean(la0)), float(lo0[0])
+    mx = m * max(np.cos(np.radians(lat)), 1e-3)
+    x = np.stack([((lo - lon + 180.0) % 360.0 - 180.0) * mx for lo in (lo0, lo1)])
+    y = np.stack([(la - lat) * m for la in (la0, la1)])
+    d = np.array([np.median(x[1] - x[0]), np.median(y[1] - y[0])])
+    d = d / np.linalg.norm(d) if np.linalg.norm(d) > 0 else np.array([1.0, 0.0])
+    p, q = (x * d[0] + y * d[1]) / step, (y * d[0] - x * d[1]) / step
+    p0, q0 = np.floor(p.min()) - 1, np.floor(q.min()) - 1
+    n0, n1 = int(np.ceil(p.max()) + 2 - p0), int(np.ceil(q.max()) + 2 - q0)
+    if n0 * n1 > 64 * len(k) + 1000000:
+        return np.ones(len(k), bool), None
+    i, j = (np.arange(n0) + p0)[:, None] * step, (np.arange(n1) + q0) * step
+    h = np.asarray(dem((lat + (i * d[1] + j * d[0]) / m).ravel(), ((lon + (i * d[0] - j * d[1]) / mx + 180.0) % 360.0 - 180.0).ravel()), np.float64)
+    ok = np.isfinite(h)
+    c = np.zeros((n0 + 1, n1 + 1), np.int64)
+    c[1:, 1:] = ok.reshape(n0, n1).cumsum(0).cumsum(1)
+    i0, i1 = (np.floor(p.min(0) - p0) - 1).astype(np.int64).clip(0), (np.ceil(p.max(0) - p0) + 2).astype(np.int64).clip(None, n0)
+    j0, j1 = (np.floor(q.min(0) - q0) - 1).astype(np.int64).clip(0), (np.ceil(q.max(0) - q0) + 2).astype(np.int64).clip(None, n1)
+    has = c[i1, j1] - c[i0, j1] - c[i1, j0] + c[i0, j0] > 0
+    return has, (float(h[ok].min()), float(h[ok].max())) if ok.any() else None
+
+
 def _samples(f, k, rho, a, b, step):
-    """f at angles between a and b, `step` metres apart along the circles (at most 1,025 of them) -> t, z, h [n, m]."""
+    """f at angles between a and b, `step` metres apart along the circles (at most 1,025 of them) -> t, z [n, m]."""
     m = int(np.clip(np.ceil(np.max(np.abs(b - a) * rho) / step), 2, 1024)) + 1
     t = a[:, None] + (b - a)[:, None] * np.linspace(0.0, 1.0, m)
-    z, h = f(np.repeat(k, m), t.ravel())
-    return t, z.reshape(t.shape), h.reshape(t.shape)
+    return t, f(np.repeat(k, m), t.ravel())[0].reshape(t.shape)
 
 
-_STEP = 12.0             # m: how far apart _scan looks at a circle first
+def _look(f, k, rho, a, b, step):
+    """The surface on the circles k between their angles a and b, at every `step` metres: where the height above it changes sign
+    between two samples, nearest to the image plane first. -> t (NaN: none), the angle of the sample closest to the
+    surface and its distance from it (m; inf where no sample has a height)."""
+    t, z = _samples(f, k, rho, a, b, step)
+    out, i = np.full(len(k), np.nan), np.arange(len(k))
+    far = np.where(np.sign(z[:, 1:]) * np.sign(z[:, :-1]) <= 0, np.abs(t[:, 1:]), np.inf)
+    for _ in range(4):
+        c = np.argmin(far, 1)
+        q = np.flatnonzero(np.isfinite(far[i, c]) & np.isnan(out))
+        if not len(q):
+            break
+        c = c[q]
+        t0, t1 = np.minimum(t[q, c], t[q, c + 1]), np.maximum(t[q, c], t[q, c + 1])
+        out[q] = _crossing(lambda s: f(k[q], s)[0], t0, t1, 0.5 * (t0 + t1))
+        far[q, c] = np.inf
+    near = np.where(np.isfinite(z), np.abs(z), np.inf)
+    c = np.argmin(near, 1)
+    return out, t[i, c], near[i, c]
 
 
 def _scan(f, k, rho, lo, hi):
-    """The surface's points on the circles k, looked for at every _STEP between the heights lo and hi: where the height above
-    the surface changes sign between two samples, nearest to the image plane first; where no two neighbors tell (the
-    surface has gaps), at every 1.5 m about the sample closest to the surface, and from the closest of those by secant
-    steps. -> t, NaN where the surface is not met."""
-    out = np.full(len(k), np.nan)
+    """The surface's points on the circles k, looked for (_look) at every 12 m between the heights lo and hi; where no two
+    neighbors tell (the surface has gaps), at every 1.5 m about the sample closest to the surface, and from the closest of those by
+    secant steps. -> t, NaN where the surface is not met."""
     a, b = _heights(f, k, rho, lo, hi)
-    for step in (_STEP, 1.5):
-        m = np.flatnonzero(np.isnan(out))
+    out, at, near = _look(f, k, rho, a, b, 12.0)
+    m = np.flatnonzero(np.isnan(out) & np.isfinite(near))
+    m = m[np.argsort(near[m])]                                             # (alike in the width looked at)
+    for m in np.array_split(m, -(-len(m) // 256)) if len(m) else ():
+        w = (12.0 + 2.0 * near[m]) / rho[m]
+        out[m], t1, _ = _look(f, k[m], rho[m], at[m] - w, at[m] + w, 1.5)
+        l = np.isnan(out[m])
+        m, t1 = m[l], t1[l]
         if not len(m):
-            break
-        t, z, _ = _samples(f, k[m], rho[m], a[m], b[m], step)
-        hit = np.sign(z[:, 1:]) * np.sign(z[:, :-1]) <= 0
-        far = np.where(hit, np.abs(t[:, 1:]), np.inf)
-        for _ in range(4):
-            c = np.argmin(far, 1)
-            q = np.flatnonzero(np.isfinite(far[np.arange(len(m)), c]) & np.isnan(out[m]))
-            if not len(q):
-                break
-            c = c[q]
-            t0, t1 = np.minimum(t[q, c], t[q, c + 1]), np.maximum(t[q, c], t[q, c + 1])
-            out[m[q]] = _crossing(lambda s: f(k[m[q]], s)[0], t0, t1, 0.5 * (t0 + t1))
-            far[q, c] = np.inf
-        near = np.where(np.isfinite(z), np.abs(z), np.inf)
-        c = np.argmin(near, 1)
-        i = np.arange(len(m))
-        seen = np.isfinite(near[i, c])
-        w = np.where(seen, (step + 2.0 * near[i, c]) / rho[m], np.nan)
-        a[m], b[m] = t[i, c] - w, t[i, c] + w
-        out[m[~seen]] = np.inf                                             # no height anywhere on it: not looked at again
-    m = np.flatnonzero(np.isnan(out))
-    if len(m):
-        t1, dt = 0.5 * (a[m] + b[m]), 0.05 / rho[m]
+            continue
+        dt = 0.05 / rho[m]
         for _ in range(8):                                                 # the slope from whichever side has a height
             z, z1, z0 = f(k[m], t1)[0], f(k[m], t1 + dt)[0], f(k[m], t1 - dt)[0]
             d = np.where(np.isfinite(z1), z1 - z, z - z0)
             t1 = np.where(np.abs(z) <= _H_TOL, t1, t1 - np.clip(z / d * dt, -3.0 / rho[m], 3.0 / rho[m]))
         out[m] = np.where(np.abs(f(k[m], t1)[0]) <= _H_TOL, t1, np.nan)
-    return np.where(np.isfinite(out), out, np.nan)
+    return out
 
 
 def _crossing(f, lo, hi, t):

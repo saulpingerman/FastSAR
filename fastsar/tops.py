@@ -449,7 +449,8 @@ def zero_doppler_grid(meta, times, ranges, height=0.0, step=32):
                 def above(m, s):
                     la, lo, hm = ecf_to_geodetic(at(m, s))
                     return hm - (np.asarray(height(la, lo), np.float64) if callable(height) else want[k[m]]), hm
-                s, none = _settle(above, r.ravel()[k], q.ravel()[k], (h - want)[k], h[k], (last[0].ravel()[k], last[1][k]))
+                s, none = _settle(above, r.ravel()[k], q.ravel()[k], (h - want)[k], h[k], (last[0].ravel()[k], last[1][k]),
+                                  where=(lambda m, s: ecf_to_geodetic(at(m, s)), height) if callable(height) else None)
                 gone = ~np.isfinite(s)
                 bare, step = bare + int(np.count_nonzero(gone & none)), step + int(np.count_nonzero(gone & ~none))
                 o = out[sl].reshape(-1, 3)
