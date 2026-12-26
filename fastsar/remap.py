@@ -16,8 +16,8 @@ The toolbox computes its statistics (mean, minimum, maximum, 99th percentile) ov
 zero outside its processed area would pull those statistics down, so each remap takes `valid`, a boolean mask of the
 pixels that enter the statistics; the others come out 0. Without it the result is the toolbox's.
 
-A NaN pixel, one of which nothing is known, comes out 0 and enters no statistic. (The toolbox's nrl and log turn the whole
-picture black for one.)
+A NaN pixel, one of which nothing is known, comes out 0 and enters no statistic; an infinite one comes out 255 and enters
+none. (The toolbox's nrl and log turn the whole picture black for a NaN, and log for an infinite pixel.)
 
     density        log amplitude between 0.8 and 32 times the mean amplitude, on 30..255 (amplitudetodensity)
     brighter       the same on 60..255
@@ -231,16 +231,20 @@ def _reduce(step, x, valid, *args):
     return sums, *(None if parts[0][j] is None else fn([p[j] for p in parts]) for j, fn in ((1, np.min), (2, np.max)))
 
 
-def _known(x, valid):
-    """The mask `valid` without the pixels that are NaN, where x lives (asked for where a statistic came out NaN)."""
+def _masks(x, valid):
+    """For an image one of whose statistics came out NaN or infinite, two masks where x lives: the pixels of `valid` that are shown,
+    those that are not NaN, and of these the finite ones, which the statistics are taken over."""
     xp = _xp.module(x)
-    ok = xp.asarray(~xp.isnan(x))
-    return ok if valid is None else ok & valid.reshape(valid.shape + (1,) * (x.ndim - valid.ndim))
+    shown, used = xp.asarray(~xp.isnan(x)), xp.asarray(xp.isfinite(x))
+    if valid is not None:
+        valid = valid.reshape(valid.shape + (1,) * (x.ndim - valid.ndim))
+        shown, used = shown & valid, used & valid
+    return shown, used
 
 
-def _black(x):
-    """The picture of an image without a single known pixel."""
-    return _xp.module(x).zeros(x.shape, np.uint8)
+def _no_finite(x, shown):
+    """The picture of an image without a finite pixel: an infinite one white, a NaN one black."""
+    return _xp.module(x).where(shown, np.uint8(255), np.uint8(0))
 
 
 def _count(x, valid):
@@ -696,16 +700,17 @@ def log(x, valid=None, span_db=50.0):
     if n == 0:
         raise ValueError('log remap of no pixels')
     (s,), amin, _ = _reduce(_log_parts, x, valid)
-    if np.isnan(s):                                                # a NaN pixel: black, and no part of the statistics
-        valid = _known(x, valid)
-        n = _count(x, valid)
+    used = valid
+    if not np.isfinite(s):                                         # a pixel that is NaN (black) or infinite (white): no part of the
+        valid, used = _masks(x, valid)                             # statistics
+        n = _count(x, used)
         if n == 0:
-            return _black(x)
-        (s,), amin, _ = _reduce(_log_parts, x, valid)
+            return _no_finite(x, valid)
+        (s,), amin, _ = _reduce(_log_parts, x, used)
     mean = f(s / n)
-    # the least scaled amplitude: scaling keeps the order, and one infinite pixel makes it NaN (inf / inf)
+    # the least scaled amplitude: scaling keeps the order (a mean beyond float32 makes it NaN)
     off = max(f(1) - (f(10) * amin / mean if np.isfinite(mean) else f(np.nan)), f(0))
-    (s,), lo, hi = _reduce(_log_parts2, x, valid, mean, off)
+    (s,), lo, hi = _reduce(_log_parts2, x, used, mean, off)
     rcent = f(10) * np.log10(f(s / n))
     lo = max(lo, rcent - f(span_db / 2))
     hi = min(hi, rcent + f(span_db / 2))
@@ -729,11 +734,11 @@ def nrl(x, a=1.0, c=220.0, valid=None):
         raise ValueError('nrl remap of no pixels')
     t, lo, hi = _window(n, 99, 32)
     (amin,), s, (amax,) = take((0, 1), (lo, hi), (n - 1, n))
-    if np.isnan(amin) or np.isnan(amax):                           # a NaN pixel: black, and no part of the statistics
-        valid = _known(x, valid)
-        n, take = _order(x, valid)
+    if not (np.isfinite(amin) and np.isfinite(amax)):              # a pixel that is NaN (black) or infinite (white): no part of the
+        valid, used = _masks(x, valid)                             # statistics
+        n, take = _order(x, used)
         if n == 0:
-            return _black(x)
+            return _no_finite(x, valid)
         t, lo, hi = _window(n, 99, 32)
         (amin,), s, (amax,) = take((0, 1), (lo, hi), (n - 1, n))
     thr = f(a) * (amin if n == 1 else _spline(s, lo, t, f))

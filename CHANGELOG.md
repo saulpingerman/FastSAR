@@ -19,19 +19,15 @@ for those that Fixed names here.
 - `remap.nrl` (the default remap) and `remap.log`, and so SIDDs, displays and quick looks: one NaN pixel made the whole
   picture black. On `cuda`, `nrl` counted a NaN amplitude as zero instead, which moved the display values of an image
   without zeros, and `remap.percentile` of a CuPy array did the same. A NaN pixel is now black itself and enters no
-  statistic, on every backend. Pictures without NaN keep every value. This ends a known limit of 1.0.0.
+  statistic, on every backend. An infinite pixel, which made `log`'s picture black and gave every pixel over the 99th
+  percentile one value in `nrl`'s, is now white and enters none, as in the density remaps. Pictures of finite pixels keep
+  every value. This ends a known limit of 1.0.0.
 - `backproject` on `jax` and on `cuda`: a point with a NaN height made the block of 256 points it is formed in NaN, and
   under `beam=` the `cpu` backend left such a block empty. A void coded as a number, such as -9999, cost its neighbors
   phase at frequencies under 700 MHz: errors of -44 to -50 dB of the image's peak at 60 and 435 MHz (at 1.3 and 9.6 GHz
   1.0.0 keeps them near its rounding). Every other point now has the value it has beside ground, and the point itself is
   NaN on every backend. Points whose heights have no gap of 300 m between them keep every bit. This ends a known limit of
   1.0.0.
-- `backend='auto'` on a GPU whose shared memory cannot hold the `cuda` kernels' tables for a small scene of a wide band.
-  `ImageFormer`, and the spotlights of `form_cphd` and `process_cphd`, form such an image on the CPU and say so; moving
-  beams (`form_cphd`, `process_cphd`, `patches.form_mosaic`) and `process_stack` ended with the `ValueError` of
-  `backend='cuda'`. They now form it on the CPU too, a mosaic patch by patch, with a note. So does `ImageFormer` where
-  the first level's window does not fit and no range gate may cut it (an `aperture_weight`, or `range_gate=False`).
-  `backend='cuda'` raises as before.
 
 ## [1.0.0] - 2026-12-26
 

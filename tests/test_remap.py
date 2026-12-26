@@ -257,6 +257,27 @@ def test_fastsar_remap_jax_is_checked(monkeypatch):
     assert remap._jax_statistics() in ('count', 'histogram')
 
 
+def test_infinite_pixels_are_white_and_leave_the_rest(device):
+    """An infinite pixel comes out white and enters no statistic, as in the density family since the start. (One made log's picture black,
+    and in nrl's gave every pixel over the 99th percentile one value, itself 0.)"""
+    kind, put = device
+    x = speckle()
+    x[0, 0], x[300, 500] = complex(np.inf, 0), complex(3, -np.inf)
+    y, ok = x.copy(), np.isfinite(x)
+    y[10, 20:30] = np.nan
+    for name in NAMES:
+        fn = remap.REMAPS[name]
+        for im in (x, y, np.abs(y)):
+            use = np.isfinite(im)
+            got = fn(im)
+            assert (got[~ok] == 255).all() and not got[np.isnan(im)].any(), name
+            assert np.array_equal(got[use], fn(im[use])), name
+            dev = _xp.host(fn(put(im)))
+            d = np.abs(dev.astype(int) - got)
+            assert (dev[~ok] == 255).all() and d.max() <= 1 and np.count_nonzero(d) <= 1e-3 * d.size, name
+        assert _xp.host(fn(put(np.array([[np.inf, np.nan]], np.float32)))).tolist() == [[255, 0]] == fn(np.array([[np.inf, np.nan]])).tolist(), name
+
+
 def test_nan_sorts_last_on_devices(device):
     """The order statistics of values that hold NaN, of either sign, are those of NumPy's sort (a GPU counted a NaN as zero)."""
     kind, put = device

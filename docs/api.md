@@ -532,8 +532,8 @@ plane; a DEM is a function `dem(lat, lon)` of heights above the WGS-84 ellipsoid
   `sidd.shadows_down(out)`, `sidd.orient(array, transform)`.
 - `remap.remap(x, name='nrl', **kw)` and the named remaps `density`, `brighter`, `darker`, `highcontrast`, `pedf`,
   `nrl`, `log`, `linear` (`remap.REMAPS` maps the names to them). `remap.amplitude_to_density(x, *, dmin=30.0,
-  mmult=40.0, mean=None, valid=None)`: the density values under the named density remaps. A NaN pixel comes out black and
-  enters no statistic of a remap.
+  mmult=40.0, mean=None, valid=None)`: the density values under the named density remaps. A NaN pixel comes out black, an
+  infinite one white, and neither enters a statistic of a remap.
   `remap.percentile(v, p, halfwidth=32)`: the percentile those remaps take, on the host or the device.
 
 ## `fastsar.quick`
