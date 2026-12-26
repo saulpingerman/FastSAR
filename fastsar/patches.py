@@ -56,6 +56,7 @@ import threading
 import numpy as np
 
 from . import stripmap as sm
+from ._xp import one_stream as _one_stream
 from .memory import _env_number
 from . import _warnings
 
@@ -688,6 +689,7 @@ def choose_buckets(counts, compile_cost, step=256):
     return out[::-1]
 
 
+@_one_stream
 def form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), *, patch=(128, 128), crop=0,
                 beam=None, umax=1.0, awin=None, pulses=None, margin=None, guard=None, backend='auto', T='auto',
                 levels='auto', target_db=-40.0, sub='auto', wtol_db=None, exact=False, info=None, precision='float32',

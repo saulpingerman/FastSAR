@@ -56,6 +56,7 @@ import numpy as np
 
 from . import io
 from . import _warnings
+from ._xp import one_stream as _one_stream
 
 __all__ = ['form_scansar', 'burst_power', 'footprint', 'pattern']
 
@@ -945,6 +946,7 @@ def _tiles(sx, sy):
     return a, 256 // a
 
 
+@_one_stream
 def form_scansar(path, *, spacing=50.0, crs=None, bounds=None, height=0.0, beams=None, bursts=None, polarization=None,
                  range_looks=4, azimuth_fraction=0.8, squint=0.0, antenna_length=None, window=True, flatten=True,
                  backend='auto', troposphere='model', upsample=8, reader=None, progress=None, carrier_notch=False):

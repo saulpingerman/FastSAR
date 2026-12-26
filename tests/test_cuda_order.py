@@ -206,8 +206,15 @@ def test_nothing_under_way_after_an_error(scene, monkeypatch):
     assert all(s.done for s in made)
 
 
-def test_helper_threads_join_the_callers_stream(scene, monkeypatch):
-    """What a mosaic's worker threads prepare is complete, or in order, for a caller on a stream of its own."""
+# a stream of the caller's own, and CUDA's per-thread default stream, which CUPY_CUDA_PER_THREAD_DEFAULT_STREAM=1 makes the
+# current one: another stream in every thread, by one name
+STREAMS = {"the caller's stream": lambda cp: cp.cuda.Stream(non_blocking=True), 'per-thread default stream': lambda cp: cp.cuda.Stream.ptds}
+
+
+@pytest.mark.parametrize('stream', STREAMS)
+def test_helper_threads_join_the_callers_stream(scene, monkeypatch, stream):
+    """What a mosaic's worker threads prepare is complete, or in order, for a caller on a stream of its own and on the per-thread
+    default stream; the caller's stream is the current one again afterwards, also when the call raises."""
     import cupy as cp
     ant, S = scene
     ref = _mosaic(ant, S)
@@ -218,9 +225,33 @@ def test_helper_threads_join_the_callers_stream(scene, monkeypatch):
         if threading.current_thread() is not threading.main_thread():
             _load(cp, 30)
         return fft(*a, **k)
-    monkeypatch.setattr(cp.fft, 'fft', late)
-    with cp.cuda.Stream(non_blocking=True):
-        got = _mosaic(ant, S)
+    with STREAMS[stream](cp) as own:
+        with monkeypatch.context() as m:
+            m.setattr(cp.fft, 'fft', late)
+            _load(cp, 200)                                   # what the threads read is still on its way when they start
+            got = _mosaic(ant, S)
+        assert cp.cuda.get_current_stream() == own
+        bad = S.copy()
+        bad[:] = np.nan
+        with pytest.raises(ValueError, match='non-finite'):
+            _mosaic(ant, bad)
+        assert cp.cuda.get_current_stream() == own
+    np.testing.assert_array_equal(got, ref)
+
+
+def test_scansar_on_the_per_thread_default_stream(tmp_path):
+    """The threads that make the map's rows read what the caller's thread sends to the device: complete there first."""
+    import cupy as cp
+    from fastsar import sim
+    d = str(tmp_path)
+    sim.write_palsar_scansar(d, np.zeros((1, 3)), np.ones(1), 40.79, -77.86, 351.0, heading=30.0, cycles=2)
+    kw = dict(spacing=100.0, height=351.0, backend='cuda')
+    ref = fastsar.form_scansar(d, **kw)['data']
+    _load(cp)
+    with cp.cuda.Stream.ptds:
+        _load(cp, 300)
+        got = fastsar.form_scansar(d, **kw)['data']
+    assert np.isfinite(ref).any()
     np.testing.assert_array_equal(got, ref)
 
 

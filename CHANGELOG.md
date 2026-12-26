@@ -3,6 +3,20 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The date of a version is the day it
 was published on PyPI.
 
+## [1.0.1] - unreleased
+
+A patch release: it fixes defects, and adds and removes nothing public. The [known limits](#known-limits) of 1.0.0 stand but
+for those that Fixed names here.
+
+### Fixed
+
+- Mosaics on `cuda` (`patches.form_mosaic`, and with it `form_cphd` and `process_cphd` of moving beams) and
+  `form_scansar` could give a wrong image without an error where CuPy's current stream is CUDA's per-thread default
+  stream (`CUPY_CUDA_PER_THREAD_DEFAULT_STREAM=1`): the threads that prepare patches and map rows read what the
+  caller's thread had not yet sent to the device. In a test a quarter of a mosaic came out empty. Such a call now runs on
+  a stream of its own that all its threads share. Without that switch nothing changes. This ends a known limit of
+  1.0.0.
+
 ## [1.0.0] - 2026-12-26
 
 FastSAR 1.0.0 freezes the public API. From here on FastSAR follows semantic versioning: a call that works in 1.0 keeps
@@ -2406,6 +2420,7 @@ First release.
 - Products: multilook, interferogram, coherence, Pauli decomposition, range-Doppler projection and geocoding,
   GeoTIFF and SICD output.
 
+[1.0.1]: https://github.com/saulpingerman/FastSAR/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/saulpingerman/FastSAR/compare/v0.5.0...v1.0.0
 [0.5.0]: https://github.com/saulpingerman/FastSAR/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/saulpingerman/FastSAR/compare/v0.4.0...v0.4.1

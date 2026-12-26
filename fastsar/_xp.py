@@ -8,10 +8,11 @@ image crosses to the host once, at the end.
     out = _xp.host(img)                  # 'metal' keep these stages on the host), and back
 """
 import contextlib
+import functools
 
 import numpy as np
 
-__all__ = ['kind', 'module', 'fft', 'host', 'device', 'jax_block', 'jax_budget', 'jax_cache', 'cuda_budget', 'cuda_block']
+__all__ = ['kind', 'module', 'fft', 'host', 'device', 'jax_block', 'jax_budget', 'jax_cache', 'cuda_budget', 'cuda_block', 'one_stream']
 
 
 def kind(a):
@@ -243,6 +244,37 @@ def on_device(dev):
         import cupy
         with cupy.cuda.Device(dev):
             yield
+
+
+def one_stream(fn):
+    """fn, a former with a keyword backend= whose helper threads join the caller's CUDA stream, for callers on CUDA's
+    per-thread default stream too (CUPY_CUDA_PER_THREAD_DEFAULT_STREAM=1, cupy.cuda.Stream.ptds). That one name stands for
+    another stream in every thread: a helper that "joins" it works beside the caller, and one read what the other had not
+    yet written. Such a call runs on a stream made for it, after what the caller has queued, and is complete when it
+    returns; its free blocks go back to the device, since no later call would take them from that stream's part of the pool."""
+    @functools.wraps(fn)
+    def call(*args, backend='auto', **kw):
+        import os
+        import sys
+        run = functools.partial(fn, *args, backend=backend, **kw)
+        # (without CuPy loaded, its own switch alone says so; a call for another backend does not touch the device)
+        if 'cupy' not in sys.modules and not os.environ.get('CUPY_CUDA_PER_THREAD_DEFAULT_STREAM'):
+            return run()
+        from .api import _resolved
+        if backend not in ('auto', 'cuda') or _resolved(backend) != 'cuda':
+            return run()
+        import cupy as cp
+        caller = cp.cuda.get_current_stream()
+        if caller.ptr != cp.cuda.Stream.ptds.ptr:
+            return run()
+        caller.synchronize()
+        with cp.cuda.Stream() as own:
+            try:
+                return run()
+            finally:
+                own.synchronize()
+                cp.get_default_memory_pool().free_all_blocks(stream=own)
+    return call
 
 
 def here(a):
