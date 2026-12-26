@@ -3,7 +3,7 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The date of a version is the day it
 was published on PyPI.
 
-## [1.0.1] - RELEASE-DATE
+## [1.0.1] - 2026-12-26
 
 A patch release: it fixes defects, and adds and removes nothing public. The [known limits](#known-limits) of 1.0.0 stand but
 for those that Fixed names here. Some results of 1.0.0 need to be made again:
