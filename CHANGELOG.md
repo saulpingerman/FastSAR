@@ -47,6 +47,10 @@ for those that Fixed names here.
   `reader_options=dict(samples=...)` reads a part of it. In a simulated pair at grazing angles 0.6 degrees apart, the
   middle half of the band came out at a coherence of 0.57 where the noise allows 0.94; it now reaches 0.95. A
   `channel` or `ref_freq` in `reader_options` counts in the plan too.
+- `stack.mean`, and so `process_stack`, left the documented `looks_single`, `looks_by_n`, `looks_ideal`,
+  `looks_independent` and `brightness_spread_db` out of its result where it cannot measure the looks. They are there,
+  None, and a note says why. `stack.common_support` of two collections without one left out `azimuth_needed_deg`, `rho` and
+  `resolution`, now None.
 
 ## [1.0.0] - 2026-12-26
 

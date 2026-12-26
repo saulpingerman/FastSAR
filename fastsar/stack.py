@@ -430,8 +430,8 @@ def common_support(a, b, point=None):
               / min(oi[0][1] - oi[0][0], oi[1][1] - oi[1][0]))
     lo, hi = max(pa.min(), pb.min()), min(pa.max(), pb.max())
     none = dict(inside=False, pulses=None, bands=None, phi=None, azimuth_deg=0.0, overlap_range=(0.0, 0.0),
-                azimuth_available_deg=float(np.degrees(max(hi - lo, 0.0))), overlap_azimuth=float(own_az),
-                height_of_ambiguity=None, d_graze=None, critical_graze=None)
+                azimuth_available_deg=float(np.degrees(max(hi - lo, 0.0))), azimuth_needed_deg=None, rho=None,
+                overlap_azimuth=float(own_az), height_of_ambiguity=None, d_graze=None, critical_graze=None, resolution=None)
     if hi <= lo:
         return none
     order = [np.argsort(ph) for ph in phi]
@@ -1163,8 +1163,10 @@ class _Mean:
 
     def looks(self, M):
         """The equivalent number of looks on homogeneous tiles (see mean)."""
+        none = dict(looks=None, looks_single=None, looks_by_n=None, looks_ideal=None, looks_independent=None, brightness_spread_db=None,
+                    tiles_selected=0)
         if not self.single:
-            return dict(looks=None, tiles_selected=0)
+            return dict(none, why=f'the grid is under {2 * self.T} pixels, two tiles, on a side')
         xp = _xp.module(M)
         T = self.T
         tm = _tiles(M, T)
@@ -1174,7 +1176,8 @@ class _Mean:
         cv = _xp.host(ts.std(-1) / xp.maximum(ts.mean(-1), 1e-30))
         ok = _xp.host(tm.max(-1) < 6 * mu) & whole & (_xp.host(mu) > 0)
         if ok.sum() < 8:
-            return dict(looks=None, tiles_selected=0)
+            return dict(none, why=f'{int(ok.sum())} of {ok.size} tiles of {T} x {T} pixels lie in every image and hold no bright point, '
+                                    'and 8 are the least')
         hom = ok & (cv <= np.percentile(cv[ok], 15))
 
         def enl(s):
@@ -1216,8 +1219,9 @@ def mean(products, *, equalize=None, weights=None, tile=32):
     (of each image, about 1 for full-resolution images), looks_by_n [N] (of the average of the first n), looks_ideal
     (N times the mean of looks_single), looks_independent (what uncorrelated speckle gives with the tiles' own
     brightness in each image), brightness_spread_db (the median over the tiles of the brightest over the faintest
-    image), gains [N] (the equalizing power factors), inputs [N] (name, collector, start, shift, gain, weight of
-    each), tiles_selected, homogeneous (the tiles' mask), timing."""
+    image; these five are None as well where the looks are not measured, and a note says why), gains [N] (the equalizing
+    power factors), inputs [N] (name, collector, start, shift, gain, weight of each), tiles_selected, homogeneous (the
+    tiles' mask, where they are), timing."""
     if equalize not in (None, False, 'mean', 'median'):
         raise ValueError(f"equalize must be None, 'mean' or 'median', got {equalize!r}")
     t0 = time.perf_counter()
@@ -1245,13 +1249,16 @@ def _mean_product(acc, t0):
     M = acc.image()
     first = acc.first
     res = {k: v for k, v in first.items() if k not in ('image', 'phase_error', 'registration', 'baseband', 'valid')}
-    res.update(acc.looks(M))
+    looks = acc.looks(M)
+    why = looks.pop('why', None)
+    res.update(looks)
     how = {None: 'as they are', 'mean': 'each scaled to the brightness of the first (mean under the 99th percentile)',
            'median': 'each scaled to the brightness of the first (median)'}[acc.equalize]
     res.update(image=xp.sqrt(M), product='mean', count=acc.n, gains=list(acc.gains), inputs=acc.inputs,
                equalize=acc.equalize, grid=_grid_of(first),
                notes=list(first.get('notes', [])) + [
-                   f'incoherent average of {acc.n} images, {how}; geometry and geolocation of the first'])
+                   f'incoherent average of {acc.n} images, {how}; geometry and geolocation of the first']
+               + ([] if why is None else [f'the equivalent number of looks is not measured: {why}']))
     dt = time.perf_counter() - t0
     res['timing'] = dict(mean=dt, megapixels_per_second=acc.n * M.size / 1e6 / max(dt, 1e-9))
     return res

@@ -418,6 +418,22 @@ def test_mean_looks(clutter):
     assert np.allclose(h['image'][100:110, 50:60], np.abs(ind[0]['image'][100:110, 50:60]), rtol=1e-5)
 
 
+def test_mean_without_looks_has_its_keys(clutter, scene):
+    """A mean whose looks cannot be measured (a grid under two tiles, an image almost empty) has the documented keys of one that has
+    them, None, and a note that says why. (The keys were missing.)"""
+    keys = ('looks', 'looks_single', 'looks_by_n', 'looks_ideal', 'looks_independent', 'brightness_spread_db')
+    full = stack.mean([clutter[k] for k in (0, 2, 3, 4)])
+    small = stack.ground_grid((LAT, LON, H0), 20.0, 0.5, azimuth=120.0)
+    empty = [dict(p, image=np.where(np.arange(p['image'].shape[0])[:, None] < 40, p['image'], 0)) for p in clutter[:2]]
+    for avg, why in ((stack.mean([fastsar.form_cphd(p, grid=small, backend='cpu') for p in scene.paths[:2]]), 'under 64 pixels'),
+                     (stack.mean(empty), 'tiles of 32 x 32 pixels'),
+                     (fastsar.process_stack(scene.paths[:2], grid=small, backend='cpu', register=False), 'under 64 pixels')):
+        assert {k: avg[k] for k in keys} == dict.fromkeys(keys) and avg['tiles_selected'] == 0
+        assert sum('looks is not measured' in n and why in n for n in avg['notes']) == 1, avg['notes']
+        assert avg['count'] == 2 and 'why' not in avg
+    assert all(full[k] is not None for k in keys) and not any('looks is not' in n for n in full['notes'])
+
+
 def test_coherence(clutter):
     """The same track with noise: the coherence its signal-to-noise ratio gives. Another direction over other
     clutter: the floor of the estimator, which is above that of independent pixels."""
@@ -500,7 +516,8 @@ def test_common_support(pairs, scene, formed):
     assert np.allclose(fa[:, 0], f0) and np.all(fa[:, 1] < f1 - 0.2 * (f1 - f0))
     assert np.allclose(fb[:, 1], f1) and np.all(fb[:, 0] > f0 + 0.2 * (f1 - f0))
     assert abs(cs['resolution'][0] / cs['resolution'][1] - 1) < 0.01 and cs['resolution'][0] > RES / np.cos(ga)
-    assert not stack.common_support(scene.paths[0], scene.paths[2])['inside']      # 12 degrees apart
+    apart = stack.common_support(scene.paths[0], scene.paths[2])                    # 12 degrees apart
+    assert not apart['inside'] and set(apart) == set(cs) and apart['resolution'] is None is apart['azimuth_needed_deg']
     # form_cphd(band=): the frequencies used, under a window of their own
     p, grid = scene.paths[0], scene.grid
     whole = fastsar.form_cphd(p, grid=grid, backend='cpu', band=(f0, f1))
