@@ -686,7 +686,9 @@ or given on an orbit ([stripmap-burst.md](stripmap-burst.md)).
 ## `fastsar.quality`, `fastsar.sim`
 
 - `quality.point_target(img, ij, d_az=1.0, d_rg=1.0, *, ...)`: resolution, PSLR, ISLR, peak, in clutter too (within
-  about 3% of the widths of the point alone where it stands 30 dB over the clutter, 10% at 20 dB).
+  about 3% of the widths of the point alone where it stands 30 dB over the clutter, 10% at 20 dB). For one return by itself:
+  of two that lie one to 2.5 pixels apart, in an unweighted image with axes along the track of a squinted collection, about half
+  came out over 10% off in width at a pixel of 0.96 of the resolution (a band turned by 12 degrees), and one in 60 at 0.9.
   `quality.upsample(patch, up=16)`.
 - `sim.make_collect(*, ...)` builds a `sim.Collect`; `sim.simulate(col, pos, amp, eps=1e-12, nthreads=0)` (needs
   finufft), `sim.simulate_brute(col, pos, amp)`, `sim.add_noise(S, sigma, rng)`.
