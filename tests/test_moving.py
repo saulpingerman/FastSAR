@@ -1075,22 +1075,30 @@ def test_baseband_phase_in_float32(name, kw, grid):
     assert worst < 1e-3, worst
 
 
-def device_arrays(monkeypatch, sizes):
-    """Record in `sizes` the bytes of the largest JAX array alive whenever a block comes to the host or an estimate
-    starts."""
+@pytest.fixture
+def others():
+    """The JAX arrays alive before the test: another module's fixtures, a cache."""
+    gc.collect()
+    return pytest.importorskip('jax').live_arrays()
+
+
+def device_arrays(monkeypatch, sizes, others):
+    """Record in `sizes` the bytes of the largest JAX array alive, but for `others`, whenever a block comes to the host or an
+    estimate starts."""
     import jax
     from fastsar import _xp, autofocus as af
+    others = {id(x) for x in others}                                 # (held by the fixture, so that no new array has the id of one)
 
     def seen(fn):
         def wrapped(*a, **k):
-            sizes.append(max((x.nbytes for x in jax.live_arrays()), default=0))
+            sizes.append(max((x.nbytes for x in jax.live_arrays() if id(x) not in others), default=0))
             return fn(*a, **k)
         return wrapped
     monkeypatch.setattr(_xp, 'to_host', seen(_xp.to_host))
     monkeypatch.setattr(af, '_map_drift', seen(af._map_drift))
 
 
-def test_jax_stages_in_blocks(focused, monkeypatch):
+def test_jax_stages_in_blocks(focused, others, monkeypatch):
     """The stages on JAX's device with a fifth of a megabyte to count on: baseband in blocks of 8 rows, the autofocus
     correction column by column and the guard's sums cell by cell give the image of the unblocked stages to
     float32 rounding, with its zeros; an image on the host crosses the device in the same blocks, written in
@@ -1117,7 +1125,7 @@ def test_jax_stages_in_blocks(focused, monkeypatch):
     monkeypatch.setenv('FASTSAR_JAX_BLOCK_MB', '0.2')
     assert _xp.jax_budget() < o['image'].nbytes / 2
     sizes = []
-    device_arrays(monkeypatch, sizes)
+    device_arrays(monkeypatch, sizes, others)
 
     def same(got, want, kind):
         assert _xp.kind(got) == kind
@@ -1143,7 +1151,7 @@ def test_jax_stages_in_blocks(focused, monkeypatch):
     assert len(sizes) > 100 and max(sizes) <= _xp.jax_budget(), (len(sizes), max(sizes))
 
 
-def test_small_jax_device_gives_the_same_product(monkeypatch):
+def test_small_jax_device_gives_the_same_product(others, monkeypatch):
     """A JAX device without room for the image and what the stages make beside it (FASTSAR_JAX_BLOCK_MB: a fifth
     of a megabyte to count on): the image stays on the host and crosses the device in blocks, a note says so, no array
     on the device is as large as the image, and the product is the one of a device with room to float32
@@ -1163,7 +1171,7 @@ def test_small_jax_device_gives_the_same_product(monkeypatch):
         gc.collect()
         monkeypatch.setenv('FASTSAR_JAX_BLOCK_MB', '0.2')
         sizes = []
-        device_arrays(monkeypatch, sizes)
+        device_arrays(monkeypatch, sizes, others)
         o = fastsar.process_cphd(name, backend='jax', **kw)
         assert sum('kept on the host and passed through the device in blocks' in n for n in o['notes']) == 1
         assert [n for n in o['notes'] if 'JAX device' not in n] == ref['notes']
