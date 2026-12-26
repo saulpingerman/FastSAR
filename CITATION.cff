@@ -7,7 +7,7 @@ authors:
     given-names: Paul
     affiliation: Penn State University
 version: 1.0.1
-date-released: 2026-12-26
+date-released: RELEASE-DATE
 doi: 10.5281/zenodo.25644123
 repository-code: https://github.com/saulpingerman/FastSAR
 url: https://pypi.org/project/fastsar/
