@@ -49,6 +49,7 @@ the complex images.
 Devices. Every function works where the images are (NumPy on all cores, CuPy, JAX) and returns arrays of the
 same kind.
 """
+import os
 import time
 
 import numpy as np
@@ -2117,6 +2118,12 @@ def process_stack(cphds, output=None, *, product='mean', grid=None, reference=0,
     t_start = time.perf_counter()
     timing = dict(read=0.0, form=0.0, register=0.0, combine=0.0, write=0.0)
     notes = []
+    ext = '' if output is None else os.path.splitext(os.fspath(output))[1].lower()
+    nitf = product in ('mean', 'coherent_sum')
+    if ext in (('.tif', '.tiff', '.png', '.jpg', '.jpeg') if nitf else ('.nitf', '.ntf', '.png', '.jpg', '.jpeg')):
+        notes.append(f"output {os.fspath(output)!r}: product={product!r} is written as {'a SIDD, a NITF file' if nitf else 'a GeoTIFF'}, "
+                     f"whatever the name; call it {'.nitf' if nitf else '.tif'}")
+        _warnings.warn('process_stack: ' + notes[-1])
     # what is planned from the per-pulse parameters of CPHD files: the default grid, and a pair's common support
     geos, raw = None, None
     if grid is None or product != 'mean':

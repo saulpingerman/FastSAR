@@ -55,6 +55,8 @@ for those that Fixed names here.
   measured (`rgiqe.Radiometry`), while a CPHD's reference levels are read (`process_cphd` said that the file states none),
   while the samples of a grid wider than its band are measured (`io.read_cphd`), while the geometry of a pair is worked
   out (`stack.coherence`, `stack.interferogram`), and while a quick look with `backend='auto'` starts a TPU or a GPU.
+- `process_stack` warns, with a `FastSARWarning`, where the output's name ends in another format's suffix. It writes a SIDD
+  under `.tif` and a GeoTIFF under `.nitf` as before.
 
 ## [1.0.0] - 2026-12-26
 

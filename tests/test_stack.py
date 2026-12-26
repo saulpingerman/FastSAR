@@ -941,6 +941,22 @@ def test_coherent_sum(pairs, clutter, tmp_path, need):
     assert np.array_equal(pix, fastsar.sidd.to_display(r, 'nrl'))
 
 
+def test_an_output_named_for_another_kind_warns(scene, tmp_path):
+    """process_stack writes a GeoTIFF under .nitf and a SIDD, a NITF file, under .tif: as before, and now with a FastSARWarning that names
+    both. The right names give none."""
+    pytest.importorskip('rasterio')
+    small = stack.ground_grid((LAT, LON, H0), 40.0, 0.5, azimuth=120.0)
+    kw = dict(grid=small, backend='cpu', register=None)
+    for product, wrong, right, magic in (('mean', 'm.tif', 'm.nitf', b'NITF'), ('coherence', 'c.nitf', 'c.tif', b'II*'), ('mean', 'm.PNG', 'm.ntf', b'NITF')):
+        with pytest.warns(fastsar.FastSARWarning, match=f"{wrong}.*is written as a (SIDD, a NITF file|GeoTIFF)"):
+            r = fastsar.process_stack(scene.paths[:2], str(tmp_path / wrong), product=product, **kw)
+        assert open(tmp_path / wrong, 'rb').read(4).startswith(magic) and sum('is written as' in n for n in r['notes']) == 1
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', fastsar.FastSARWarning)
+            r = fastsar.process_stack(scene.paths[:2], str(tmp_path / right), product=product, **kw)
+        assert open(tmp_path / right, 'rb').read(4).startswith(magic) and not any('is written as' in n for n in r['notes'])
+
+
 def test_register_coherent(clutter):
     """A displacement of a tenth of a pixel, found on the complex images."""
     a, b = clutter[0], clutter[1]
