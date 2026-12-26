@@ -361,6 +361,39 @@ def palsar_lines(mm, header, lo, hi, samples=True):
     return fields, z
 
 
+PALSAR_CHIRP = 0.05               # how far a stated rate times pulse length may lie from 14/16 of the sampling rate (palsar_chirp)
+
+
+def palsar_chirp(lead, echoes):
+    """The rate (Hz/s) of the chirp a level 1.0 product was sent with -> (rate, None), or (rate, what to tell of it) where the file
+    does not agree with itself. PALSAR has two chirps, of 28 MHz sampled at 32 and of 14 MHz sampled at 16: rate times pulse length
+    is 14/16 of the sampling rate. Of the ten products at hand the nine in FBS, FBD, WB1 and WB2 state it within 4e-8. The
+    quad-pol one is 41% short: its leader and its lines state the rate of the 27 us pulse, and the pulse is of 16 us. There the
+    echoes decide, whose spectrum is as wide as the chirp: they fill the band between the two widths as densely as the inner band
+    (to 0.1 dB in all four channels, and 11 dB more than what lies beyond 14 MHz), or they do not, and the stated rate stays.
+    echoes: a function that gives (map, header) of the image file whose echoes are asked, 1,024 lines spread over all of it."""
+    k, T, fs = abs(lead['chirp_rate']), lead['pulse_length'], lead['sampling_rate']
+    full = 14 / 16 * fs
+    if min(abs(fs - 16e6), abs(fs - 32e6)) > 1.0 or abs(k * T / full - 1) <= PALSAR_CHIRP:
+        return k, None
+    mm, header = echoes()
+    P, n = header['records'], 1024
+    rows = np.unique(np.linspace(0, P - 1, min(P, 1024)).astype(np.int64))
+    z = np.concatenate([palsar_lines(mm, header, int(i), int(i) + 1)[1][:, :n] for i in rows])
+    power = np.mean(np.abs(np.fft.fft(z - z.mean(), n, axis=1)) ** 2, axis=0)
+    f = np.abs(np.fft.fftfreq(n, 1 / fs))
+    lo, hi = sorted((0.5 * k * T, 0.5 * full))
+    between = np.median(power[(f > lo + 0.1 * (hi - lo)) & (f < hi - 0.1 * (hi - lo))])
+    filled = between > 10 ** -0.1 * np.median(power[(f > 0.03 * fs) & (f < 0.9 * lo)])               # (within 1 dB)
+    says = (f"{lead['scene_id']}: the file states a chirp of {k / 1e9:.1f} GHz/s over {T * 1e6:.0f} us, {k * T / 1e6:.1f} MHz, where PALSAR's has "
+            f'{full / 1e6:.0f} MHz at a sampling rate of {fs / 1e6:.0f} MHz')
+    if filled != (k * T < full):
+        return k, says + (f', {full / T / 1e9:.1f} GHz/s. Its echoes do not show that band either, so they are range compressed at the rate '
+                          'stated: the two disagree, and the image may be out of focus in range')
+    return full / T, says + (f'. Its echoes have those {full / 1e6:.0f} MHz, so they are range compressed at {full / T / 1e9:.1f} GHz/s. Images that '
+                             'FastSAR 1.0.0 or earlier made of this product are out of focus in range')
+
+
 def palsar_filling(mm, header, stated):
     """The number of samples of filling, I = Q = 0, at the end of every line of a stripmap ALOS PALSAR level 1.0 image file (a
     memory map or bytes): the length of the run of zeros up to the line's end that most lines have (34 samples in the FBD products

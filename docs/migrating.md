@@ -4,6 +4,7 @@
 
 No call changes. Make these results of 1.0.0 again, or read them anew:
 
+- Images of ALOS PALSAR quad-pol products (PLR), of any release so far: they are out of focus in range.
 - Mosaics that `cuda` formed (`form_cphd` and `process_cphd` of moving beams, `patches.form_mosaic`) and images of
   `form_scansar` made on the GPU with `CUPY_CUDA_PER_THREAD_DEFAULT_STREAM=1`.
 - Pictures by `remap.nrl`, the default, and `remap.log`, and SIDDs and displays made with them, of images that hold a

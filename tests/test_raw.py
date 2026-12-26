@@ -467,6 +467,49 @@ def test_palsar_echo_clipped_at_the_end_of_a_line(tmp_path, palsar):
         echo[:] = kept
 
 
+def test_palsar_quad_pol_states_the_rate_of_another_pulse(tmp_path, monkeypatch):
+    """JAXA's quad-pol products are sent with 14 MHz in 16 us and state the rate of the dual-pol pulse, 14 MHz in 27 us: the replica had
+    8.3 MHz, and the image was out of focus in range. The echoes' own band decides, once for the product: every polarization and
+    any block size get one rate, with a DataWarning. Echoes without that band keep the stated rate, and the warning says so."""
+    import glob
+    from fastsar import raw
+    col = sim.make_collect(res=5.0, scene=300.0, r0=20e3, fc=1.27e9)
+    rng = np.random.default_rng(4)
+    pts, amp = np.c_[rng.uniform(-100, 100, (12, 2)), np.zeros(12)], np.exp(2j * np.pi * rng.uniform(size=12))
+    stated = 14e6 / 27e-6
+    for band in (14e6, stated * 16e-6):
+        d = tmp_path / f'{band / 1e6:.0f}'
+        d.mkdir()
+        sim.write_palsar(str(d), col, pts, amp, lat0, lon0, h0, heading=heading, bandwidth=band, fs=16e6, chirp_duration=16e-6)
+        hh, led = glob.glob(str(d / 'IMG-HH-*'))[0], glob.glob(str(d / 'LED-*'))[0]
+        head = open(hh, 'rb').read(720)
+        lines = np.fromfile(hh, np.uint8)[720:].reshape(int(head[180:186]), -1)
+        lines[:, 412:] = np.clip(np.round(16 + 3 * rng.normal(size=lines[:, 412:].shape)), 0, 31)          # HV: noise alone
+        open(hh.replace('IMG-HH-', 'IMG-HV-'), 'wb').write(head + lines.tobytes())
+        monkeypatch.setattr(raw, 'PALSAR_CHIRP', np.inf, raising=False)
+        right = {p: io.read_palsar(str(d), polarization=p) for p in ('HH', 'HV')}                       # with the rate it was sent with
+        monkeypatch.undo()
+        b = bytearray(open(led, 'rb').read())
+        b[720 + 550:720 + 566] = b'%16s' % f'{stated:.7E}'.encode()
+        open(led, 'wb').write(b)
+        said = '875.0 GHz/s. Images.*out of focus in range' if band == 14e6 else 'do not show that band.*the two disagree'
+        for p, blocks in (('HH', (512, 100)), ('HV', (512,))):
+            for block in blocks:
+                with pytest.warns(fastsar.DataWarning, match='518.5 GHz/s over 16 us, 8.3 MHz, where.*14 MHz.*' + said) as w:
+                    c, m = io.read_palsar(str(d), polarization=p, block=block, meta=True)
+                assert [sum('518.5 GHz/s' in v for v in q) for q in ([str(x.message) for x in w], m['notes'])] == [1, 1]
+                assert c['S'].shape == right[p]['S'].shape and c['fmin'] == pytest.approx(right[p]['fmin'], rel=1e-9)
+                assert np.abs(c['S'] - right[p]['S']).max() < 1e-4 * np.abs(right[p]['S']).max()
+        k, f = c['S'].shape[1] * c['df'], c['fmin'] + (c['S'].shape[1] // 2) * c['df']
+        assert k == pytest.approx(band, rel=0.02) and f == pytest.approx(1.27e9, rel=1e-3)
+    # a product that agrees with itself is not asked, nor one sampled as PALSAR never samples
+    lead = dict(chirp_rate=stated, pulse_length=27e-6, sampling_rate=16e6, scene_id='x')
+    ask = lambda: pytest.fail('the echoes were asked')
+    for change in ({}, dict(chirp_rate=28e6 / 27e-6, sampling_rate=32e6), dict(pulse_length=16e-6, sampling_rate=20e6)):
+        q = dict(lead, **change)
+        assert raw.palsar_chirp(q, ask) == (q['chirp_rate'], None)
+
+
 @pytest.fixture(scope='module')
 def sentinel1(tmp_path_factory):
     """The same scene at 2 m resolution written as a Sentinel-1 Level-0 measurement file look-alike."""

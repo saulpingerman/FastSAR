@@ -11,6 +11,13 @@ for those that Fixed names here. Some results of 1.0.0 need to be made again:
 
 ### Fixed
 
+- ALOS PALSAR quad-pol images were out of focus in range, without a notice. JAXA's quad-pol products are sent with a
+  chirp of 14 MHz in 16 us, but state the rate of the dual-pol chirp, 14 MHz in 27 us, so `io.read_palsar` compressed
+  them with 8.3 MHz: the coherence with JAXA's own image was 0.12 (HH, four blocks of ALPSRP276427130). It is now 0.97
+  there, and 0.94 to 0.97 in the other three channels. Where the stated rate, the pulse length and the sampling rate
+  do not make one of PALSAR's two chirps, the reader asks the echoes, and where they fill that chirp's whole band it
+  takes its rate, with a `DataWarning` that names both. FBS, FBD, WB1 and WB2 products agree with themselves; nothing
+  changes in them by this. Make quad-pol images again.
 - Mosaics on `cuda` (`patches.form_mosaic`, and with it `form_cphd` and `process_cphd` of moving beams) and
   `form_scansar` could give a wrong image without an error where CuPy's current stream is CUDA's per-thread default
   stream (`CUPY_CUDA_PER_THREAD_DEFAULT_STREAM=1`): the threads that prepare patches and map rows read what the

@@ -2240,8 +2240,17 @@ def _palsar_open(path, polarization=None):
         imgs = want
     pol = _default_polarization([k.split('-')[1] for k in imgs])
     lead = raw.palsar_leader(get(members[leds[0]]))
-    data = get(members[next(k for k in imgs if k.split('-')[1] == pol)], whole=False)
+    own = next(k for k in imgs if k.split('-')[1] == pol)
+    data = get(members[own], whole=False)
     hdr = raw.palsar_image_header(bytes(data[:720]))
+
+    def echoes():                                    # the product's first image file, whichever is read: one answer for all of them
+        first = min(k for k in members if k.startswith('IMG-') and k.split('-', 2)[2:] == own.split('-', 2)[2:])
+        if first == own:
+            return data, hdr
+        other = get(members[first], whole=False)
+        return other, raw.palsar_image_header(bytes(other[:720]))
+    lead['chirp_used'], lead['chirp_note'] = raw.palsar_chirp(lead, echoes)
     if hdr['bytes_per_group'] != 2 or hdr['bits_per_sample'] != 8:
         raise ValueError(f"expected 8-bit I and Q samples (2 bytes per pixel), the file has {hdr['bits_per_sample']} bits and "
                          f"{hdr['bytes_per_group']} bytes per pixel")
@@ -2266,6 +2275,7 @@ class _PalsarScene:
 
         from . import raw
         self.path, self.warned, self.tally, self.lock = path, False, {}, threading.Lock()
+        self.told = False                                           # (of a chirp rate that is not the stated one)
         self.lead, self.data, self.hdr, self.pol = _palsar_open(path, polarization)
         self.fields = _palsar_fields(self.data, self.hdr)
         self.scansar = bool(np.ptp(self.fields['scan']) > 0)
@@ -2299,7 +2309,8 @@ def read_palsar(path, *, polarization=None, meta=False, height=None, band_margin
     and IMG- image files, or one IMG- file beside its leader) as read_cphd returns a CPHD: the 8-bit I and Q samples
     of one polarization (default the first co-polarized image file, HH or VV, else the first), DC bias removed, range
     compressed with a linear FM replica
-    built from the leader's chirp rate and pulse length, taken to the frequency domain over the chirp's band
+    built from the leader's chirp rate and pulse length (a quad-pol product states the rate of another pulse: raw.palsar_chirp
+    then takes the one its echoes have, with a DataWarning), taken to the frequency domain over the chirp's band
     (fastsar.raw) and compensated to each pulse's zero-Doppler ground point at mid swath at the given height
     (default the leader's terrain height); the antenna positions interpolated (Hermite) from the leader's
     platform position record at each line's time.
@@ -2334,7 +2345,7 @@ def _read_palsar(scene, meta=False, height=None, band_margin=1.0, block=512, tro
     P, n = hdr['records'], hdr['samples']
     fs, fc = lead['sampling_rate'], C / lead['wavelength']
     T = lead['pulse_length']
-    k = -abs(lead['chirp_rate'])                     # PALSAR's chirp sweeps downward; the leader gives the rate's magnitude
+    k = -lead['chirp_used']                          # PALSAR's chirp sweeps downward; the leader gives the rate's magnitude
     bw = abs(k) * T
     L = int(round(T * fs))
     u = (np.arange(L) - 0.5 * (L - 1)) / fs
@@ -2377,6 +2388,12 @@ def _read_palsar(scene, meta=False, height=None, band_margin=1.0, block=512, tro
         notes.append(f'ScanSAR burst {entry["index"]} of {entry["bursts"]}, beam {entry["beam"]}: lines {lo} to {hi - 1} at '
                      f'{entry["prf"]:.1f} Hz, after {entry["rank"]} lines that echo the previous beam')
     notes.append(notes_time)
+    if lead['chirp_note']:
+        notes.append(lead['chirp_note'])
+        with scene.lock:                                    # once a product, not at every burst form_scansar reads
+            first_time, scene.told = not scene.told, True
+        if first_time:
+            _warnings.warn(lead['chirp_note'], _warnings.DataWarning)
     if np.ptp(fields['prf']) > 1e-3:
         notes.append(f'PRF changes within the scene ({fields["prf"].min():.1f} to {fields["prf"].max():.1f} Hz)')
     tx_pos, tx_vel = orbit(ut)

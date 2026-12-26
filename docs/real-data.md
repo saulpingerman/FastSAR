@@ -542,13 +542,30 @@ away; each pixel's delay puts all of them within 1 cm of a twin look-alike witho
 
 `io.read_palsar` reads a PALSAR level 1.0 product (the CEOS leader and image files JAXA and ASF distribute, as a
 directory, a zip, or an `IMG-` file beside its leader): the 8-bit I and Q samples of one polarization, the DC bias
-of the leader removed, range compressed with a linear FM replica from the leader's chirp rate and pulse length,
+of the leader removed, range compressed with a linear FM replica from the leader's chirp rate and pulse length (but see below
+for quad-pol),
 then the same frequency-domain history, zero-Doppler reference and orbit interpolation as the NISAR reader. Line
 times come from the 1PPS microsecond counter in each line's auxiliary data (the millisecond field alone is 7.5 m
 along track). PALSAR's chirp sweeps downward; the leader gives the rate's magnitude, and the image descriptor
 leaves the pixels-per-line field blank (the count comes from the data bytes per record): both learned from JAXA's
 files, where the look-alike had followed the format description. `form_cphd(directory)` forms a stripmap
-product (FBS, FBD).
+product (FBS, FBD, quad-pol).
+
+Quad-pol products state the wrong chirp rate. PALSAR sent two chirps, 28 MHz sampled at 32 MHz and 14 MHz sampled at 16,
+and the stated rate times the stated pulse length is that band in the FBS, FBD, WB1 and WB2 products looked at, to 4 parts in
+10^8. The quad-pol product (ALPSRP276427130) states the rate of the 27 us pulse, 518.5 GHz/s, in its leader and on every
+line, with its own pulse length, 16 us: 8.3 MHz. Its echoes fill 14 MHz evenly in all four channels, and they compress
+sharpest at 14 MHz over 16 us, 875 GHz/s. Since 1.0.1 the reader takes that rate for such a product, with a `DataWarning`
+that names both: it asks 1,024 lines spread over the product's first image file whether they fill the wider band, once for
+all polarizations, and keeps the stated rate, with a warning, where they do not.
+
+What was checked against JAXA's images: FBS, FBD and quad-pol against level 1.1 SLCs, by coherence block by block
+(below), and FBS and FBD against corner reflectors; WB1 and WB2 against level 1.5 images, the terrain and, for WB1,
+corner reflectors ([ScanSAR](#alos-palsar-scansar)). Quad-pol rests on one scene of 2011, ALPSRP276427130, compared as
+the others were (exact backprojection on the points of JAXA's grid, the range band unweighted): in four blocks of 1024
+by 1024 the coherence is 0.971 to 0.973 in HH, 0.939 to 0.957 in HV, 0.960 to 0.971 in VH and 0.957 to 0.960 in VV, at
+0.8 to 1.7 m in slant range, where 1.0.0 had 0.12 in HH. Along the track JAXA's image lies 15 m from FastSAR's, as in
+the other stripmap modes. No corner reflector was looked at in quad-pol.
 
 Checks of 0.5.0, against JAXA's level 1.1 SLCs and Rosamond's corner reflectors, on an FBD scene
 (ALPSRP237650680, 2010-07-11, ascending) and an FBS scene (ALPSRP170550680, 2009-04-07). JAXA's SLCs are in
