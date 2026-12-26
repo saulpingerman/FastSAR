@@ -39,6 +39,10 @@ for those that Fixed names here.
   samples past a line's stated count was taken for filling and left out. In the scenes checked this touched 1 to 182
   samples in 1 to 75 of some 35,000 pulses in FBD and FBS, 58 dB or more under the signal in quad-pol. Filling is now the run
   of zeros up to the line's end that all lines of the product have, so a read in blocks decides as the whole read does.
+- The resolution that a spotlight's SIDD states (`Resolution` of the collection and of the product, and
+  `out['bandwidth']`) came from the widest offset of the spectrum over the area, up to 5% too fine in range and 7% in
+  azimuth on the 18 spotlights surveyed. It is now that of the band at the center of the aperture, as the SICD states it
+  since 1.0.0. Pixels and pixel spacing do not change.
 
 ## [1.0.0] - 2026-12-26
 

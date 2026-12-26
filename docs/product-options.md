@@ -1676,7 +1676,8 @@ products on the ground plane and on the slant plane ([below](#the-slant-plane-si
 - ExploitationFeatures: azimuth, graze, slope, tilt, squint and Doppler cone angles, the shadow, layover,
   multipath, ground-track and north directions in the pixel frame, and the resolution, all computed
   by the standard's definitions from the SICD metadata of the same product (`sicd_meta(out)`, or the `sicd` argument,
-  which is then stored in the file as well).
+  which is then stored in the file as well). The resolution is a uniform aperture's in the slant plane, 0.886 c / (2 B)
+  in range, from the band at the center of the aperture, as the SICD's.
 - ProductCreation: FastSAR and its version as the processor.
 
 SIDD 3.0 is written by default and 2.0 on request, by FastSAR's own NITF writer. Two NITF header fields differ

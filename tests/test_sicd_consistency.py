@@ -294,6 +294,29 @@ def test_stated_resolution_against_a_point(tmp_path, squint, left):
         assert products.sicd_meta(g)[0].Grid.Row.ImpRespWid / g['impulse_width'][1] > 1.1
 
 
+@pytest.mark.parametrize('squint,left', [(0, False), (20, True), (45, False)])
+@pytest.mark.parametrize('graze,plane,weighting', [(35.0, 'ground', None), (65.0, 'ground', 'taylor'), (65.0, 'slant', None), (65.0, 'slant', 'taylor')])
+def test_sidd_resolution_is_the_apertures(tmp_path, squint, left, graze, plane, weighting):
+    """The resolution a spotlight's SIDD states, of a uniform aperture in the slant plane (SIDD Volume 1): 0.886 c / (2 B) in range and
+    0.886 wavelengths over twice the angle in azimuth, within 1%, whatever the squint. In 1.0.0 it came from the widest offset of the
+    spectrum over the area, up to 7% too fine on real files. The pixels and their spacing are as they were."""
+    p, C = _steep(str(tmp_path / 's.cphd'), squint, left, graze), 299792458.0
+    out = fastsar.process_cphd(p, str(tmp_path / 's.nitf'), product='sidd', plane=plane, weighting=weighting, backend='cpu', autofocus=False)
+    res = out['metadata'].ExploitationFeatures.Collections[0].Information.Resolution
+    (f0, f1), m, (lo, hi) = out['band'], out['meta'], out['pulses']
+    u = out['scp'] - 0.5 * (m['tx'] + m['rcv'])[lo:hi]
+    u /= np.linalg.norm(u, axis=1, keepdims=True)
+    angle = np.arccos(np.clip(u[0] @ u[-1], -1, 1))
+    assert res.Range == pytest.approx(0.8859 * C / (2 * (f1 - f0)), rel=0.01)
+    assert res.Azimuth == pytest.approx(0.8859 * C / (f0 + f1) / angle, rel=0.01)
+    if plane == 'ground':
+        assert out['bandwidth'][1] == pytest.approx(2 * (f1 - f0) / C * (u[len(u) // 2] @ out['e2']), rel=0.01)
+    from fastsar import planes
+    fr, b = planes._frame(out), {k: np.ptp(v) for k, v in planes.support(planes._frame(out), planes._used(out), out['band'],
+                                                                          *planes._slant_axes(planes._frame(out), out['height'])).items()}
+    assert out['spx'] < 0.7 * 0.886 / max(b['k1_mid'], b['k2']) * (1.001 if plane == 'slant' else 2.5)
+
+
 @pytest.mark.parametrize('axes', ['track', 'los'])
 def test_stated_resolution_of_form_cphd(tmp_path, axes):
     """form_cphd states its resolution along the axes its grid has: on track axes under squint the grid is turned from the line of
