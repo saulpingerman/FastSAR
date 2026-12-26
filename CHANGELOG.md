@@ -16,6 +16,10 @@ for those that Fixed names here.
   caller's thread had not yet sent to the device. In a test a quarter of a mosaic came out empty. Such a call now runs on
   a stream of its own that all its threads share. Without that switch nothing changes. This ends a known limit of
   1.0.0.
+- `remap.nrl` (the default remap) and `remap.log`, and so SIDDs, displays and quick looks: one NaN pixel made the whole
+  picture black. On `cuda`, `nrl` counted a NaN amplitude as zero instead, which moved the display values of an image
+  without zeros, and `remap.percentile` of a CuPy array did the same. A NaN pixel is now black itself and enters no
+  statistic, on every backend. Pictures without NaN keep every value. This ends a known limit of 1.0.0.
 
 ## [1.0.0] - 2026-12-26
 

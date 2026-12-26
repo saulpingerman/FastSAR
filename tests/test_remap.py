@@ -160,6 +160,69 @@ def test_devices(ref, device):
         remap.remap(put(x), 'gamma')
 
 
+def _with_nan(x, seed=7):
+    """x with NaN in five pixels and a patch, as the real, the imaginary or both parts and of either sign -> (image, the mask of
+    the pixels that are known)."""
+    x, rng = x.copy(), np.random.default_rng(seed)
+    at = np.array([0, x.size - 1, *rng.integers(1, x.size - 1, 3)])
+    x.ravel()[at] = [complex(np.nan, 1), complex(1, -np.nan), complex(-np.nan, 0), complex(np.nan, np.nan), complex(-np.nan, -np.nan)]
+    x[40:60, -50:] = np.nan
+    return x, ~np.isnan(x)
+
+
+def test_nan_pixels_are_black_and_leave_the_rest(monkeypatch):
+    """A NaN pixel comes out black and enters no statistic: every other pixel has the value it has in the picture of the known
+    pixels alone. (One such pixel made the whole picture of nrl and log black.)"""
+    x, ok = _with_nan(speckle())
+    valid = x != 0                                                                # (a NaN is not zero: the mask lets it in)
+    for name in NAMES:
+        fn = remap.REMAPS[name]
+        for im, step in ((x, 1), (np.abs(x), 1), (np.abs(x)[:, ::2], 2)):         # (a view: the host's NumPy pass)
+            for v in (None, valid[:, ::step]):
+                y, use = fn(im, valid=v), ok[:, ::step] if v is None else ok[:, ::step] & v
+                assert y.dtype == np.uint8 and not y[~use].any(), name
+                assert np.array_equal(y[use], fn(im[use])), name
+                assert y[use].max() > 200, name
+        assert not fn(np.full((4, 5), np.nan, np.float32)).any(), name            # nothing known: black
+        with np.errstate(invalid='ignore'):
+            assert fn(np.complex64(np.nan)) == 0, name
+    monkeypatch.setattr(remap, '_HOST', [None])                                   # without the compiled passes
+    for name in ('nrl', 'log'):
+        y = remap.REMAPS[name](np.abs(x))
+        assert not y[~ok].any() and np.array_equal(y[ok], remap.REMAPS[name](np.abs(x)[ok])), name
+
+
+def test_nan_pixels_on_devices(device):
+    """The same on a CuPy and a JAX array: the host's counts but for values on a rounding boundary."""
+    kind, put = device
+    x, ok = _with_nan(speckle())
+    for name in NAMES:
+        for im in (x, np.abs(x)):
+            for v in (None, x != 0):
+                got = remap.REMAPS[name](put(im), valid=None if v is None else put(v))
+                want = remap.REMAPS[name](im, valid=v)
+                assert _xp.kind(got) == kind and got.dtype == np.uint8 and got.shape == im.shape, name
+                d = np.abs(_xp.host(got).astype(int) - want)
+                assert not _xp.host(got)[~ok].any() and d.max() <= 1 and np.count_nonzero(d) <= 1e-3 * d.size, name
+        assert not _xp.host(remap.REMAPS[name](put(np.full((4, 5), np.nan, np.float32)))).any(), name
+
+
+def test_nan_pixels_through_jax_and_in_blocks(monkeypatch):
+    """The same for a host image whose steps run on JAX's device, and for a JAX image taken in blocks."""
+    jnp = pytest.importorskip('jax.numpy')
+    x, ok = _with_nan(speckle((301, 257)))
+    im = np.abs(x)
+    monkeypatch.setenv('FASTSAR_JAX_BLOCK_MB', '3.6')
+    assert remap._blocked(remap._nrl_u8, jnp.asarray(im), None) is not None
+    for name in NAMES:
+        want = remap.REMAPS[name](im)
+        with remap._via_jax():
+            got = remap.REMAPS[name](im)
+        for y in (got, np.asarray(remap.REMAPS[name](jnp.asarray(im)))):
+            d = np.abs(y.astype(int) - want)
+            assert not y[~ok].any() and d.max() <= 1 and np.count_nonzero(d) <= 1e-3 * d.size, name
+
+
 def test_ranks_from_counts():
     """Order statistics from counts below thresholds (a TPU's search) are the sorted values: neighboring ranks, the
     ends, ties, negative values, infinities and NaN (last), and one value."""
@@ -192,6 +255,18 @@ def test_fastsar_remap_jax_is_checked(monkeypatch):
         remap._jax_statistics()
     monkeypatch.delenv('FASTSAR_REMAP_JAX')
     assert remap._jax_statistics() in ('count', 'histogram')
+
+
+def test_nan_sorts_last_on_devices(device):
+    """The order statistics of values that hold NaN, of either sign, are those of NumPy's sort (a GPU counted a NaN as zero)."""
+    kind, put = device
+    x, _ = _with_nan(speckle((301, 257)))
+    for v in (np.abs(x).ravel(), x.imag.ravel()):
+        n, take = remap._order(put(v), None, amp=False)
+        s = np.sort(v)
+        for lo, hi in ((0, 64), (n // 2, n // 2 + 64), (n - 1100, n)):
+            assert np.array_equal(take((lo, hi))[0], s[lo:hi], equal_nan=True)
+        assert remap.percentile(put(v), 90) == remap.percentile(v, 90)
 
 
 @pytest.mark.parametrize('statistics', ['count', 'histogram'])

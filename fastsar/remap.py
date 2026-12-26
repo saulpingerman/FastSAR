@@ -16,6 +16,9 @@ The toolbox computes its statistics (mean, minimum, maximum, 99th percentile) ov
 zero outside its processed area would pull those statistics down, so each remap takes `valid`, a boolean mask of the
 pixels that enter the statistics; the others come out 0. Without it the result is the toolbox's.
 
+A NaN pixel, one of which nothing is known, comes out 0 and enters no statistic. (The toolbox's nrl and log turn the whole
+picture black for one.)
+
     density        log amplitude between 0.8 and 32 times the mean amplitude, on 30..255 (amplitudetodensity)
     brighter       the same on 60..255
     darker         the same on 0..255
@@ -228,6 +231,18 @@ def _reduce(step, x, valid, *args):
     return sums, *(None if parts[0][j] is None else fn([p[j] for p in parts]) for j, fn in ((1, np.min), (2, np.max)))
 
 
+def _known(x, valid):
+    """The mask `valid` without the pixels that are NaN, where x lives (asked for where a statistic came out NaN)."""
+    xp = _xp.module(x)
+    ok = xp.asarray(~xp.isnan(x))
+    return ok if valid is None else ok & valid.reshape(valid.shape + (1,) * (x.ndim - valid.ndim))
+
+
+def _black(x):
+    """The picture of an image without a single known pixel."""
+    return _xp.module(x).zeros(x.shape, np.uint8)
+
+
 def _count(x, valid):
     return x.size if valid is None else int(_xp.module(valid).count_nonzero(valid))
 
@@ -273,7 +288,7 @@ _CUDA = '''static __device__ unsigned char u8(float d) {
     return d != d ? 0 : (unsigned char)floorf((d < 0.0f ? 0.0f : d > 255.0f ? 255.0f : d) + 0.5f); }
 static __device__ unsigned int key(float a) {
     unsigned int b = __float_as_uint(a);
-    return (b & 0x80000000u) ? ~b : (b | 0x80000000u); }'''
+    return a != a ? 0xffffffffu : (b & 0x80000000u) ? ~b : (b | 0x80000000u); }'''
 
 
 def _cupy_steps():
@@ -315,13 +330,14 @@ def _cupy_steps():
 # ------------------------------------------------------------------------------------------------- order statistics
 
 def _key(xp, a):
-    """uint32 keys of float32 values, in the order of the values (NaN last)."""
+    """uint32 keys of float32 values, in the order of the values (NaN last, by its own test: a GPU's compiler takes the
+    setting of the sign bit for a negation, which gives a NaN other bits, and the key was that of zero)."""
     if xp is np:
         b = a.view(np.uint32)
     else:
         from jax import lax
         b = lax.bitcast_convert_type(a, xp.uint32)
-    return xp.where(b >> 31 != 0, ~b, b | xp.uint32(1 << 31))
+    return xp.where(xp.isnan(a), xp.uint32(0xffffffff), xp.where(b >> 31 != 0, ~b, b | xp.uint32(1 << 31)))
 
 
 def _hist_jax(xp, amp, x, valid, lut):
@@ -680,6 +696,12 @@ def log(x, valid=None, span_db=50.0):
     if n == 0:
         raise ValueError('log remap of no pixels')
     (s,), amin, _ = _reduce(_log_parts, x, valid)
+    if np.isnan(s):                                                # a NaN pixel: black, and no part of the statistics
+        valid = _known(x, valid)
+        n = _count(x, valid)
+        if n == 0:
+            return _black(x)
+        (s,), amin, _ = _reduce(_log_parts, x, valid)
     mean = f(s / n)
     # the least scaled amplitude: scaling keeps the order, and one infinite pixel makes it NaN (inf / inf)
     off = max(f(1) - (f(10) * amin / mean if np.isfinite(mean) else f(np.nan)), f(0))
@@ -707,8 +729,13 @@ def nrl(x, a=1.0, c=220.0, valid=None):
         raise ValueError('nrl remap of no pixels')
     t, lo, hi = _window(n, 99, 32)
     (amin,), s, (amax,) = take((0, 1), (lo, hi), (n - 1, n))
-    if np.isnan(amax):                                             # a NaN pixel: the minimum is NaN as well
-        amin = amax
+    if np.isnan(amin) or np.isnan(amax):                           # a NaN pixel: black, and no part of the statistics
+        valid = _known(x, valid)
+        n, take = _order(x, valid)
+        if n == 0:
+            return _black(x)
+        t, lo, hi = _window(n, 99, 32)
+        (amin,), s, (amax,) = take((0, 1), (lo, hi), (n - 1, n))
     thr = f(a) * (amin if n == 1 else _spline(s, lo, t, f))
     knee = thr - amin
     with np.errstate(divide='ignore', invalid='ignore'):

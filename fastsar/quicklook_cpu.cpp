@@ -416,7 +416,7 @@ extern "C" void ql_hist(const float* x, long n, const unsigned char* valid, cons
       uint32_t u;
       std::memcpy(&u, x + i, 4);
       u &= top;
-      u = (u & 0x80000000u) ? ~u : (u | 0x80000000u);
+      u = (u & 0x7fffffffu) > 0x7f800000u ? 0xffffffffu : (u & 0x80000000u) ? ~u : (u | 0x80000000u);
       if (!lut) ++c[u >> 16];
       else { const int s = lut[u >> 16]; if (s >= 0) ++c[(long)s * 65536 + (u & 0xffffu)]; }
     }
