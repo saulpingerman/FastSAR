@@ -287,7 +287,7 @@ _CUDA = '''static __device__ unsigned char u8(float d) {
     return d != d ? 0 : (unsigned char)floorf((d < 0.0f ? 0.0f : d > 255.0f ? 255.0f : d) + 0.5f); }
 static __device__ unsigned int key(float a) {
     unsigned int b = __float_as_uint(a);
-    return a != a ? 0xffffffffu : (b & 0x80000000u) ? ~b : (b | 0x80000000u); }'''
+    return (b & 0x7fffffffu) > 0x7f800000u ? 0xffffffffu : (b & 0x80000000u) ? ~b : (b | 0x80000000u); }'''
 
 
 def _cupy_steps():

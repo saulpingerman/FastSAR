@@ -278,6 +278,18 @@ def test_infinite_pixels_are_white_and_leave_the_rest(device):
         assert _xp.host(fn(put(np.array([[np.inf, np.nan]], np.float32)))).tolist() == [[255, 0]] == fn(np.array([[np.inf, np.nan]])).tolist(), name
 
 
+def test_percentile_of_subnormal_values(device):
+    """Values too small for a normal float32 (under 1.2e-38) have the percentile of the same values on the host. (A comparison of
+    floats on the GPU takes them for zero.)"""
+    kind, put = device
+    v = (np.abs(speckle((301, 257))).ravel() * np.float32(1e-30)) * np.float32(1e-9)
+    assert 0 < np.median(v) < 1.2e-38
+    if kind == 'cupy':
+        assert remap.percentile(put(v), 90) == remap.percentile(v, 90) > 0
+    n, take = remap._order(put(v), None, amp=False)
+    assert np.array_equal(take((n // 2, n // 2 + 64))[0], np.sort(v)[n // 2:n // 2 + 64])
+
+
 def test_nan_sorts_last_on_devices(device):
     """The order statistics of values that hold NaN, of either sign, are those of NumPy's sort (a GPU counted a NaN as zero)."""
     kind, put = device
