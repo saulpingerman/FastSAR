@@ -488,6 +488,15 @@ def _form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spa
     # spacing
     if gl is not None:
         spx, spy = gl['spx'], gl['spy']
+        # the band on the grid's axes: its extents along the ground range and the azimuth of the middle pulse's look, projected
+        los = (center - ant[P // 2]) if spot else (srp[P // 2] - ant[P // 2])
+        los = los - (los @ up) * up
+        los /= np.linalg.norm(los)
+        azi, baz, brg = np.cross(los, up), 1 / ares, 2 * bwid * np.cos(graze) / C
+        need = tuple(1 / (abs(e @ azi) * baz + abs(e @ los) * brg) for e in (e1, e2))
+        if (spx > 1.0001 * need[0] or spy > 1.0001 * need[1]) and not any('the image is aliased' in n for n in notes):
+            notes.append(f"the grid's spacing {spx:.3f} x {spy:.3f} m is coarser than the band of the data allows on its axes "
+                         f'({need[0]:.3f} x {need[1]:.3f} m): the image is aliased')
     elif plan.get('spacing') is not None:
         spx, spy = (float(v) for v in plan['spacing'])
     elif spacing is not None:

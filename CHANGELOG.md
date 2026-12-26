@@ -57,6 +57,8 @@ for those that Fixed names here.
   out (`stack.coherence`, `stack.interferogram`), and while a quick look with `backend='auto'` starts a TPU or a GPU.
 - `process_stack` warns, with a `FastSARWarning`, where the output's name ends in another format's suffix. It writes a SIDD
   under `.tif` and a GeoTIFF under `.nitf` as before.
+- `form_cphd(grid=)` with a spacing coarser than the band allows on the grid's axes says so in a note, as
+  `form_cphd(spacing=)` does.
 
 ## [1.0.0] - 2026-12-26
 

@@ -183,6 +183,26 @@ def test_a_coarse_spacing_is_noted(spot):
     assert not aliased(spacing=0.45) and not aliased() and all(0.45 * b < 1 for b in out['bandwidth'])
 
 
+def test_a_coarse_grid_is_noted(spot, tmp_path):
+    """form_cphd(grid=) says it too, by the band on the grid's own axes: the longer of the two on a grid turned by a quarter, the diagonal
+    on one turned by 45 degrees. Once: process_cphd(grid=) had its own words."""
+    out = fastsar.form_cphd(spot.path, backend='cpu')
+    los = out['center'] - 0.5 * (out['meta']['tx'] + out['meta']['rcv'])[sum(out['pulses']) // 2]
+    R, (east, north, _) = np.asarray(out['meta']['R']), sim.enu_axes(LAT, LON)
+    away = float(np.degrees(np.arctan2(los @ R @ east, los @ R @ north)))
+    az, rg = out['bandwidth']                                                         # along the track, and away from the radar
+    turned = (abs(az) + abs(rg)) / np.sqrt(2)
+    for angle, b1, b2 in ((0.0, az, rg), (90.0, rg, az), (45.0, turned, turned)):
+        for sp, coarse in (((0.97 / b1, 0.97 / b2), False), ((1.05 / b1, 0.97 / b2), True), ((0.97 / b1, 1.05 / b2), True)):
+            grid = stack.ground_grid((LAT, LON, H0), 30.0, sp, azimuth=away + angle)
+            notes = [n for n in fastsar.form_cphd(spot.path, grid=grid, backend='cpu')['notes'] if 'the image is aliased' in n]
+            assert len(notes) == coarse, (angle, sp, notes)
+            if notes:
+                assert notes[0].startswith("the grid's spacing") and 'coarser than the band of the data allows on its axes' in notes[0]
+    twice = fastsar.process_cphd(spot.path, grid=stack.ground_grid((LAT, LON, H0), 30.0, 0.9, azimuth=away), backend='cpu')['notes']
+    assert sum('the image is aliased' in n for n in twice) == 1
+
+
 def test_swallowed_errors_are_named(spot, tmp_path, monkeypatch):
     """Four clauses that took any error for the one they were written for now say what it was, in the notes; the calls work as before."""
     import sys
