@@ -6,7 +6,8 @@ was published on PyPI.
 ## [1.0.1] - unreleased
 
 A patch release: it fixes defects, and adds and removes nothing public. The [known limits](#known-limits) of 1.0.0 stand but
-for those that Fixed names here.
+for those that Fixed names here. Some results of 1.0.0 need to be made again:
+[the list](docs/migrating.md#from-100-to-101).
 
 ### Fixed
 
@@ -36,17 +37,24 @@ for those that Fixed names here.
   stripmap in float32, -64 dB in float16). `ImageFormer` does so as well where the first level's window does not fit and
   no range gate may cut it (an `aperture_weight`, or `range_gate=False`). `backend='cuda'` raises as before.
 - ALOS PALSAR stripmaps: an echo that both channels clip at the bottom of their scale (I = Q = 0) in the first 8 to 16
-  samples past a line's stated count was taken for filling and left out. In the scenes checked this touched 1 to 182
-  samples in 1 to 75 of some 35,000 pulses in FBD and FBS, 58 dB or more under the signal in quad-pol. Filling is now the run
-  of zeros up to the line's end that all lines of the product have, so a read in blocks decides as the whole read does.
+  samples past a line's stated count was taken for filling and left out, up to 366 samples in 88 of some 35,000 pulses
+  of the scenes counted (FBS HH; FBD HV 259 in 81, FBD HH 146 in 38), and in quad-pol such samples 58 dB or more under
+  the signal. Filling is now the run of zeros up to the line's end that all lines of the product have, so a read in
+  blocks decides as the whole read does.
 - The resolution that a spotlight's SIDD states (`Resolution` of the collection and of the product, and
   `out['bandwidth']`) came from the widest offset of the spectrum over the area, up to 5% too fine in range and 7% in
-  azimuth on the 18 spotlights surveyed. It is now that of the band at the center of the aperture, as the SICD states it
-  since 1.0.0. Pixels and pixel spacing do not change.
+  azimuth on the 18 spotlights surveyed; a ground SIDD of the whole aperture (`spacing=` or `sicd=`) of a steep,
+  squinted spotlight stated its azimuth too coarse, 1.36 times on a real one. It is now that of the slant image the
+  SIDD is detected from, on both axes and planes: the band at the center of the aperture, as the SICD states it since
+  1.0.0. Pixels and pixel spacing do not change.
 - `process_stack` planned the common support of a pair on the whole band of its files where
   `reader_options=dict(samples=...)` reads a part of it. In a simulated pair at grazing angles 0.6 degrees apart, the
-  middle half of the band came out at a coherence of 0.57 where the noise allows 0.94; it now reaches 0.95. A
-  `channel` or `ref_freq` in `reader_options` counts in the plan too.
+  middle half of the band came out at a coherence of 0.57 where the noise allows 0.94; it now reaches 0.95. The pulses
+  are now cut to the support of the band that is read as well, so the ground resolution is coarser, a window holds
+  fewer independent samples, and the coherence and its floor are both higher: on a pair of Umbra spotlights read at
+  half their band, 1.45 m instead of 0.67, 2.8 samples in the default window instead of 6.6, a median of 0.57 over a
+  floor of 0.54 instead of 0.38 over 0.34. Form such pairs again, with a larger `window`. A `channel` or `ref_freq` in
+  `reader_options` counts in the plan too.
 - `stack.mean`, and so `process_stack`, left the documented `looks_single`, `looks_by_n`, `looks_ideal`,
   `looks_independent` and `brightness_spread_db` out of its result where it cannot measure the looks. They are there,
   None, and a note says why. `stack.common_support` of two collections without one left out `azimuth_needed_deg`, `rho` and
@@ -57,8 +65,9 @@ for those that Fixed names here.
   out (`stack.coherence`, `stack.interferogram`), and while a quick look with `backend='auto'` starts a TPU or a GPU.
 - `process_stack` warns, with a `FastSARWarning`, where the output's name ends in another format's suffix. It writes a SIDD
   under `.tif` and a GeoTIFF under `.nitf` as before.
-- `form_cphd(grid=)` with a spacing coarser than the band allows on the grid's axes says so in a note, as
-  `form_cphd(spacing=)` does.
+- `form_cphd(grid=)` says in a note, as `form_cphd(spacing=)` does, where the grid's spacing folds part of the spectrum,
+  with the spacing that would hold it on the grid's own axes: for a spotlight at any squint, for a moving beam within 3
+  degrees of broadside.
 - Autofocus and remaps in one thread, while `process_cphd(backend='jax')` in another passes an image through a device too
   small for it, went through that device as well: images on the host differed by rounding, and a CuPy image ended with a
   `TypeError`. Each thread's calls are now its own.

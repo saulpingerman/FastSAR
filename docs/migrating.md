@@ -1,5 +1,24 @@
 # Migrating
 
+## From 1.0.0 to 1.0.1
+
+No call changes. Make these results of 1.0.0 again, or read them anew:
+
+- Mosaics that `cuda` formed (`form_cphd` and `process_cphd` of moving beams, `patches.form_mosaic`) and images of
+  `form_scansar` made on the GPU with `CUPY_CUDA_PER_THREAD_DEFAULT_STREAM=1`.
+- Pictures by `remap.nrl`, the default, and `remap.log`, and SIDDs and displays made with them, of images that hold a
+  NaN or an infinite pixel. FastSAR's complex images hold none; the maps of `form_scansar` and
+  `products.geocode_image` do, where nothing was seen.
+- Images of `backproject` at points some of which have a NaN height, on `jax` and on `cuda`, and on every backend with
+  `beam=`; and those with voids coded as a number (-9999) at frequencies under 700 MHz.
+- The resolution stated in SIDDs of spotlights. The pixels hold; write the files again.
+- Coherence, change and interferograms of pairs that `process_stack` formed with `reader_options=dict(samples=...)`:
+  form them again with a larger `window`, since the ground resolution is now coarser and the coherence and its floor
+  are both higher ([changelog](../CHANGELOG.md)).
+
+The rest of the [changelog](../CHANGELOG.md) for 1.0.1 changes no result, or only the last digits of a few samples of
+ALOS PALSAR stripmaps.
+
 ## From 0.5 to 1.0
 
 1.0.0 removes every call that 0.5.0 deprecated and refuses some that 0.5.0 took for something else ([calls to

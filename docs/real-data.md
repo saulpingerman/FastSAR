@@ -613,7 +613,7 @@ the end of every line. Images change by it only at the far edge: over most of th
 signal, but in the last 500 m of slant range it came up to the signal or, over dark ground, 3 to 5 dB over it, a bright
 strip along the edge. It is now left out. The reader takes for it the run of zeros up to the line's end that all lines of the
 product have (34 samples in FBD, 24 in FBS, none in quad-pol). An echo that clips to I = Q = 0 in both channels stays
-echo; 1.0.0 left it out past the count, in up to 75 of 35,000 pulses of the scenes checked.
+echo; 1.0.0 left it out past the count, in up to 88 of some 35,000 pulses of the scenes checked.
 
 The small difference between 1.0 and 0.5.0 (0.005 in HH) comes from where the image falls on JAXA's grid, not from its
 focus. 1.0 places the first sample 0.33 m farther than the whole meters the file states (the data window's position,
