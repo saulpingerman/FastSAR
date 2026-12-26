@@ -590,6 +590,28 @@ def test_common_support_counts_the_pulses_read(pairs, tmp_path):
     assert abs(med[1] - med[0]) < 0.004
 
 
+def test_common_support_of_the_samples_read(pairs):
+    """reader_options=dict(samples=) reads a part of the band: the support of a pair is that part's, on the ground. It was planned on
+    the whole band, and the two images then held one interval of frequencies, not of ground wavenumbers: at grazing angles 0.6
+    degrees apart the coherence of the middle half of the band fell from 0.94 to 0.6."""
+    K = io.read_cphd(pairs.gr[0])['S'].shape[1]
+    part = (K // 4, 3 * K // 4)
+    kw = dict(product='coherence', grid=pairs.grid, backend='cpu', window=15)     # (half a band leaves fewer looks in a window)
+    r = fastsar.process_stack(pairs.gr, reader_options=dict(samples=part), **kw)
+    got = float(np.median(r['image'][24:-24, 24:-24]))
+    g = [stack._geometry(p, samples=part) for p in pairs.gr]
+    for p, q in zip(pairs.gr, g):
+        col = io.read_cphd(p, samples=part)
+        assert np.allclose(q['band'], (col['fmin'], col['fmin'] + (part[1] - part[0] - 1) * col['df']), rtol=1e-9)
+    print(f"the middle half of the band: coherence {got:.3f} (true {pairs.true:.3f}), overlap {np.round(r['support']['overlap_range'], 3)}")
+    assert abs(got - pairs.true) < 0.03 and r['support']['trimmed']
+    assert r['support']['overlap_range'] == stack.common_support(*g, pairs.grid['center'])['overlap_range']
+    whole = fastsar.process_stack(pairs.gr, reader_options=dict(samples=(0, K)), **kw)                # every sample named: as without
+    np.testing.assert_allclose(whole['image'], fastsar.process_stack(pairs.gr, **kw)['image'], atol=1e-5)
+    named = fastsar.process_stack(pairs.gr, reader_options=dict(channel='VV'), **kw)
+    assert np.array_equal(named['image'], fastsar.process_stack(pairs.gr, channel='VV', **kw)['image'])
+
+
 def test_a_pair_never_loses_its_support_in_silence(pairs, tmp_path, monkeypatch):
     """The channel of a pair by its name is the channel by its index, common support included: 0.5 took the name's failure in the
     planning for a file that is not a CPHD, and with a grid given formed each collection alone. A file whose parameters
@@ -605,7 +627,7 @@ def test_a_pair_never_loses_its_support_in_silence(pairs, tmp_path, monkeypatch)
     def broken(*a, **k):
         raise RuntimeError('unreadable parameters')
     with monkeypatch.context() as m:
-        m.setattr(stack, 'geometry', broken)
+        m.setattr(stack, '_geometry', broken)
         with pytest.raises(RuntimeError, match='unreadable'):
             fastsar.process_stack(pairs.az, **kw)
     raw = []

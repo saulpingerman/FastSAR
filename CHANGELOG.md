@@ -43,6 +43,10 @@ for those that Fixed names here.
   `out['bandwidth']`) came from the widest offset of the spectrum over the area, up to 5% too fine in range and 7% in
   azimuth on the 18 spotlights surveyed. It is now that of the band at the center of the aperture, as the SICD states it
   since 1.0.0. Pixels and pixel spacing do not change.
+- `process_stack` planned the common support of a pair on the whole band of its files where
+  `reader_options=dict(samples=...)` reads a part of it. In a simulated pair at grazing angles 0.6 degrees apart, the
+  middle half of the band came out at a coherence of 0.57 where the noise allows 0.94; it now reaches 0.95. A
+  `channel` or `ref_freq` in `reader_options` counts in the plan too.
 
 ## [1.0.0] - 2026-12-26
 

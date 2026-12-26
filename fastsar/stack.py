@@ -248,6 +248,12 @@ def geometry(source, channel=0, *, pulses=None):
     mid-aperture scene reference point, ECEF), srp_pulses [P, 3] (every pulse's), moving (whether it moves with the
     beam, by form_cphd's rule: more than a range resolution), band (first, last frequency, Hz), times [P] (transmit, s
     from the start), start (the collection start as the file gives it), name, collector, path)."""
+    return _geometry(source, channel, pulses)
+
+
+def _geometry(source, channel=0, pulses=None, samples=None, ref_freq=None):
+    """geometry's work. samples, ref_freq: read_cphd's, of a file (process_stack's reader_options): the band is then that of the
+    samples read."""
     if isinstance(source, dict):
         m = source['meta']
         ant = 0.5 * (np.asarray(m['tx'], np.float64) + np.asarray(m['rcv'], np.float64))
@@ -273,11 +279,21 @@ def geometry(source, channel=0, *, pulses=None):
         f0, fs = io.band_over_samples(f0, fs, np.asarray(vb['FX1'], np.float64), np.asarray(vb['FX2'], np.float64), K,
                                       getattr(coll_, 'CollectorName', None),
                                       lambda: io._mean_power(r, channel, K, 0, len(tx)))[:2]
-        part = io._band_part(r, channel, K)                      # the samples the reader takes, on the grid it takes
+        # the samples the reader takes, on the grid it takes
+        part = io._band_part(r, channel, K) if samples is None else None
+        if part is not None or samples is not None:
+            power = None if part is None else part['power']
+            if samples is not None and io._selection(samples, K, 'samples') == (0, K):        # (measured where whole rows are read)
+                power = io._mean_power(r, channel, K, 0, len(tx))
+                power = None if power is None else np.sqrt(power)[None]
+            f0 = io.band_on_grid(f0, fs, np.asarray(vb['FX1'], np.float64), np.asarray(vb['FX2'], np.float64), K, power)[0]
         if part is not None:
-            f0 = io.band_on_grid(f0, fs, np.asarray(vb['FX1'], np.float64), np.asarray(vb['FX2'], np.float64), K,
-                                 part['power'])[0]
-            f0, K = f0 + part['samples'][0] * fs, part['samples'][1] - part['samples'][0]
+            samples = part['samples']
+    if v03 and int(getattr(m.Global, 'RefFreqIndex', 0) or 0):
+        f0 = f0 + float(ref_freq or 0.0)
+    if samples is not None:
+        k0, k1 = io._selection(samples, K, 'samples')
+        f0, K = f0 + k0 * fs, k1 - k0
     t = np.asarray(vb['TxTime'], np.float64)
     good = np.isfinite(np.concatenate([tx, rcv, srp], 1)).all(1)
     (lo, hi), rows = io._rows_read(r, m, arrays, channel, v03, tg, t, good, pulses)
@@ -2096,7 +2112,9 @@ def process_stack(cphds, output=None, *, product='mean', grid=None, reference=0,
     if grid is None or product != 'mean':
         raw = next((f'{p} is {kind}' for p, (reader, kind) in zip(paths, map(io._reader_of, paths)) if reader is not io.read_cphd), None)
         if raw is None:
-            geos = [geometry(p, channel, pulses=(reader_options or {}).get('pulses')) for p in paths]
+            opt = {k: v for k, v in dict(dict(channel=channel), **(reader_options or {})).items()
+                   if k in ('channel', 'pulses', 'samples', 'ref_freq')}                           # what the reader is told
+            geos = [_geometry(p, **dict(opt, samples=None)) for p in paths]
         elif grid is None:
             raise ValueError(f'the default grid is planned from the per-pulse parameters of CPHD files, and {raw}: give grid= '
                              '(fastsar.stack.ground_grid)')
@@ -2117,6 +2135,8 @@ def process_stack(cphds, output=None, *, product='mean', grid=None, reference=0,
                      'as it would be alone, and what one has alone lowers the coherence')
         _warnings.warn('process_stack: ' + notes[-1])
     if product != 'mean' and geos is not None:                       # the pair on its common support
+        if opt.get('samples') is not None:                           # a part of the band is read: the support is that part's
+            geos = [_geometry(p, **opt) for p in paths]
         cs = common_support(geos[order[0]], geos[order[1]], g['center'])
         bl = baseline(geos[order[0]], geos[order[1]], g['center'])
         support = {k: v for k, v in cs.items() if k != 'bands'}
