@@ -2118,10 +2118,11 @@ def process_stack(cphds, output=None, *, product='mean', grid=None, reference=0,
     t_start = time.perf_counter()
     timing = dict(read=0.0, form=0.0, register=0.0, combine=0.0, write=0.0)
     notes = []
-    ext = '' if output is None else os.path.splitext(os.fspath(output))[1].lower()
+    named = os.fspath(output) if isinstance(output, (str, os.PathLike)) else ''        # (an open file has no name to go by)
+    ext = os.path.splitext(named)[1].lower()
     nitf = product in ('mean', 'coherent_sum')
     if ext in (('.tif', '.tiff', '.png', '.jpg', '.jpeg') if nitf else ('.nitf', '.ntf', '.png', '.jpg', '.jpeg')):
-        notes.append(f"output {os.fspath(output)!r}: product={product!r} is written as {'a SIDD, a NITF file' if nitf else 'a GeoTIFF'}, "
+        notes.append(f"output {named!r}: product={product!r} is written as {'a SIDD, a NITF file' if nitf else 'a GeoTIFF'}, "
                      f"whatever the name; call it {'.nitf' if nitf else '.tif'}")
         _warnings.warn('process_stack: ' + notes[-1])
     # what is planned from the per-pulse parameters of CPHD files: the default grid, and a pair's common support

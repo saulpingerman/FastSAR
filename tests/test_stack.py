@@ -957,6 +957,21 @@ def test_an_output_named_for_another_kind_warns(scene, tmp_path):
         assert open(tmp_path / right, 'rb').read(4).startswith(magic) and not any('is written as' in n for n in r['notes'])
 
 
+@pytest.mark.parametrize('b', ['cpu', pytest.param('cuda', marks=pytest.mark.cuda)])
+def test_an_open_file_as_the_output(scene, tmp_path, b):
+    """process_stack writes a GeoTIFF into an open file or a buffer, which has no name to check, as into a path (str, bytes or Path)."""
+    pytest.importorskip('rasterio')
+    import io as _io
+    kw = dict(grid=stack.ground_grid((LAT, LON, H0), 40.0, 0.5, azimuth=120.0), backend=b, register=None, product='coherence')
+    path = tmp_path / 'c.tif'
+    fastsar.process_stack(scene.paths[:2], path, **kw)
+    ref, buf = path.read_bytes(), _io.BytesIO()
+    fastsar.process_stack(scene.paths[:2], buf, **kw)
+    with open(tmp_path / 'open', 'w+b') as f:
+        fastsar.process_stack(scene.paths[:2], f, **kw)
+    assert ref[:3] == b'II*' and len(ref) == len(buf.getvalue()) == (tmp_path / 'open').stat().st_size
+
+
 def test_register_coherent(clutter):
     """A displacement of a tenth of a pixel, found on the complex images."""
     a, b = clutter[0], clutter[1]
