@@ -13,7 +13,7 @@ import threading
 
 import numpy as np
 
-__all__ = ['kind', 'module', 'fft', 'host', 'device', 'jax_block', 'jax_budget', 'jax_cache', 'cuda_budget', 'cuda_block', 'one_stream', 'Switch']
+__all__ = ['kind', 'module', 'fft', 'host', 'device', 'jax_block', 'jax_budget', 'jax_cache', 'cuda_budget', 'cuda_block', 'joined', 'one_stream', 'Switch']
 
 
 class Switch(threading.local):
@@ -100,6 +100,26 @@ def jax_budget():
         return env
     st = _jax_stats()
     return int(0.9 * (st['bytes_limit'] - st.get('bytes_in_use', 0))) if st.get('bytes_limit') else None
+
+
+JOIN = 64         # the most blocks that one program joins along a second axis (joined)
+
+
+def joined(parts, axis):
+    """The blocks `parts`, a list of JAX arrays that differ in their length along `axis` alone, side by side as one array; the list
+    may be emptied. Along another axis than the first JOIN at a time: XLA's compiler for processors, on two cores or more, takes a
+    time that grows as the cube of the number of complex blocks one program joins there (JAX 0.11.2: 0.04 s for 64, 3 s for
+    128, 37 s for 290)."""
+    import jax.numpy as jnp
+    while axis and len(parts) > JOIN:
+        got = []
+        while parts:
+            some = parts[:JOIN]
+            del parts[:JOIN]
+            got.append(some[0] if len(some) == 1 else jnp.concatenate(some, axis))
+            del some
+        parts = got
+    return parts[0] if len(parts) == 1 else jnp.concatenate(parts, axis)
 
 
 _CACHE = []

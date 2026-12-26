@@ -866,7 +866,7 @@ def _strips_jax(img, st, B, pad, win, V, coef):
     del block
     if ny % w and len(parts) > 1:
         parts[-1] = parts[-1][:, w - ny % w:]
-    return parts[0] if len(parts) == 1 else jnp.concatenate(parts, axis=1)
+    return _xp.joined(parts, 1)
 
 
 def autofocus(img, mode='quadratic', *, band=None, footprint=None, block=None, overlap=0.5, guard=True,

@@ -441,6 +441,39 @@ def test_small_gpu_gives_the_same_images(need, monkeypatch):
         planes.to_slant(planes.deramp(dict(base, image=cp.asarray(img))), (0.45, 0.25))
 
 
+def test_jax_joins_few_blocks_at_a_time(need, monkeypatch):
+    """With little device memory an image's columns come in blocks of a few, and one program joined them all: JAX's compiler for a processor
+    of two cores or more took 37 s over the 290 of the test below (0.02 s for 32), in which a suite once stood for ten minutes. At
+    most 64 are joined at a time, and the image is that of the same blocks written to the host, bit for bit."""
+    jnp = need('jax.numpy')
+    from fastsar import _xp, autofocus, moving
+    join, most = jnp.concatenate, []
+
+    def concatenate(parts, axis=0, **kw):
+        if axis:
+            most.append(len(parts))
+            assert len(parts) <= 64, 'too many blocks for one program'
+        return join(parts, axis, **kw)
+    monkeypatch.setattr(jnp, 'concatenate', concatenate)
+    monkeypatch.setenv('FASTSAR_RESAMPLE_JAX', 'blocks')
+    monkeypatch.setenv('FASTSAR_JAX_BLOCK_MB', '2')
+    rng = np.random.default_rng(3)
+    img = (rng.normal(size=(330, 290)) + 1j * rng.normal(size=(330, 290))).astype(np.complex64)
+    o = planes.deramp(dict(_product(330, 290, 0.5, 0.35, 10e3, 0.0, 20.0), image=jnp.asarray(img)))
+    a, b = (planes._to_slant(dict(o), (0.45, 0.25), margin=10, _jax=dict(mid=k, out=k))['image'] for k in ('device', 'host'))
+    assert _xp.kind(a) == 'jax' and _xp.kind(b) == 'numpy' and np.array_equal(np.asarray(a), b)
+    # the azimuth corrections, a column at a time
+    monkeypatch.setenv('FASTSAR_JAX_BLOCK_MB', '0.02')
+    img, phi = img[:64, :200], np.linspace(0.0, 2.0, 64)
+    st, coef = np.array([0, 20]), rng.normal(size=(2, 200)).astype(np.float32)
+    strips = (st, 40, 4, np.ones((2, 40), np.float32), np.linspace(-1.0, 1.0, 48).astype(np.float32), coef)
+    with autofocus._via_jax():
+        b = autofocus._apply(img, phi)
+    assert np.array_equal(np.asarray(autofocus._apply(jnp.asarray(img), phi)), b)
+    assert np.array_equal(np.asarray(moving._strips_jax(jnp.asarray(img), *strips)), moving._strips_jax(img, *strips))
+    assert len(most) > 6 and max(most) == 64
+
+
 @pytest.mark.parametrize('path', ['gather', 'blocks'])
 def test_jax_images_on_the_host(path, need, monkeypatch):
     """deramp, to_slant and to_ground through JAX's device for images on the host (process_cphd's placement when

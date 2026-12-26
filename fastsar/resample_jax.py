@@ -373,8 +373,8 @@ def _joined(parts, L, nb, axis=0):
     if L % nb:
         cut = [slice(None)] * parts[-1].ndim
         cut[axis] = slice(nb - L % nb, None)
-        parts = parts[:-1] + [parts[-1][tuple(cut)]]
-    return jnp.concatenate(parts, axis)
+        parts[-1] = parts[-1][tuple(cut)]
+    return _xp.joined(parts, axis)
 
 
 def _starts(L, nb):

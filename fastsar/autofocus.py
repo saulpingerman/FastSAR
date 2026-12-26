@@ -516,12 +516,11 @@ def _apply(img, phi, q=None):
         _xp.to_host(out, (slice(None), slice(last[0], last[0] + w)), last[1])
         return out
     if k == 'jax':
-        import jax.numpy as jnp
         f, w, block = _jit('fixed'), _jax_width(nx, ny), _columns(img)
         parts = [f(block(j, w), q) for j in range(0, ny - w + 1, w)]
         if ny % w:
             parts.append(f(block(ny - w, w), q)[:, w - ny % w:])
-        return parts[0] if len(parts) == 1 else jnp.concatenate(parts, axis=1)
+        return _xp.joined(parts, 1)
     if k == 'cupy':
         import cupy as cp
         import cupyx.scipy.fft as cf
