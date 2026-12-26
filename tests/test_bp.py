@@ -254,6 +254,22 @@ def test_points_without_a_height(b, shape, beam):
     assert np.isnan(fastsar.backproject(S, ant, f0, df, pts[:3] * np.nan, **kw)).all()
 
 
+@pytest.mark.parametrize('b', BACKENDS)
+def test_a_jump_along_the_ground_at_the_center(b):
+    """Two parts of a scene 3 km apart in one grid that meet at its center column or row, where the shape of the blocks is measured: the
+    jump is no void, and the blocks end at it. (Taken for one, they ran across it, and the image was off by -34 dB at 1.27 GHz.)"""
+    S, ant, f0, df, pts = _hills(1.27e9, 85)
+    for axis in (0, 1):
+        q = pts[:71] if axis else pts[:, :71]
+        q = q.copy()
+        half = [slice(None), slice(None)]
+        half[axis] = slice(q.shape[axis] // 2 + 1, None)
+        q[tuple(half) + (1,)] += 3000.0
+        ref = fastsar.backproject(S, ant, f0, df, q, backend='cpu')
+        got = fastsar.backproject(S, ant, f0, df, q, backend=b)
+        assert np.abs(got - ref).max() < 1e-3 * np.abs(ref).max(), axis
+
+
 @pytest.mark.parametrize('shape', ['grid', 'list'])
 @pytest.mark.parametrize('b', BACKENDS)
 def test_voids_leave_their_neighbors(b, shape):

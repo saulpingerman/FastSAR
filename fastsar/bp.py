@@ -53,8 +53,8 @@ def _order(points, reach=None):
         # tiles of a by b = 256 points, the shape whose longer side in metres is the shortest at the grid's center
         c0, c1 = n0 // 2, n1 // 2
         with np.errstate(invalid='ignore'):                             # (between two infinite heights)
-            s0 = _usual(np.linalg.norm(points[min(c0 + 1, n0 - 1), c1] - points[min(c0, n0 - 2), c1]), points)
-            s1 = _usual(np.linalg.norm(points[c0, min(c1 + 1, n1 - 1)] - points[c0, min(c1, n1 - 2)]), points.swapaxes(0, 1))
+            s0 = _spacing(points[min(c0 + 1, n0 - 1), c1] - points[min(c0, n0 - 2), c1], points)
+            s1 = _spacing(points[c0, min(c1 + 1, n1 - 1)] - points[c0, min(c1, n1 - 2)], points.swapaxes(0, 1))
         a = min((2 ** k for k in range(9)), key=lambda a: max(a * s0, (256 // a) * s1))
         b = 256 // a
         m0, m1 = -(-n0 // a) * a, -(-n1 // b) * b
@@ -107,13 +107,15 @@ def _order(points, reach=None):
     return index, mask, cen, d.astype(np.float32)
 
 
-def _usual(step, points):
-    """The spacing `step` of a grid's points [n0, n1, 3] along the first axis, measured at its center; where a point there is
-    not finite, or a void's code makes the step VOID m longer than the usual and ten times it, the median of some lines'."""
+def _spacing(step, points):
+    """The spacing of a grid's points [n0, n1, 3] along the first axis: the length of `step` [3], from one point to the next at its
+    center; where one of the two is not finite, or a void's code sets their heights more than VOID m apart, the median of some
+    lines'. (A jump along the ground there, between two parts of a scene, is the grid's own.)"""
+    if np.isfinite(step).all() and abs(step[2]) <= VOID:
+        return np.linalg.norm(step)
     d = np.linalg.norm(np.diff(points[:, ::max(1, points.shape[1] // 16)], axis=0), axis=-1)
     d = d[np.isfinite(d)]
-    usual = float(np.median(d)) if d.size else 1.0
-    return step if step <= max(10 * usual, usual + VOID) else usual
+    return float(np.median(d)) if d.size else 1.0
 
 
 VOID = 300.0          # m, the gap in height that sets a void's points apart from the others of their block
