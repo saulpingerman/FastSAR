@@ -185,7 +185,7 @@ def test_a_coarse_spacing_is_noted(spot):
 
 def test_a_coarse_grid_is_noted(spot, tmp_path):
     """form_cphd(grid=) says it too, by the band on the grid's own axes: the longer of the two on a grid turned by a quarter, the diagonal
-    on one turned by 45 degrees. Once: process_cphd(grid=) had its own words."""
+    on one turned by 45 degrees, whose corners hold little. Once: process_cphd(grid=) had its own words."""
     out = fastsar.form_cphd(spot.path, backend='cpu')
     los = out['center'] - 0.5 * (out['meta']['tx'] + out['meta']['rcv'])[sum(out['pulses']) // 2]
     R, (east, north, _) = np.asarray(out['meta']['R']), sim.enu_axes(LAT, LON)
@@ -193,7 +193,8 @@ def test_a_coarse_grid_is_noted(spot, tmp_path):
     az, rg = out['bandwidth']                                                         # along the track, and away from the radar
     turned = (abs(az) + abs(rg)) / np.sqrt(2)
     for angle, b1, b2 in ((0.0, az, rg), (90.0, rg, az), (45.0, turned, turned)):
-        for sp, coarse in (((0.97 / b1, 0.97 / b2), False), ((1.05 / b1, 0.97 / b2), True), ((0.97 / b1, 1.05 / b2), True)):
+        r = 1.2 if angle == 45.0 else 1.05
+        for sp, coarse in (((0.97 / b1, 0.97 / b2), False), ((r / b1, 0.97 / b2), True), ((0.97 / b1, r / b2), True)):
             grid = stack.ground_grid((LAT, LON, H0), 30.0, sp, azimuth=away + angle)
             notes = [n for n in fastsar.form_cphd(spot.path, grid=grid, backend='cpu')['notes'] if 'the image is aliased' in n]
             assert len(notes) == coarse, (angle, sp, notes)

@@ -20,7 +20,7 @@ import numpy as np
 import pytest
 
 import fastsar
-from fastsar import planes, products, quality, sim, terrain
+from fastsar import planes, products, quality, sim, stack, terrain
 
 LAT, LON, H0, HEADING = 40.79, -77.86, 351.0, 30.0
 TG = np.array([[0.0, 0.0, 0.0], [20.0, 0.0, 0.0], [0.0, 15.0, 0.0], [-18.0, -22.0, 0.0], [12.0, -9.0, 0.0]])
@@ -343,6 +343,55 @@ def test_sidd_resolution_of_the_whole_aperture(tmp_path, squint, left, b):
         band = 0.8859 / rng * (u[len(u) // 2] @ out['e2'] if plane == 'ground' else 1.0)
         assert out['bandwidth'][1] == pytest.approx(band, rel=0.01)
         assert 'center_band' not in out                                                     # (a patch release adds no key)
+
+
+@pytest.mark.parametrize('b', BACKENDS)
+@pytest.mark.parametrize('squint', [0, 30])
+def test_a_grids_spacing_under_squint(tmp_path, squint, b):
+    """form_cphd(grid=)'s note against the spectrum itself on the grid's axes, whose extents a squint shears: none where the grid holds it
+    with 3% to spare, one where it is a quarter too coarse on either axis, with the spacing that would hold it."""
+    p, C = _steep(str(tmp_path / 's.cphd'), squint, False, 40.0), 299792458.0
+    o = fastsar.form_cphd(p, axes='los', extent=(20.0, 20.0), backend='cpu')
+    e = o['e2'] @ np.asarray(o['meta']['R'])
+    E = sim.enu_axes(LAT, LON)
+    away = float(np.degrees(np.arctan2(e @ E[0], e @ E[1])))
+    for angle in (0.0, 45.0, 90.0):
+        def form(sp):
+            return fastsar.form_cphd(p, grid=stack.ground_grid((LAT, LON, H0), 20.0, sp, azimuth=away + angle), backend=b)
+        q = form(0.2)
+        lo, hi = q['pulses'] or (0, len(q['meta']['tx']))
+        u = q['center'] - 0.5 * (q['meta']['tx'] + q['meta']['rcv'])[lo:hi]
+        u /= np.linalg.norm(u, axis=1, keepdims=True)
+        need = [1 / np.ptp(2 / C * np.outer(q['band'], u @ q[k])) for k in ('e1', 'e2')]
+        for r1, r2 in ((0.97, 0.97), (1.25, 0.97), (0.97, 1.25)):
+            notes = [n for n in form((r1 * need[0], r2 * need[1]))['notes'] if 'aliased' in n]
+            assert len(notes) == (max(r1, r2) > 1), (angle, r1, r2, notes)
+            if notes:
+                said = re.search(r'its axes \(([\d.]+) x ([\d.]+) m\) and folds ([\d.]+)%', notes[0]).groups()
+                assert np.allclose([float(v) for v in said[:2]], need, atol=0.002) and float(said[2]) > 0.5
+
+
+def test_a_grids_spacing_for_a_moving_beam(tmp_path):
+    """A strip's grid is judged by the band form_cphd takes for each point, as spacing= is: its own default spacing passes, one a tenth
+    coarser on either axis is noted. A beam squinted by more than 3 degrees shears that band, and nothing is said of its grids."""
+    for squint in (0.0, 15.0):
+        col = sim.make_collect(res=0.5, scene=60.0, r0=6e3)
+        ant = col.ant - [0.0, float(np.abs(col.ant[len(col.ant) // 2, 0])) * np.tan(np.radians(squint)), 0.0]
+        col, srp = dataclasses.replace(col, ant=ant), np.zeros_like(ant)
+        srp[:, 1] = ant[:, 1] - ant[len(ant) // 2, 1]
+        back = np.linalg.norm(srp - ant, axis=1) - np.linalg.norm(ant, axis=1)
+        S = sim.simulate(col, np.zeros((1, 3)), np.ones(1)) * np.exp(4j * np.pi / sim.C * np.outer(back, col.freqs))
+        p = str(tmp_path / f'strip{squint:.0f}.cphd')
+        sim.write_cphd(p, col, S.astype(np.complex64), LAT, LON, H0, heading=HEADING, srp=srp)
+        o = fastsar.form_cphd(p, backend='cpu', extent=(30.0, 30.0))
+        assert o['dsin'] is not None
+        e, E = o['e2'] @ np.asarray(o['meta']['R']), sim.enu_axes(LAT, LON)
+        az = float(np.degrees(np.arctan2(e @ E[0], e @ E[1])))
+        for turn, r1, r2 in ((0.0, 1.0, 1.0), (90.0, 1.0, 1.0), (0.0, 1.1, 1.0), (0.0, 1.0, 1.1), (90.0, 1.1, 1.0)):
+            sp = (o['spx'], o['spy'])[::-1 if turn else 1]
+            g = stack.ground_grid((LAT, LON, H0), 30.0, (r1 * sp[0], r2 * sp[1]), azimuth=az + turn)
+            said = sum('the image is aliased' in n for n in fastsar.form_cphd(p, grid=g, backend='cpu')['notes'])
+            assert said == (squint == 0 and max(r1, r2) > 1), (squint, turn, r1, r2)
 
 
 @pytest.mark.parametrize('axes', ['track', 'los'])

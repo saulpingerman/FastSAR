@@ -270,6 +270,19 @@ def _warn_folded(out, fr, ant, notes):
     _warnings.warn(msg + '.', _warnings.FastSARWarning)
 
 
+def _note_aliased(out, fr, ant, notes):
+    """Note a grid whose spacing folds more than half a percent of the spectrum at its center on the grid's own axes, as the pulses
+    ant [n, 3] spread it over them (a squint shears it, turned axes mix range and azimuth), unless a note says so already."""
+    from . import planes
+    band, e1, e2 = out['band'], np.asarray(out['e1'], np.float64), np.asarray(out['e2'], np.float64)
+    share = planes._folded(fr, ant, band, e1, e2, (out['spx'], out['spy']))
+    if share > 0.005 and not any('the image is aliased' in n for n in notes):
+        k = planes.support(fr, ant, band, e1, e2)
+        need = [1.0 / (k[q][1] - k[q][0]) for q in ('k1', 'k2')]
+        notes.append(f"the grid's spacing {out['spx']:.3f} x {out['spy']:.3f} m is coarser than the band of the data allows on its axes "
+                     f'({need[0]:.3f} x {need[1]:.3f} m) and folds {100 * share:.1f}% of the spectrum: the image is aliased')
+
+
 def _form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spacing=None, channel=0, patch=1024,
                azimuth_fraction=0.8, extent=None, height=None, precision='float32', target_db=-40.0, info=None,
                autofocus=False, troposphere='auto', reader_options=None, axes='track', aperture='auto',
@@ -488,15 +501,6 @@ def _form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spa
     # spacing
     if gl is not None:
         spx, spy = gl['spx'], gl['spy']
-        # the band on the grid's axes: its extents along the ground range and the azimuth of the middle pulse's look, projected
-        los = (center - ant[P // 2]) if spot else (srp[P // 2] - ant[P // 2])
-        los = los - (los @ up) * up
-        los /= np.linalg.norm(los)
-        azi, baz, brg = np.cross(los, up), 1 / ares, 2 * bwid * np.cos(graze) / C
-        need = tuple(1 / (abs(e @ azi) * baz + abs(e @ los) * brg) for e in (e1, e2))
-        if (spx > 1.0001 * need[0] or spy > 1.0001 * need[1]) and not any('the image is aliased' in n for n in notes):
-            notes.append(f"the grid's spacing {spx:.3f} x {spy:.3f} m is coarser than the band of the data allows on its axes "
-                         f'({need[0]:.3f} x {need[1]:.3f} m): the image is aliased')
     elif plan.get('spacing') is not None:
         spx, spy = (float(v) for v in plan['spacing'])
     elif spacing is not None:
@@ -634,4 +638,18 @@ def _form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spa
         res.update(planes._stated(fr, pulses, bd, e1, e2, res['window']))
         if gl is None and sm is None and spacing is None and plan.get('spacing') is None:         # the default spacing
             _warn_folded(res, fr, pulses, notes)
+    if gl is not None:
+        if spot:
+            _note_aliased(res, fr, pulses, notes)
+        else:
+            c = res['center']                        # its beam within 3 degrees of broadside: elsewhere range and azimuth shear, and
+            k = int(np.argmin(np.abs(beam(np.arange(P), c[None])[:, 0])))                # the nominal band says too little
+            los = (c - ant[k]) / np.linalg.norm(c - ant[k])
+            if abs(los @ d[k]) < 0.05 and not any('the image is aliased' in n for n in notes):
+                los = los - (los @ up) * up
+                los /= np.linalg.norm(los)
+                need = [1 / (abs(e @ np.cross(los, up)) * res['bandwidth'][0] + abs(e @ los) * res['bandwidth'][1]) for e in (e1, e2)]
+                if spx > 1.0001 * need[0] or spy > 1.0001 * need[1]:
+                    notes.append(f"the grid's spacing {spx:.3f} x {spy:.3f} m is coarser than the band of the data allows on its axes "
+                                 f'({need[0]:.3f} x {need[1]:.3f} m): the image is aliased')
     return res
