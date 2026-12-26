@@ -28,6 +28,13 @@ for those that Fixed names here.
   1.0.0 keeps them near its rounding). Every other point now has the value it has beside ground, and the point itself is
   NaN on every backend. Points whose heights have no gap of 300 m between them keep every bit. This ends a known limit of
   1.0.0.
+- `backend='auto'` on a GPU whose shared memory cannot hold the `cuda` kernels' tables for a small scene of a wide band.
+  `ImageFormer`, and the spotlights of `form_cphd` and `process_cphd`, form such an image on the CPU and say so; moving
+  beams (`form_cphd`, `process_cphd`, `patches.form_mosaic`) and `process_stack` ended with the `ValueError` of
+  `backend='cuda'`. They now form it on the CPU too, a mosaic patch by patch, with a note that names the patches; at the
+  seams with the GPU's patches the image steps by the backends' difference (-72 dB of the image's rms on a Capella
+  stripmap in float32, -64 dB in float16). `ImageFormer` does so as well where the first level's window does not fit and
+  no range gate may cut it (an `aperture_weight`, or `range_gate=False`). `backend='cuda'` raises as before.
 
 ## [1.0.0] - 2026-12-26
 

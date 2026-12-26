@@ -1,6 +1,7 @@
 """form_image on a simulated spotlight scene: every available backend against the plain JAX program, and polar
 format against factorized backprojection (amplitude, since polar format's residual is larger)."""
 import os
+import re
 import time
 from types import SimpleNamespace
 
@@ -473,8 +474,16 @@ def test_auto_takes_the_cpu_in_every_product(monkeypatch, tmp_path):
     fits, asked = ffbp_cuda.final_fits, []
     monkeypatch.setattr(ffbp_cuda, 'final_fits', lambda plan: asked.append(1) or (len(asked) % 3 != 0 and fits(plan)))
     ref, got = (fastsar.form_cphd(strip, backend=b, patch=64) for b in ('cuda', 'auto'))
-    n = sum('patches' in t and "backend 'auto'" in t for t in got['notes'])
-    assert len(asked) > 5 and n == 1 and rel_db(got['image'], ref['image']) < -50
+    note, = [t for t in got['notes'] if "backend 'auto'" in t]
+    moved = [tuple(int(v) for v in q) for q in re.findall(r'\((\d+), (\d+)\)', note)]
+    apart = np.zeros(ref['image'].shape, bool)
+    for i, j in moved:
+        assert i % 64 == 0 == j % 64
+        apart[i:i + 64, j:j + 64] = True
+    assert f'{len(moved)} of its' in note and len(asked) > 5 and len(moved) >= 2                      # the note names the patches that moved,
+    assert np.array_equal(got['image'][~apart], ref['image'][~apart])                              # the others are the GPU's, bit for bit,
+    d = np.abs(got['image'] - ref['image']).max() / np.abs(ref['image']).max()                      # and the seams are the backends' difference
+    assert 0 < d < 1e-3 and rel_db(got['image'], ref['image']) < -50, 20 * np.log10(d)
 
 
 @pytest.mark.cuda

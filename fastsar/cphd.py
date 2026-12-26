@@ -592,7 +592,10 @@ def _form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spa
                                   target_db=target_db, info=pinfo, receive=meta.get('receive'),
                                   troposphere=meta.get('troposphere'), pmax=pmax)
         plans = [q.get('plan') for q in pinfo[n0:]]
-        notes.extend(n for n in (_cpu_patches_note(plans, backend, precision), _plans_note(plans)) if n)
+        def first(q):                                     # a patch's first pixel, from its center
+            at = q['center'] - origin
+            return tuple(int(round(float(at @ e) / s - n / 2)) for e, s, n in ((e1, spx, pp[0]), (e2, spy, pp[1])))
+        notes.extend(n for n in (_cpu_patches_note(pinfo[n0:], first, backend, precision), _plans_note(plans)) if n)
         ksub = np.unique(np.linspace(0, P - 1, min(P, 513)).astype(np.int64))
 
         center_pulse = lambda pts: _center_pulse(beam, ksub, pts)

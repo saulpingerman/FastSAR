@@ -335,15 +335,17 @@ def _plans_note(plans):
             + '; '.join(parts))
 
 
-def _cpu_patches_note(plans, backend, precision):
-    """The note of a mosaic on 'cuda' some of whose patches (their plans, as for _plans_note) the cpu backend formed, or None."""
-    n = sum(p is not None and p['device_class'].startswith('cpu') for p in plans)
-    if backend != 'cuda' or not n:
+def _cpu_patches_note(info, first, backend, precision):
+    """The note of a mosaic on 'cuda' some of whose patches (form_mosaic's info) the cpu backend formed, or None: which ones, by
+    first(q), the first pixel (i, j) of patch q."""
+    moved = [q for q in info if q.get('plan') is not None and q['plan']['device_class'].startswith('cpu')]
+    if backend != 'cuda' or not moved:
         return None
-    m = sum(p is not None for p in plans)
-    return (f"backend 'auto': the GPU's shared memory cannot hold the cuda kernels' tables for {'the image' if m == 1 else f'{n} of {m} patches'} "
-            '(small patches of a wide-band collection), which the cpu backend formed'
-            + (' at float32' if precision != 'float32' else ''))
+    where = ', '.join('({}, {})'.format(*first(q)) for q in moved[:12]) + (', ...' if len(moved) > 12 else '')
+    what = 'the image' if len(info) == 1 else f"{'all' if len(moved) == len(info) else len(moved)} of its {len(info)} patches"
+    return (f"backend 'auto': the GPU's shared memory cannot hold the cuda kernels' tables for {what} (a small scene of a wide band), "
+            f"which the cpu backend formed{' at float32' if precision != 'float32' else ''}"
+            + ('' if len(moved) == len(info) else f': those that begin at pixels {where}'))
 
 
 def _check_history(S, P=None, name='phase history', finite=True):
