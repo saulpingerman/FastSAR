@@ -13,8 +13,8 @@ for those that Fixed names here. Some results of 1.0.0 need to be made again:
 
 - ALOS PALSAR quad-pol images were out of focus in range, without a notice. JAXA's quad-pol products are sent with a
   chirp of 14 MHz in 16 us, but state the rate of the dual-pol chirp, 14 MHz in 27 us, so `io.read_palsar` compressed
-  them with 8.3 MHz: the coherence with JAXA's own image was 0.12 (HH, four blocks of ALPSRP276427130). It is now 0.97
-  there, and 0.94 to 0.97 in the other three channels. Where the stated rate, the pulse length and the sampling rate
+  them with 8.3 MHz: the coherence with JAXA's own image was 0.12 (HH, on scenes of 2009 and 2011). It is now 0.94 to
+  0.97 in HH and 0.91 to 0.97 in the other channels, on three scenes. Where the stated rate, the pulse length and the sampling rate
   do not make one of PALSAR's two chirps, the reader asks the echoes, and where they fill that chirp's whole band it
   takes its rate, with a `DataWarning` that names both. FBS, FBD, WB1 and WB2 products agree with themselves; nothing
   changes in them by this. Make quad-pol images again.

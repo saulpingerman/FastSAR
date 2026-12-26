@@ -553,19 +553,26 @@ product (FBS, FBD, quad-pol).
 
 Quad-pol products state the wrong chirp rate. PALSAR sent two chirps, 28 MHz sampled at 32 MHz and 14 MHz sampled at 16,
 and the stated rate times the stated pulse length is that band in the FBS, FBD, WB1 and WB2 products looked at, to 4 parts in
-10^8. The quad-pol product (ALPSRP276427130) states the rate of the 27 us pulse, 518.5 GHz/s, in its leader and on every
-line, with its own pulse length, 16 us: 8.3 MHz. Its echoes fill 14 MHz evenly in all four channels, and they compress
-sharpest at 14 MHz over 16 us, 875 GHz/s. Since 1.0.1 the reader takes that rate for such a product, with a `DataWarning`
+10^8. The three quad-pol products looked at (of 2007, 2009 and 2011) state the rate of the 27 us pulse, 518.5 GHz/s, with
+their own pulse length, 16 us: 8.3 MHz. Their echoes fill 14 MHz. In two of them the echoes compress sharpest at 14 MHz
+over 16 us, 875 GHz/s, in all four channels (869 to 883); the third scene is too even to tell. Since 1.0.1 the reader takes that rate for such a product, with a `DataWarning`
 that names both: it asks 1,024 lines spread over the product's first image file whether they fill the wider band, once for
 all polarizations, and keeps the stated rate, with a warning, where they do not.
 
 What was checked against JAXA's images: FBS, FBD and quad-pol against level 1.1 SLCs, by coherence block by block
 (below), and FBS and FBD against corner reflectors; WB1 and WB2 against level 1.5 images, the terrain and, for WB1,
-corner reflectors ([ScanSAR](#alos-palsar-scansar)). Quad-pol rests on one scene of 2011, ALPSRP276427130, compared as
-the others were (exact backprojection on the points of JAXA's grid, the range band unweighted): in four blocks of 1024
-by 1024 the coherence is 0.971 to 0.973 in HH, 0.939 to 0.957 in HV, 0.960 to 0.971 in VH and 0.957 to 0.960 in VV, at
-0.8 to 1.7 m in slant range, where 1.0.0 had 0.12 in HH. Along the track JAXA's image lies 15 m from FastSAR's, as in
-the other stripmap modes. No corner reflector was looked at in quad-pol.
+corner reflectors ([ScanSAR](#alos-palsar-scansar)). Quad-pol was compared on three scenes as the others were (exact
+backprojection on the points of JAXA's grid, the range band unweighted). The coherence, the median of four blocks of
+1024 by 1024 pixels, which on a swath this narrow cover almost the same range:
+
+| scene | HH | HV | VH | VV |
+|---|---|---|---|---|
+| Ecuador, 2007-05-10 (ALPSRP068717150) | 0.972 | 0.957 | 0.969 | 0.962 |
+| Alberta, 2009-05-05 (ALPSRP174631110) | 0.939 | 0.911 | 0.945 | 0.928 |
+| Amazonia, 2011-04-03 (ALPSRP276427130) | 0.972 | 0.957 | 0.971 | 0.958 |
+
+1.0.0 had 0.12 in HH, on the scenes of 2009 and 2011. The images lie 0.8 to 2.2 m from JAXA's in slant range, and JAXA's
+lie 15 m from FastSAR's along the track, as in the other stripmap modes. No corner reflector was looked at in quad-pol.
 
 Checks of 0.5.0, against JAXA's level 1.1 SLCs and Rosamond's corner reflectors, on an FBD scene
 (ALPSRP237650680, 2010-07-11, ascending) and an FBS scene (ALPSRP170550680, 2009-04-07). JAXA's SLCs are in
@@ -592,11 +599,14 @@ are accurate along the track to about 2.5 m of the survey across the mission.
 
 Interference at the carrier. Transmitters on the ground share PALSAR's band, and in some scenes a band of noise 0.1 to
 0.5 MHz wide stands at the carrier, 1270 MHz. All nine products of southern California looked at, of 2007 to 2010, have
-it: 8 dB over the echoes' spectrum in HH and 10 dB in HV on ALPSRP237650680 (FBD), 9 dB on ALPSRP170550680 (FBS), 2 to
-7 dB in the beams of three WB1 scenes. Ten products of other places do not, within 1 dB: Colombia and central Australia
-(2007), the coast of Peru, the Sahara and Siberia (2008), Madagascar (2009), Texas (2010) and Amazonia (three products,
-2010 and 2011). JAXA's products leave the band out; FastSAR keeps the samples as they are, as 0.5.0 did, and a
-`DataWarning` says when the band stands over the echoes.
+it: 8 dB over the echoes' spectrum in HH and 10 dB in HV on ALPSRP237650680 (FBD), 9 dB on ALPSRP170550680 (FBS), 2 to 7
+dB in the beams of three WB1 scenes. Of thirteen products of other places one has it: a quad-pol scene of northern
+Alberta (ALPSRP174631110, 55.5 N, 115.8 W, 2009-05-05), in a part of its lines, where it reaches 4 to 6 dB in every
+channel; over the whole scene that is 2 dB in HV, where the warning comes, and 0.4 to 1.1 dB in the others. The other
+twelve do not have it, within 1 dB: Colombia, central Australia and the coast of Ecuador (2007), the coast of Peru, the
+Sahara, Siberia and Tanzania (2008), Madagascar (2009), Texas (2010) and Amazonia (three products, 2010 and 2011).
+JAXA's products leave the band out; FastSAR keeps the samples as they are, as 0.5.0 did, and a `DataWarning` says when
+the band stands over the echoes.
 
 The noise has about the same level whatever the ground returns, so it makes weakly scattering ground too bright. On a
 scene of weak backscatter (ALPSRP241880680, FBD, 2010-08-09) `form_cphd`'s default HV image is 3.2 dB too bright in the
@@ -624,12 +634,12 @@ from -26.8 to -24.3 dB), the peaks fell by 0.3 dB (FBD) and 0.1 dB (FBS), and gr
 dB darker. Leave it off where points matter, and where no warning comes.
 
 The ends of the lines. Each line states how many of its samples are pixels. In stripmap products the first samples past
-that count (8 in FBD, 16 in FBS, 10 in quad-pol) still hold echo and are kept; what follows them in FBD and FBS lines
-is filling, I = Q = 0. Through 0.5.0 the filling was taken for echo, and with the bias removed it became a constant at
+that count (8 in FBD, 16 in FBS, up to 10 in quad-pol) still hold echo and are kept; what follows them, in FBD and FBS
+lines and in some quad-pol products, is filling, I = Q = 0. Through 0.5.0 the filling was taken for echo, and with the bias removed it became a constant at
 the end of every line. Images change by it only at the far edge: over most of the swath it lay 50 dB or more under the
 signal, but in the last 500 m of slant range it came up to the signal or, over dark ground, 3 to 5 dB over it, a bright
 strip along the edge. It is now left out. The reader takes for it the run of zeros up to the line's end that all lines of the
-product have (34 samples in FBD, 24 in FBS, none in quad-pol). An echo that clips to I = Q = 0 in both channels stays
+product have (34 samples in FBD, 24 in FBS, 4 in the quad-pol scene of Alberta and none in the two others). An echo that clips to I = Q = 0 in both channels stays
 echo; 1.0.0 left it out past the count, in up to 88 of some 35,000 pulses of the scenes checked.
 
 The small difference between 1.0 and 0.5.0 (0.005 in HH) comes from where the image falls on JAXA's grid, not from its
