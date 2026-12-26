@@ -12,6 +12,10 @@ ScanSAR scenes burst by burst by exact backprojection, and provides autofocus, t
 focusing, radiometric calibration, products of several collections of one scene, interferometry, geolocation,
 map GeoTIFFs and SICD and SIDD output.
 
+> **Coming from 1.0.0?** Form images of ALOS PALSAR quad-pol products again: they were out of focus in range. A few other
+> results of 1.0.0 are to be made again:
+> [the list](https://github.com/saulpingerman/FastSAR/blob/main/docs/migrating.md#from-100-to-101).
+>
 > **Coming from 0.5.0 or earlier?** 1.0.0 fixes errors that gave wrong results in silence. Among results you may have:
 >
 > - Sentinel-1 images of products with VV and VH, made without `polarization=`, are VH.

@@ -14,7 +14,7 @@ Using FastSAR:
 - [Sentinel-1 IW and EW](sentinel1.md): whole datatakes from Level-0 on a ground plane or ESA's SLC grid, beta
   nought from ESA's auxiliary files, the noise floor
 - [Platforms](platforms.md): what is supported, experimental and out, and how each is tested
-- [Migrating from 0.4 to 0.5 and from 0.5 to 1.0](migrating.md)
+- [Migrating from 0.4 to 0.5, from 0.5 to 1.0 and from 1.0.0 to 1.0.1](migrating.md)
 
 Methods and results:
 
