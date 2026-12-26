@@ -547,3 +547,33 @@ def test_host_image_through_jax(monkeypatch):
         assert isinstance(got, np.ndarray) and info['applied'] and info2['applied']
         assert np.array_equal(got == 0, ref == 0) and np.abs(got - ref).max() < 1e-5 * np.abs(ref).max()
     assert not af._VIA
+
+
+@pytest.mark.parametrize('where', ['host', pytest.param('gpu', marks=pytest.mark.cuda)])
+def test_the_way_through_jax_is_the_threads_own(where, monkeypatch):
+    """While process_cphd passes a host image through JAX's device, autofocus and remap of another thread do as they do alone: they
+    went through that device too, which changed their results by rounding and refused a CuPy image with a TypeError."""
+    import threading
+    from fastsar import remap, resample_jax
+    rng = np.random.default_rng(3)
+    x = (rng.normal(size=(256, 96)) + 1j * rng.normal(size=(256, 96))).astype(np.complex64)
+    if where == 'gpu':
+        import cupy
+        x = cupy.asarray(x)
+    calls = (lambda: af._apply(x, np.linspace(0, 1, 256)), lambda: af._colsums(x), lambda: remap.nrl(x), lambda: remap.log(x))
+    want, got = [f() for f in calls], []
+    monkeypatch.setattr(resample_jax, '_source', lambda *a: pytest.fail("on JAX's device"))
+    monkeypatch.setattr(remap, '_through_jax', lambda *a: pytest.fail("on JAX's device"))
+
+    def other():
+        try:
+            got.extend(f() for f in calls)
+        except BaseException as e:
+            got.append(e)
+    with af._via_jax(), remap._via_jax():
+        assert af._VIA and remap._VIA
+        t = threading.Thread(target=other)
+        t.start()
+        t.join()
+    assert len(got) == 4 and all((a == b).all() for a, b in zip(got, want)), got
+    assert not af._VIA and not remap._VIA

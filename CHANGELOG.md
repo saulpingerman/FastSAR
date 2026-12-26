@@ -59,6 +59,9 @@ for those that Fixed names here.
   under `.tif` and a GeoTIFF under `.nitf` as before.
 - `form_cphd(grid=)` with a spacing coarser than the band allows on the grid's axes says so in a note, as
   `form_cphd(spacing=)` does.
+- Autofocus and remaps in one thread, while `process_cphd(backend='jax')` in another passes an image through a device too
+  small for it, went through that device as well: images on the host differed by rounding, and a CuPy image ended with a
+  `TypeError`. Each thread's calls are now its own.
 
 ## [1.0.0] - 2026-12-26
 

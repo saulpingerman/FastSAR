@@ -396,19 +396,14 @@ def _threads(work, items):
         list(ex.map(work, items))
 
 
-_VIA = []                # not empty: a NumPy image's corrections and column sums run on JAX's device (_via_jax)
+_VIA = _xp.Switch()      # on: a NumPy image's corrections and column sums run on JAX's device (_via_jax)
 
 
-class _via_jax:
+def _via_jax():
     """with _via_jax(): the global estimates and the correction of an image on the host run on JAX's device, the
     image crossing it in column blocks (process_cphd's, for an image the device cannot hold). The result is on the
-    host."""
-
-    def __enter__(self):
-        _VIA.append(1)
-
-    def __exit__(self, *exc):
-        _VIA.pop()
+    host. For the calls of this thread alone."""
+    return _VIA
 
 
 def _columns(img):

@@ -9,10 +9,26 @@ image crosses to the host once, at the end.
 """
 import contextlib
 import functools
+import threading
 
 import numpy as np
 
-__all__ = ['kind', 'module', 'fft', 'host', 'device', 'jax_block', 'jax_budget', 'jax_cache', 'cuda_budget', 'cuda_block', 'one_stream']
+__all__ = ['kind', 'module', 'fft', 'host', 'device', 'jax_block', 'jax_budget', 'jax_cache', 'cuda_budget', 'cuda_block', 'one_stream', 'Switch']
+
+
+class Switch(threading.local):
+    """A switch of the thread that sets it: with switch: ... ; `if switch` elsewhere. Off in every other thread, whose images
+    are none of its business."""
+    depth = 0
+
+    def __enter__(self):
+        self.depth += 1
+
+    def __exit__(self, *exc):
+        self.depth -= 1
+
+    def __bool__(self):
+        return self.depth > 0
 
 
 def kind(a):

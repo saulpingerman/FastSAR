@@ -145,19 +145,14 @@ def _cupy_rows(step, x):
     return [slice(a, a + nb) for a in range(0, x.shape[0], nb)]
 
 
-_VIA = []                # not empty: the per-pixel steps of a NumPy image run on JAX's device (_via_jax)
+_VIA = _xp.Switch()      # on: the per-pixel steps of a NumPy image run on JAX's device (_via_jax)
 
 
-class _via_jax:
+def _via_jax():
     """with _via_jax(): the per-pixel step of a remap of an image on the host runs on JAX's device, the image
     crossing it in blocks of pixels (process_cphd's, for an image the device cannot hold). The statistics are taken
-    on the host, where they are the same order statistics; the result is on the host."""
-
-    def __enter__(self):
-        _VIA.append(1)
-
-    def __exit__(self, *exc):
-        _VIA.pop()
+    on the host, where they are the same order statistics; the result is on the host. For the calls of this thread alone."""
+    return _VIA
 
 
 def _through_jax(step, dtype, x, valid, *args):
