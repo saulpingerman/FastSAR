@@ -17,8 +17,9 @@ No call changes. Make these results of 1.0.0 again, or read them anew:
   form them again with a larger `window`, since the ground resolution is now coarser and the coherence and its floor
   are both higher ([changelog](../CHANGELOG.md)).
 
-The rest of the [changelog](../CHANGELOG.md) for 1.0.1 changes no result, or only the last digits of a few samples of
-ALOS PALSAR stripmaps.
+The rest of the [changelog](../CHANGELOG.md) for 1.0.1 changes one result, by little: ALOS PALSAR stripmaps (FBS and FBD)
+keep echoes at the end of one line in 400 to 930 that 1.0.0 left out. On two scenes the difference lies 49 to 52 dB
+under the signal over the whole read, and 22 to 25 dB under it at the far edge of the swath, where it is largest.
 
 ## From 0.5 to 1.0
 

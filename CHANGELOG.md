@@ -46,8 +46,9 @@ for those that Fixed names here. Some results of 1.0.0 need to be made again:
 - ALOS PALSAR stripmaps: an echo that both channels clip at the bottom of their scale (I = Q = 0) in the first 8 to 16
   samples past a line's stated count was taken for filling and left out, up to 366 samples in 88 of some 35,000 pulses
   of the scenes counted (FBS HH; FBD HV 259 in 81, FBD HH 146 in 38), and in quad-pol such samples 58 dB or more under
-  the signal. Filling is now the run of zeros up to the line's end that all lines of the product have, so a read in
-  blocks decides as the whole read does.
+  the signal. In those FBS and FBD reads the echoes left out lie 49 to 52 dB under the signal over the whole read, and
+  22 to 25 dB under it at the far edge of the swath. Filling is now the run of zeros up to the line's end that all
+  lines of the product have, so a read in blocks decides as the whole read does.
 - The resolution that a spotlight's SIDD states (`Resolution` of the collection and of the product, and
   `out['bandwidth']`) came from the widest offset of the spectrum over the area, up to 5% too fine in range and 7% in
   azimuth on the 18 spotlights surveyed; a ground SIDD of the whole aperture (`spacing=` or `sicd=`) of a steep,
