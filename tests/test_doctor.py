@@ -77,13 +77,16 @@ def test_kernel_paths(monkeypatch):
     assert not c['backends']['cpu']['ok'] and 'FASTSAR_KERNELS=native' in c['backends']['cpu']['why']
 
 
-@pytest.mark.parametrize('cuda, wheel', [((12, 4), 'cupy-cuda12x[ctk]'), ((13, 2), 'cupy-cuda13x[ctk]'),
-                                         ((11, 8), 'cupy-cuda11x'), (None, 'cupy-cuda12x[ctk]')])
+@pytest.mark.parametrize('cuda, wheel', [((12, 4), 'cupy-cuda12x[ctk]'), ((13, 2), 'cupy-cuda12x[ctk]'),
+                                         ((11, 8), 'cupy-cuda12x[ctk]'), (None, 'cupy-cuda12x[ctk]')])
 def test_gpu_without_cupy(monkeypatch, cuda, wheel):
+    """The CuPy recommended is the one FastSAR installs and platforms.md lists, under a CUDA 13 driver too (1.0.0 named cupy-cuda13x there,
+    a runtime that nothing tests). A driver for CUDA 11 is to be replaced, as platforms.md says (1.0.0 named cupy-cuda11x)."""
     c = machine(monkeypatch, nvidia=dict(gpus=['NVIDIA L4, 23034 MiB'], cuda=cuda), missing=('cupy',))
     assert not c['backends']['cuda']['ok'] and 'CuPy is not installed' in c['backends']['cuda']['why']
     t = [t for t in c['todo'] if 'CuPy' in t['what']]
     assert len(t) == 1 and t[0]['pip'] and wheel in t[0]['command'] and ' -m pip install ' in t[0]['command']
+    assert [t['pip'] for t in c['todo'] if 'driver for CUDA 12' in t['what']] == ([False] if cuda == (11, 8) else [])
 
 
 def test_a_hidden_gpu_asks_for_no_other_cupy(monkeypatch):
@@ -99,6 +102,23 @@ def test_a_hidden_gpu_asks_for_no_other_cupy(monkeypatch):
     c = machine(monkeypatch, nvidia=dict(gpus=['NVIDIA L4, 23034 MiB'], cuda=(13, 2)), probe=True)
     assert not c['backends']['cuda']['ok'] and "hidden from this process (CUDA_VISIBLE_DEVICES='')" in c['backends']['cuda']['why']
     assert not [t for t in c['todo'] if 'CuPy' in t['what']]
+
+
+def test_a_cupy_that_does_not_run(monkeypatch):
+    """Under a CUDA 13 driver the one to put in its place is the CUDA 12 build; under a CUDA 11 driver, the driver is what to replace."""
+    from importlib.machinery import ModuleSpec
+    from types import SimpleNamespace
+
+    def broken():
+        raise RuntimeError('libcublas.so.13: cannot open shared object file')
+    monkeypatch.setitem(sys.modules, 'cupy', SimpleNamespace(__spec__=ModuleSpec('cupy', None), cuda=SimpleNamespace(
+        runtime=SimpleNamespace(getDeviceCount=broken))))
+    c = machine(monkeypatch, nvidia=dict(gpus=['NVIDIA L4, 23034 MiB'], cuda=(13, 2)), probe=True)
+    t = [t for t in c['todo'] if 'CuPy' in t['what']]
+    assert len(t) == 1 and 'CUDA 12' in t[0]['what'] and 'cupy-cuda12x[ctk]' in t[0]['command'] and '--force-reinstall' in t[0]['command']
+    c = machine(monkeypatch, nvidia=dict(gpus=['NVIDIA T4, 15360 MiB'], cuda=(11, 4)), probe=True)
+    assert not c['backends']['cuda']['ok'] and 'the driver is for CUDA 11.4' in c['backends']['cuda']['why']
+    assert not [t for t in c['todo'] if 'CuPy' in t['what']] and [t for t in c['todo'] if 'driver for CUDA 12' in t['what']]
 
 
 def test_no_gpu_and_optional_packages(monkeypatch):

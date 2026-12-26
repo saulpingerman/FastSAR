@@ -184,12 +184,16 @@ def check(probe=True):
     if nv is None:
         backends['cuda'] = dict(ok=False, why='no Nvidia GPU found (nvidia-smi)')
     else:
-        # the driver runs programs built for its CUDA version or an earlier one; the [ctk] extra (CuPy 14, CUDA 12
-        # and 13) brings the CUDA runtime libraries with it, so that no system toolkit is needed
-        major = min(nv['cuda'][0], 13) if nv['cuda'] else 12
-        wheel = f'cupy-cuda{major}x[ctk]>=14' if major >= 12 else f'cupy-cuda{major}x>=13'
+        # the driver runs programs built for its CUDA version or an earlier one, so a CUDA 13 driver takes the CUDA 12 runtime, the
+        # one FastSAR installs and tests (docs/platforms.md); the [ctk] extra of CuPy 14 brings the CUDA runtime libraries with
+        # it, so that no system toolkit is needed. An older driver runs no CUDA 12 program: it is what to replace
+        major, wheel = 12, 'cupy-cuda12x[ctk]>=14'
+        old = f"the driver is for CUDA {'.'.join(map(str, nv['cuda']))}, and the GPU backend needs one for CUDA 12 or later" \
+            if nv['cuda'] and nv['cuda'][0] < 12 else None
+        driver = dict(what='an Nvidia driver for CUDA 12 or later', command='https://www.nvidia.com/drivers', pip=False)
         if not pk['cupy']:
             backends['cuda'] = dict(ok=False, why=f"{nv['gpus'][0]}: CuPy is not installed")
+            todo += [driver] if old else []
             todo.append(dict(what=f"CuPy for the GPU (driver CUDA {'.'.join(map(str, nv['cuda'])) if nv['cuda'] else 'version unknown'})",
                              command=f'{sys.executable} -m pip install "{wheel}"', pip=True))
         else:
@@ -205,6 +209,9 @@ def check(probe=True):
                     if 'NoDevice' in str(e):                         # hidden from this process: another CuPy would not see it either
                         v = os.environ.get('CUDA_VISIBLE_DEVICES')
                         why = 'the GPU is hidden from this process' + ('' if v is None else f' (CUDA_VISIBLE_DEVICES={v!r})')
+                    elif old:
+                        why = f'{why}; {old}'
+                        todo.append(driver)
                     else:
                         todo.append(dict(what=f'CuPy built for CUDA {major}', pip=True,
                                          command=f'{sys.executable} -m pip install --force-reinstall "{wheel}"'))

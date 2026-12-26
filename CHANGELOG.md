@@ -62,6 +62,9 @@ for those that Fixed names here.
 - Autofocus and remaps in one thread, while `process_cphd(backend='jax')` in another passes an image through a device too
   small for it, went through that device as well: images on the host differed by rounding, and a CuPy image ended with a
   `TypeError`. Each thread's calls are now its own.
+- `python -m fastsar.doctor` recommended a CuPy that [platforms.md](docs/platforms.md) rules out: the CUDA 13 build under a
+  CUDA 13 driver, a runtime that nothing tests, and the CUDA 11 build under a CUDA 11 driver. It now names the CUDA 12
+  build, which FastSAR installs and which runs under CUDA 12 and 13 drivers, and for an older driver a newer driver.
 
 ## [1.0.0] - 2026-12-26
 
