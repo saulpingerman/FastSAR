@@ -183,6 +183,61 @@ def test_a_coarse_spacing_is_noted(spot):
     assert not aliased(spacing=0.45) and not aliased() and all(0.45 * b < 1 for b in out['bandwidth'])
 
 
+def test_swallowed_errors_are_named(spot, tmp_path, monkeypatch):
+    """Four clauses that took any error for the one they were written for now say what it was, in the notes; the calls work as before."""
+    import sys
+    from fastsar import _cphdxml, api, io, quick, rgiqe
+
+    def fails(e):
+        def f(*a, **k):
+            raise e
+        return f
+    # the reference levels of a CPHD file: any ValueError read as "the file states no reference target level"
+    with monkeypatch.context() as m:
+        m.setattr(rgiqe, 'reference_levels', fails(ValueError('PTRef is not a number')))
+        notes = fastsar.process_cphd(spot.path, backend='cpu')['notes']
+    assert any('No Radiometric block' in n and 'could not be read (ValueError: PTRef is not a number)' in n for n in notes)
+    assert any('states no reference target level' in n for n in fastsar.process_cphd(spot.path, backend='cpu')['notes'])
+    # the samples of a file whose grid is wider than its band
+    r = _cphdxml.open_cphd(spot.path)
+    v, S = r.read_pvp_array(0).copy(), r.read_chip()
+    K = S.shape[1]
+    v['FX1'] += 0.2 * (K - 1) * v['SCSS']
+    v['FX2'] -= 0.2 * (K - 1) * v['SCSS']
+    wide = str(tmp_path / 'wide.cphd')
+    _cphdxml.write_cphd(wide, r.cphd_details.get_cphd_bytes(), [v], [S])
+    with monkeypatch.context() as m, warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        read = type(r).read_chip
+        m.setattr(type(r), 'read_chip', lambda self, rows=None, cols=None, **k: fails(OSError('disk'))()
+                  if rows is not None and rows[1] - rows[0] == 1 else read(self, *([] if rows is None else [rows, cols]), **k))
+        notes = io.read_cphd(wide, meta=True, samples=(8, K - 8))[1]['notes']
+    assert any('could not be measured' in n and 'OSError: disk' in n for n in notes), notes
+    # the geometry of a pair
+    a, b = (fastsar.form_cphd(spot.path, grid=stack.ground_grid((LAT, LON, H0), 40.0, 0.4), backend='cpu') for _ in range(2))
+    with monkeypatch.context() as m:
+        m.setattr(stack, 'baseline', fails(KeyError('tx_time')))
+        for f in (stack.coherence, stack.interferogram):
+            got = f(a, b)
+            assert got['baseline'] is None and sum("baseline: not known" in n and "KeyError: 'tx_time'" in n for n in got['notes']) == 1
+    assert stack.coherence(a, b)['baseline']['inside'] and not any('not known' in n for n in stack.coherence(a, b)['notes'])
+    # the devices a quick look's backend='auto' asks for
+    monkeypatch.setattr(quick, '_tpu_host', lambda: True)
+    monkeypatch.setattr(quick, '_NO_GPU', [])
+    monkeypatch.setitem(sys.modules, 'cupy', SimpleNamespace(cuda=SimpleNamespace(runtime=SimpleNamespace(
+        getDeviceCount=fails(RuntimeError('cudaErrorNoDevice: no CUDA-capable device is detected'))))))
+    many = int(2 * quick.AUTO_TPU_SAMPLES)
+    monkeypatch.setattr(api, '_auto_backends', fails(RuntimeError('the TPU is already in use')))
+    notes = []
+    assert quick._auto(many, notes) == 'cpu' and len(notes) == 1 and 'the TPU is already in use' in notes[0]      # (no GPU here: no word)
+    monkeypatch.setattr(api, '_auto_backends', lambda: ['cpu'])
+    monkeypatch.setitem(api._PROBE_ERRORS, 'tpu', 'RuntimeError: libtpu is held by process 7')
+    quick._NO_GPU.clear()
+    sys.modules['cupy'].cuda.runtime.getDeviceCount = fails(RuntimeError('cudaErrorInitializationError: driver'))
+    notes = []
+    assert quick._auto(many, notes) == 'cpu' and 'held by process 7' in notes[0] and 'cudaErrorInitializationError' in notes[1]
+
+
 def test_frequencies_in_ghz_warn(spot):
     ant, fmin, df = spot.args
     for f in (1e-9, 1e-6):                                          # GHz, MHz

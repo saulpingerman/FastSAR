@@ -545,11 +545,14 @@ def _calibration_model(cphd, g, channel, model):
     """The radiometric model a SICD's calibration rests on -> (Radiometry, None), or (None, why there is none).
     model: the model of a quality area, used when it rests on the file's own levels. The noise measurement and the
     footprint check take their pulses from g['S'], the history as read."""
-    from . import rgiqe
-    try:
-        pt, _ = rgiqe.reference_levels(cphd, g['meta'], channel)
-    except (ValueError, OSError):                                   # not a CPHD file
-        pt = None
+    from . import io, rgiqe
+    pt = None
+    if io._reader_of(cphd)[0] is io.read_cphd:                       # (raw data state no level)
+        try:
+            pt, _ = rgiqe.reference_levels(cphd, g['meta'], channel)
+        except (ValueError, OSError) as e:
+            return None, (f"the file's reference levels could not be read ({type(e).__name__}: {e}), so its pixel power cannot be "
+                          'tied to RCS or sigma zero.')
     if pt is None:
         return None, ('the file states no reference target level (PTRef), so its pixel power cannot be tied to RCS '
                       'or sigma zero.')

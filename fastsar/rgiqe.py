@@ -589,15 +589,15 @@ class Radiometry:
         a noise measurement has not done so already (a file with PNRef, or a level that was given) ->
         self.footprint."""
         if self.footprint is None:
-            b, fp = self._blocks, None
+            b, fp, why = self._blocks, None, None
             if self._ant is not None:
                 try:
                     K = int(np.shape(b['history'])[1]) if b['history'] is not None else \
                         int(b['reader'].cphd_meta.Data.Channels[b['ch']].NumSamples)
                     fp = _measure_noise(b['reader'], b['ch'], b['pv'], b['fsel'], K, b['history'])['footprint']
-                except (AttributeError, KeyError, TypeError, ValueError, IndexError):   # no samples to measure from
-                    fp = None
-            self._check_footprint(fp)
+                except (AttributeError, KeyError, TypeError, ValueError, IndexError) as e:   # no samples to measure from
+                    why = f'measuring it failed: {type(e).__name__}: {e}'
+            self._check_footprint(fp if why is None else why)
         return self.footprint
 
     def _pattern_db(self, k, u, v, i):
@@ -794,8 +794,8 @@ class Radiometry:
         return off
 
     def _check_footprint(self, fp):
-        """Set self.footprint and self.pointing from the measured range-Doppler map fp (_measure_noise's), turn the
-        antenna frames when the data ask for it, and add the note."""
+        """Set self.footprint and self.pointing from the measured range-Doppler map fp (_measure_noise's; None, or the reason in
+        words: there is none), turn the antenna frames when the data ask for it, and add the note."""
         out = dict(status='unchecked', reason=None, correlation=None, fitted_correlation=None, offset=None,
                    offset_m=None, radius=None, radius_m=None, ratio=None, file=None, reference_point=None, width=None)
         self.footprint = out
@@ -818,8 +818,8 @@ class Radiometry:
             self.notes.append(f"The antenna block could not be checked against the beam's footprint in the phase "
                               f"history ({reason}): the pattern is used as the file points it, unverified.")
             return out
-        if fp is None:
-            return unchecked('no pulses could be measured for it')
+        if fp is None or isinstance(fp, str):
+            return unchecked(fp or 'no pulses could be measured for it')
         model = self._footprint_model(fp)
         if isinstance(model, str):
             return unchecked(model)

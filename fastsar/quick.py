@@ -2868,14 +2868,18 @@ def _auto(samples, notes=None, vectors=0):
     count = vectors or samples
     if count >= AUTO_TPU_SAMPLES and tpu:
         from . import api
+        why = None
         try:
             if 'tpu' in api._auto_backends():
                 if notes is not None:
                     notes.append(f"backend 'auto': formed on the TPU (a cut of {count:.3g} samples; the device is "
                                  f'taken from {AUTO_TPU_SAMPLES:.3g} on, quick.AUTO_TPU_SAMPLES)')
                 return 'tpu'
-        except Exception:
-            pass
+            why = api._PROBE_ERRORS.get('tpu')
+        except Exception as e:                      # (JAX itself could not be asked)
+            why = f'{type(e).__name__}: {e}'
+        if why and notes is not None:
+            notes.append(f"backend 'auto': no TPU was taken for a cut of {count:.3g} samples, since JAX could not start one ({why})")
     if _cupy_installed():
         host, gpu, start = _seconds(samples, vectors)
         if host > gpu and host - gpu >= start:
@@ -2883,8 +2887,9 @@ def _auto(samples, notes=None, vectors=0):
                 import cupy
                 if cupy.cuda.runtime.getDeviceCount() > 0:
                     return 'cuda'
-            except Exception:
-                pass
+            except Exception as e:                  # (no GPU here, or none that CuPy can use)
+                if notes is not None and not re.search('NoDevice|InsufficientDriver|StubLibrary', str(e)):
+                    notes.append(f"backend 'auto': no GPU was taken, since CuPy could not use one ({type(e).__name__}: {e})")
             _NO_GPU.append(True)                    # (not asked again in this process)
     if tpu and notes is not None and count < AUTO_TPU_SAMPLES:
         notes.append(f"backend 'auto': formed on the host's cores (a cut of {count:.3g} samples; a TPU is taken from "

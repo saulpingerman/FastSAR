@@ -909,10 +909,10 @@ def _band_part(r, channel, K, whole=None):
     return dict(samples=(a, b + 1), share=(b + 1 - a) / K, power=amp)
 
 
-def _mean_power(r, channel, K, first, last, S=None, n=16):
+def _mean_power(r, channel, K, first, last, S=None, n=16, why=None):
     """The mean power of each of the K samples over n pulses spread over first .. last - 1: from S [pulses, K] (the
     whole rows read), else read from the file's signal array (the pulses' whole rows); None where they cannot be
-    read (a compressed signal block)."""
+    read (a compressed signal block), the reason then appended to the list `why`."""
     if last - first < 1:
         return None
     if S is not None and isinstance(S, np.ndarray) and S.ndim == 2 and S.shape[1] == K and len(S):
@@ -922,7 +922,9 @@ def _mean_power(r, channel, K, first, last, S=None, n=16):
     try:
         got = [np.abs(np.asarray(r.read_chip((int(p), int(p) + 1), (0, int(K)), index=channel))[0])
                .astype(np.float64) ** 2 for p in rows]
-    except Exception:                                       # noqa: BLE001 (a compressed block, a reader without rows)
+    except Exception as e:                                  # noqa: BLE001 (a compressed block, a reader without rows)
+        if why is not None:
+            why.append(f'{type(e).__name__}: {e}')
         return None
     return np.mean(got, axis=0) if got else None
 
@@ -1526,14 +1528,16 @@ def _read_cphd(cphd, sicd, channel, meta, regrid_tol, drop_flagged, troposphere,
     if not v03:
         fx1, fx2 = pv('FX1'), pv('FX2')
         if fx1 is not None and fx2 is not None:
-            whole = isinstance(S, np.ndarray) and not (sel and (ka, kb) != (0, Kfile))
+            whole, unread = isinstance(S, np.ndarray) and not (sel and (ka, kb) != (0, Kfile)), []
             # a grid wider than the band whose samples hold the band over all of them (Capella, processor 2.45 to
             # 2.58): measured on whole rows (the samples read, else a few rows of the file), only when stated so
             sc0, scss, onote = band_over_samples(
                 sc0, scss, np.asarray(fx1, np.float64)[lo:hi], np.asarray(fx2, np.float64)[lo:hi], Kfile,
                 getattr(coll, 'CollectorName', None),
                 None if tg is not None else
-                (lambda: _mean_power(r, channel, Kfile, pa + lo, pa + hi, S if whole else None)))
+                (lambda: _mean_power(r, channel, Kfile, pa + lo, pa + hi, S if whole else None, why=unread)))
+            if unread:                                       # (asked for only where the grid is wider than the stated band)
+                notes.append(f'the samples could not be measured to tell whether they hold the band over the whole grid ({unread[0]})')
             if onote:
                 _warnings.warn(onote, _warnings.DataWarning)
                 notes.append(onote)

@@ -422,6 +422,18 @@ def test_noise_from_the_extended_swath():
     assert abs(float(low.nesz_db(low.ref_point, BA, N)) - (10 * np.log10(nesz) - 3.0)) < 1e-9
 
 
+def test_a_footprint_that_cannot_be_measured_says_why(monkeypatch):
+    """What goes wrong while the beam's footprint is measured is named in the model's note; it read as if the file held no pulses."""
+    col = collection('poly', pt_ref=2.0, pn_ref=1e-3)
+
+    def broken(*a, **k):
+        raise KeyError('TOA2')
+    monkeypatch.setattr(rgiqe, '_measure_noise', broken)
+    rad = rgiqe.Radiometry(col.reader, col.meta)
+    note, = [n for n in rad.notes if 'could not be checked' in n]
+    assert "measuring it failed: KeyError: 'TOA2'" in note and rad.footprint['status'] == 'unchecked'
+
+
 def test_file_through_sarpy(tmp_path):
     """A file from sim.write_cphd (no antenna, no reference levels) read by sarpy: the path argument, the pulses
     sarpy hands out, and what the model says it could not find."""

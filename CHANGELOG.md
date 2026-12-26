@@ -51,6 +51,10 @@ for those that Fixed names here.
   `looks_independent` and `brightness_spread_db` out of its result where it cannot measure the looks. They are there,
   None, and a note says why. `stack.common_support` of two collections without one left out `azimuth_needed_deg`, `rho` and
   `resolution`, now None.
+- Errors that were passed over in silence, or taken for another, are named in the notes: while the beam's footprint is
+  measured (`rgiqe.Radiometry`), while a CPHD's reference levels are read (`process_cphd` said that the file states none),
+  while the samples of a grid wider than its band are measured (`io.read_cphd`), while the geometry of a pair is worked
+  out (`stack.coherence`, `stack.interferogram`), and while a quick look with `backend='auto'` starts a TPU or a GPU.
 
 ## [1.0.0] - 2026-12-26
 

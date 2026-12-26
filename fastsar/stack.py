@@ -1450,10 +1450,13 @@ def _shared(a, b):
     return min(ab['range'], ab['azimuth'], ba['range'], ba['azimuth']), (ab['range'], ab['azimuth'])
 
 
-def _pair_baseline(a, b):
+def _pair_baseline(a, b, notes):
+    """baseline() of two products at the first's scene center, or None with the reason in notes: products without the pulses'
+    geometry (an image of another program)."""
     try:
         return baseline(a, b, point=io.local_to_ecf(planes._scp(a), a['meta']))
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError) as e:
+        notes.append(f"baseline: not known, since the pair's geometry could not be worked out ({type(e).__name__}: {e})")
         return None
 
 
@@ -1539,7 +1542,7 @@ def coherence(a, b, window=7, *, common_band=True, fringe='tiles', tile=384, flo
     dt = time.perf_counter() - t0
     how = ', whose spectra coincide' if same else ', on their common band (cut in the images)' if cut else ''
     res.update(image=g, product='coherence', window=int(window), floor=fl, samples=samples, overlap=overlap,
-               fringes=fr, fringes_found=found, fringe=(float(fg[0]), float(fg[1])), baseline=_pair_baseline(a, b),
+               fringes=fr, fringes_found=found, fringe=(float(fg[0]), float(fg[1])), baseline=_pair_baseline(a, b, notes),
                grid=_grid_of(a),
                notes=notes + [f'coherence of two images over {int(window)} x {int(window)} pixels' + how],
                timing=dict(coherence=dt, megapixels_per_second=g.size / 1e6 / max(dt, 1e-9)), **st)
@@ -1811,7 +1814,7 @@ def interferogram(a, b, window=7, *, fringe=True, dem=None, dem_step=4, floor=Tr
                phase_offset=off, height_of_ambiguity=hamb,
                height_per_radian=None if hamb is None else hamb / (2 * np.pi),
                displacement_per_radian=-lam / (4 * np.pi), wavelength=lam, topography=dem is not None, phase_std=pstd,
-               flatness=flat, floor=fl, samples=samples, baseline=_pair_baseline(a, b), grid=g0,
+               flatness=flat, floor=fl, samples=samples, baseline=_pair_baseline(a, b, notes), grid=g0,
                notes=notes + [f'interferogram of two images over {w} x {w} pixels'
                               + (', one linear fringe removed' if found else '')],
                timing=dict(interferogram=dt, megapixels_per_second=g.size / 1e6 / max(dt, 1e-9)), **st)
