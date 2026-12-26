@@ -278,6 +278,28 @@ def test_infinite_pixels_are_white_and_leave_the_rest(device):
         assert _xp.host(fn(put(np.array([[np.inf, np.nan]], np.float32)))).tolist() == [[255, 0]] == fn(np.array([[np.inf, np.nan]])).tolist(), name
 
 
+def test_an_infinite_pixel_beside_few_or_equal_ones(device):
+    """White as well where the known pixels share one value, are few, or `a` puts the threshold over them all. (nrl's logarithm has no
+    white there, and the pixel was black.)"""
+    kind, put = device
+    y = np.random.default_rng(0).exponential(size=(300, 300)).astype(np.float32)
+    for im, kw in ((np.full((4, 4), 7, np.float32), {}), (y[:4, :5].copy(), {}), (y[:5, :8].copy(), {}), (y.copy(), {}), (y.copy(), dict(a=2.0)),
+                   (y.copy(), dict(a=10.0)), (y.astype(np.complex64), dict(a=10.0)), (np.zeros((4, 4), np.float32), {})):
+        ref = remap.nrl(im[1:], **kw)
+        im[0, 0], im[0, 1] = np.inf, np.nan
+        for name in NAMES if ref.any() else ('nrl', 'log'):                          # (the density family has no scale for zeros alone)
+            fn = remap.REMAPS[name]
+            opt = kw if name == 'nrl' else {}
+            for a in (im, put(im)):
+                got = _xp.host(fn(a, **opt))
+                assert got[0, 0] == 255 and got[0, 1] == 0, (name, im.shape, kw)
+        valid = np.ones(im.shape, bool)
+        valid[0] = False                                                             # (left out, it is black, and the rest as without it)
+        for a, v in ((im, valid), (put(im), put(valid))):
+            got = _xp.host(remap.nrl(a, valid=v, **kw))
+            assert not got[0].any() and np.abs(got[1:].astype(int) - ref).max() <= 1
+
+
 def test_percentile_of_subnormal_values(device):
     """Values too small for a normal float32 (under 1.2e-38) have the percentile of the same values on the host. (A comparison of
     floats on the GPU takes them for zero.)"""

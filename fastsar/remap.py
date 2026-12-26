@@ -242,6 +242,12 @@ def _no_finite(x, shown):
     return _xp.module(x).where(shown, np.uint8(255), np.uint8(0))
 
 
+def _whitened(out, white):
+    """A picture with the pixels `white` (None: there are none) at 255: infinite ones, whose level the remap itself does not give where
+    the others share one value or nrl's `a` puts the threshold over them all."""
+    return out if white is None else _xp.module(out).where(white, np.uint8(255), out)
+
+
 def _count(x, valid):
     return x.size if valid is None else int(_xp.module(valid).count_nonzero(valid))
 
@@ -695,9 +701,10 @@ def log(x, valid=None, span_db=50.0):
     if n == 0:
         raise ValueError('log remap of no pixels')
     (s,), amin, _ = _reduce(_log_parts, x, valid)
-    used = valid
+    used, white = valid, None
     if not np.isfinite(s):                                         # a pixel that is NaN (black) or infinite (white): no part of the
         valid, used = _masks(x, valid)                             # statistics
+        white = valid & ~used
         n = _count(x, used)
         if n == 0:
             return _no_finite(x, valid)
@@ -709,7 +716,7 @@ def log(x, valid=None, span_db=50.0):
     rcent = f(10) * np.log10(f(s / n))
     lo = max(lo, rcent - f(span_db / 2))
     hi = min(hi, rcent + f(span_db / 2))
-    return _apply(_log_u8, np.uint8, x, valid, mean, off, lo, hi)
+    return _whitened(_apply(_log_u8, np.uint8, x, valid, mean, off, lo, hi), white)
 
 
 def _nrl_u8(xp, x, valid, amin, thr, knee, b, c):
@@ -729,8 +736,10 @@ def nrl(x, a=1.0, c=220.0, valid=None):
         raise ValueError('nrl remap of no pixels')
     t, lo, hi = _window(n, 99, 32)
     (amin,), s, (amax,) = take((0, 1), (lo, hi), (n - 1, n))
+    white = None
     if not (np.isfinite(amin) and np.isfinite(amax)):              # a pixel that is NaN (black) or infinite (white): no part of the
         valid, used = _masks(x, valid)                             # statistics
+        white = valid & ~used
         n, take = _order(x, used)
         if n == 0:
             return _no_finite(x, valid)
@@ -743,8 +752,8 @@ def nrl(x, a=1.0, c=220.0, valid=None):
     if _xp.kind(x) == 'numpy' and not _VIA and x.dtype == np.float32 and x.ndim and x.flags.c_contiguous:
         out = _nrl_host(x, valid, amin, thr, knee, b, f(c))
         if out is not None:
-            return out
-    return _apply(_nrl_u8, np.uint8, x, valid, amin, thr, knee, b, f(c))
+            return _whitened(out, white)
+    return _whitened(_apply(_nrl_u8, np.uint8, x, valid, amin, thr, knee, b, f(c)), white)
 
 
 def _nrl_host(x, valid, amin, thr, knee, b, c):
