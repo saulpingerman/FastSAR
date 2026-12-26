@@ -2,6 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/saulpingerman/FastSAR/blob/main/LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://github.com/saulpingerman/FastSAR/blob/main/pyproject.toml)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25644123.svg)](https://doi.org/10.5281/zenodo.25644123)
 
 FastSAR forms synthetic aperture radar (SAR) images on x86 and ARM CPUs, Nvidia GPUs and Google Cloud TPUs from
 Python. It reads CPHD files (versions 1.0 and 1.1 in the frequency and time-of-arrival domains, 0.3 in the
