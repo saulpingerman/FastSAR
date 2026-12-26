@@ -113,11 +113,11 @@ def shadow(sm, urow, ucol):
     return s - (s @ nrm) / (sz @ nrm) * sz
 
 
-def exploitation(sm, urow, ucol, version=3):
+def exploitation(sm, urow, ucol, version=3, resolution=None):
     """The ExploitationFeatures values of a product on the plane with unit vectors urow, ucol [3] (ECF) made from
     the complex image with SICD metadata sm (its SCPCOA block gives the collection geometry) -> dict(geometry,
     phenomenology, resolution (range, azimuth; slant plane, m), product_resolution (row, col; m), ellipticity,
-    north), angles in degrees."""
+    north), angles in degrees. resolution: that of the slant plane where it is known; default slant_resolution(sm)."""
     unit = _sicdxml._unit
     scp = sm.GeoData.SCP.ECF.get_array()
     arp, vel = sm.SCPCOA.ARPPos.get_array(), sm.SCPCOA.ARPVel.get_array()
@@ -149,7 +149,7 @@ def exploitation(sm, urow, ucol, version=3):
                          Layover=(ang(layover) if np.linalg.norm(layover) > 1e-6 else 0.0,
                                   float(np.linalg.norm(layover))),
                          MultiPath=ang(on_plane(sx)), GroundTrack=ang(vel - (vel @ nrm) * nrm))
-    rng, az = slant_resolution(sm)
+    rng, az = slant_resolution(sm) if resolution is None else resolution
     # the product plane's resolution from the slant plane's (Volume 1): the range direction's angle in the image,
     # the graze and the tilt
     xg = sx - (sx @ nrm) * nrm
@@ -239,7 +239,7 @@ def build(f, version=3):
     and the projection stay those of sicd), and may give product_class and product_type (ProductCreation) and
     extensions (a dict written as ProductCreationExtension parameters)."""
     sm = f['sicd']
-    ex = exploitation(sm, f['urow'], f['ucol'], version)
+    ex = exploitation(sm, f['urow'], f['ucol'], version, f.get('resolution'))
     ism = classification(f['classification'], f['created'][:10])
 
     def bilinear(tag, op):

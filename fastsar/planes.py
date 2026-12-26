@@ -247,6 +247,19 @@ def _stated(fr, ant, band, d1, d2, window=None):
     return dict(bandwidth=tuple(hi - lo for lo, hi in cen), center_band=tuple(cen), impulse_width=tuple(own))
 
 
+def _slant_resolution(out):
+    """The resolution (range, azimuth) (m) of a spotlight product's aperture in the slant plane, uniformly weighted: 0.886 over the
+    band at the center of the aperture (_stated) on the slant image's own axes, whatever axes the product lies on. (Carried back
+    from a ground product's axes the two mix where the aperture is wide, the scene steep and the view squinted.) None for the
+    product of a moving beam, or of another former."""
+    from ._siddxml import _HALF_POWER
+    if out.get('mode') != 'spotlight' or out.get('dsin') is not None or out.get('band') is None:
+        return None
+    fr = _frame(out)
+    az, rg = _stated(fr, _used(out), out['band'], *_slant_axes(fr, float(fr['scp'][2])))['bandwidth']
+    return _HALF_POWER / rg, _HALF_POWER / az
+
+
 def _folded(fr, ant, band, d1, d2, spacing, window=None):
     """The share of a spotlight's spectrum (energy, with the image's window 'taylor' or None) at the scene center that a grid of this
     spacing along d1 and d2 folds: the part beyond 1 / (2 spacing) from the spectrum's center on either axis."""

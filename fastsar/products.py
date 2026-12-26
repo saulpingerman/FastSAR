@@ -385,8 +385,8 @@ def sicd_meta(out):
         the center less and plus half the width, or the whole of -1 / (2 SS) to 1 / (2 SS) for a band that wraps
         around the sampling rate."""
         half = 0.5 / ss
-        if lim is not None:                         # the band as measured from the collection: its center, and its width or the
-            dk, bw = 0.5 * (lim[0] + lim[1]), min(bw, lim[1] - lim[0])     # stated one (a slant SIDD's support is wider)
+        if lim is not None:                         # the band as measured from the collection: its center and width
+            dk, bw = 0.5 * (lim[0] + lim[1]), lim[1] - lim[0]
         else:                                       # its center folded into the sampled band, nominal width
             dk = 0.0 if base else (kctr * ss + 0.5) % 1.0 / ss - half
         bw = min(bw, 1.0 / ss)                      # 'sva': apodized after formation, no one aperture weighting

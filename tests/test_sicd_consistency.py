@@ -317,6 +317,34 @@ def test_sidd_resolution_is_the_apertures(tmp_path, squint, left, graze, plane, 
     assert out['spx'] < 0.7 * 0.886 / max(b['k1_mid'], b['k2']) * (1.001 if plane == 'slant' else 2.5)
 
 
+BACKENDS = ['cpu', pytest.param('cuda', marks=pytest.mark.cuda)]
+
+
+@pytest.mark.parametrize('b', BACKENDS)
+@pytest.mark.parametrize('squint,left', [(0, False), (30, True), (45, False)])
+def test_sidd_resolution_of_the_whole_aperture(tmp_path, squint, left, b):
+    """The same where spacing= takes the whole aperture of a band four times narrower than the azimuth's, seen steeply: the slant band
+    itself is stated, on both axes and on either plane. Carried back from the ground axes it came out 2.3 times too coarse in
+    azimuth in 1.0.0 under squint, and could come out as much too fine in range."""
+    p, C = _steep(str(tmp_path / 's.cphd'), squint, left, 60.0), 299792458.0
+    K = sim.make_collect(res=0.35, scene=120.0, r0=10e3, graze_deg=60.0).K
+    kw = dict(product='sidd', spacing=0.2, extent=(60.0, 60.0), reader_options=dict(samples=(3 * K // 8, 5 * K // 8)), backend=b, autofocus=False)
+    for plane in ('ground', 'slant'):
+        out = fastsar.process_cphd(p, str(tmp_path / 's.nitf'), plane=plane, **kw)
+        ex = out['metadata'].ExploitationFeatures
+        res = ex.Collections[0].Information.Resolution
+        (f0, f1), m, (lo, hi) = out['band'], out['meta'], out['pulses'] or (0, len(out['meta']['tx']))
+        assert hi - lo == len(m['tx'])                                                      # the whole aperture
+        u = out['scp'] - 0.5 * (m['tx'] + m['rcv'])
+        u /= np.linalg.norm(u, axis=1, keepdims=True)
+        rng, az = 0.8859 * C / (2 * (f1 - f0)), 0.8859 * C / (f0 + f1) / np.arccos(np.clip(u[0] @ u[-1], -1, 1))
+        assert rng > 3 * az
+        assert res.Range == pytest.approx(rng, rel=0.01) and res.Azimuth == pytest.approx(az, rel=0.01), (plane, res.Range / rng, res.Azimuth / az)
+        band = 0.8859 / rng * (u[len(u) // 2] @ out['e2'] if plane == 'ground' else 1.0)
+        assert out['bandwidth'][1] == pytest.approx(band, rel=0.01)
+        assert 'center_band' not in out                                                     # (a patch release adds no key)
+
+
 @pytest.mark.parametrize('axes', ['track', 'los'])
 def test_stated_resolution_of_form_cphd(tmp_path, axes):
     """form_cphd states its resolution along the axes its grid has: on track axes under squint the grid is turned from the line of

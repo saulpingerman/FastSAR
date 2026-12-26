@@ -809,8 +809,9 @@ def _spotlight(out, st, product, area, spacing, lap, cuda, jaxdev=False, black_s
     if product == 'sicd':
         return sl, tight
     # a SIDD: detected on the slant plane, projected to square ground pixels on axes along the line of sight. Like the SICD it states
-    # the band at the center of the aperture on its own axes (planes._stated); the widest offsets of the spectrum over the area
+    # the slant image's band at the center of the aperture (planes._stated); the widest offsets of the spectrum over the area
     # (st['sampling']) are for the pixel spacing alone
+    ba, br = sl['bandwidth']
     del sl['center_band'], sl['impulse_width']
     if jaxdev:
         sl['image'] = _detect_jax(sl['image'], place['detected'])
@@ -841,8 +842,8 @@ def _spotlight(out, st, product, area, spacing, lap, cuda, jaxdev=False, black_s
         g['image'] = _xp.module(g['image']).maximum(g['image'], 0)
     else:
         _xp.module(g['image']).maximum(g['image'], 0, out=g['image'])
-    q = planes._stated(planes._frame(g), planes._used(g), g['band'], g['e1'], g['e2'])
-    g['bandwidth'] = q['bandwidth']
+    fr = planes._frame(g)                                            # that band's azimuth along e1 and its range along e2
+    g['bandwidth'] = (ba * abs(float(fr['e1'] @ g['e1'])), br * abs(float(fr['e2'] @ g['e2'])))
     release()
     lap('to_ground', g['image'])
     return g, tight

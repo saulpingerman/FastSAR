@@ -243,7 +243,7 @@ def write_sidd(path, out, *, remap='nrl', remap_args=None, valid=None, shadows_d
 
     -> the metadata written (SIDDMetadata: attribute access by the XML's element names)."""
     from datetime import datetime, timezone
-    from . import __version__, products, _nitf, _sicdxml, _siddxml
+    from . import __version__, planes, products, _nitf, _sicdxml, _siddxml
     from .io import local_to_ecf, ecf_to_geodetic
     slant = out.get('plane') == 'slant'
     if version not in (2, 3):
@@ -309,7 +309,8 @@ def write_sidd(path, out, *, remap='nrl', remap_args=None, valid=None, shadows_d
         valid_ll=latlon(poly), ref_ecf=ecf(ref), ref_pixel=ref, spacing=(lay['row_ss'], lay['col_ss']), t_coa=t_coa,
         urow=urow, ucol=ucol, rows=rows, cols=cols, arp=arp,
         valid_rc=poly, sicd=sm, collections=None if collections is None else [_sicdxml.read(c) for c in collections],
-        product_class=product_class, product_type=product_type, extensions=extensions), version)
+        product_class=product_class, product_type=product_type, extensions=extensions,
+        resolution=planes._slant_resolution(out) if sicd is None and collections is None else None), version)
     # NITF: the XML segments (the SIDD, then the SICD it was made from when one is given), each image segment's
     # corner coordinates rounded to the arcsecond
     xmls = [(sd.to_xml_bytes(), 'SIDD', _siddxml.SPECIFICATION[version])]
