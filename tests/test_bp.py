@@ -255,6 +255,28 @@ def test_points_without_a_height(b, shape, beam):
 
 
 @pytest.mark.parametrize('b', BACKENDS)
+def test_a_point_without_a_height_under_a_troposphere(b):
+    """The same with troposphere=, which moves every point by its own delay: the point is NaN, the others keep their values. (On the cpu
+    the delay at a point that is nowhere was an IndexError.)"""
+    from fastsar import io
+    S, ant, f0, df, pts = _hills(9.6e9)
+    o = io.geodetic_to_ecf(35.0, -118.0, 0.0)
+    up = o / np.linalg.norm(o)
+    east = np.array([-up[1], up[0], 0.0]) / np.hypot(*up[:2])
+    kw = dict(backend=b, troposphere=dict(delay=np.full(len(ant), 2.6e-8), origin=o, R=np.stack([east, np.cross(up, east), up])))
+    ref = fastsar.backproject(S, ant, f0, df, pts, **kw)
+    for v in (np.nan, np.inf):
+        q = pts.copy()
+        q[3, 5, 2] = q[35, 35, 2] = q[69, 0, 0] = v
+        gone = ~np.isfinite(q).all(-1)
+        got = fastsar.backproject(S, ant, f0, df, q, **kw)
+        assert gone.sum() == 3 and np.isnan(got[gone]).all()
+        assert np.abs(got - ref)[~gone].max() < 1e-3 * np.abs(ref).max()
+        assert np.isnan(fastsar.backproject(S, ant, f0, df, q[3, 5], **kw))
+        assert np.isfinite(fastsar.backproject(S, ant, f0, df, q[3, 6], **kw))
+
+
+@pytest.mark.parametrize('b', BACKENDS)
 def test_a_jump_along_the_ground_at_the_center(b):
     """Two parts of a scene 3 km apart in one grid that meet at its center column or row, where the shape of the blocks is measured: the
     jump is no void, and the blocks end at it. (Taken for one, they ran across it, and the image was off by -34 dB at 1.27 GHz.)"""

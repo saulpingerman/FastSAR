@@ -902,7 +902,11 @@ def backproject(S, ant, fmin, df, points, *, rcv=None, ref=None, backend='auto',
     if troposphere is not None and backend == 'cpu':
         # each point's own troposphere delay (the GPU and JAX paths take it per block of points, below)
         from .io import _troposphere_points
-        points = _troposphere_points(troposphere, tx, points, rcv)
+        if known.all():
+            points = _troposphere_points(troposphere, tx, points, rcv)
+        else:
+            points = points.copy()
+            points[known] = _troposphere_points(troposphere, tx, points[known], rcv)
     if ref is None:
         ref = np.linalg.norm(tx, axis=1) if rcv is None else 0.5 * (np.linalg.norm(tx, axis=1) + np.linalg.norm(rcv, axis=1))
     ref = np.asarray(ref, np.float64)
