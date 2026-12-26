@@ -215,8 +215,8 @@ experimental warn on first use ([below](#experimental)). The calls of 0.4 that 0
   threads take turns ([platforms.md](platforms.md#threads-and-processes)). `backend='metal'` (experimental) runs the kernel on an Apple GPU, the tile centers' float64 terms computed
   by numpy per chunk since Apple GPUs have no float64; `'auto'` never chooses it.
 - `backproject(S, ant, fmin, df, points, *, rcv=None, ref=None, backend='auto', upsample=8, window=True, chunk=256,
-  beam=None, receive=None, troposphere=None)`: exact backprojection at points [..., 3]; `rcv` for bistatic, `ref` for
-  per-pulse reference ranges. `beam`: a per-pixel azimuth window for a steered or moving beam (a TOPS burst's from
+  beam=None, receive=None, troposphere=None)`: exact backprojection at points [..., 3], NaN at a point that is not finite
+  (a pixel without a height); `rcv` for bistatic, `ref` for per-pulse reference ranges. `beam`: a per-pixel azimuth window for a steered or moving beam (a TOPS burst's from
   `sentinel1.tops_beam`), a dict of each pulse's direction of flight `d` [P, 3] and beam-center sine `s` [P], the band
   of the sine `width` and the window's coefficient `window`; each pulse then weighs a pixel by the pixel's place in its
   beam. `receive`: with `rcv`, a raw reader's `meta['receive']` (the receiver's velocity [P, 3] and the delay [P] after

@@ -213,3 +213,88 @@ def test_troposphere_over_relief_within_a_block():
         worst.append(np.abs(np.degrees(np.angle(b / a))).max())
     print('worst phase against the cpu, 50, 150 and 300 m of relief: ' + ', '.join(f'{w:.2f}' for w in worst), 'degrees')
     assert max(worst) < 1.0
+
+
+def _hills(f0, n=70):
+    """A 150-pulse collection of random echoes at f0 and a grid of n x n points a meter apart over ground of 3 m relief."""
+    rng, P, K = np.random.default_rng(6), 150, 128
+    th = np.radians(np.linspace(-1.0, 1.0, P))
+    ant = 1e4 * np.stack([np.sin(th), -0.8 * np.cos(th), np.full(P, 0.6)], 1)
+    df = 150e6 / K * min(1.0, f0 / 1e9)
+    S = (rng.normal(size=(P, K)) + 1j * rng.normal(size=(P, K))).astype(np.complex64)
+    i = np.arange(n)[:, None]
+    return S, ant, f0, df, fastsar.plane_points(n, n, 1.0, 1.0, height=3 * np.sin(i / 9.0) * np.cos(i.T / 7.0))
+
+
+@pytest.mark.parametrize('beam', [False, True], ids=['window', 'beam'])
+@pytest.mark.parametrize('shape', ['grid', 'list'])
+@pytest.mark.parametrize('b', BACKENDS)
+def test_points_without_a_height(b, shape, beam):
+    """A point whose height is NaN or infinite is NaN, and every other point has the value it has beside a finite one, to the
+    rounding of its block's float32 offsets. (On jax and cuda, and on the cpu under a beam, its 256 neighbors were lost; one at
+    the grid's center also set the shape of all blocks.)"""
+    S, ant, f0, df, pts = _hills(9.6e9)
+    kw = dict(backend=b)
+    if beam:
+        kw['beam'] = dict(d=np.tile([1.0, 0.0, 0.0], (len(ant), 1)), s=-ant[:, 0] / 1e4, width=0.02, window=0.5)
+    gone = np.zeros(pts.shape[:2], bool)
+    gone[3, 5] = gone[35, 35] = gone[36, 35] = gone[69, 0] = True
+    gone[16:32, 32:48] = True                                    # (a whole block among them)
+    if shape == 'list':
+        order = np.random.default_rng(1).permutation(gone.size)
+        pts, gone = pts.reshape(-1, 3)[order], gone.ravel()[order]
+    ref = fastsar.backproject(S, ant, f0, df, pts, **kw)
+    assert np.isfinite(ref).all()
+    for v in (np.nan, np.inf):
+        q = pts.copy()
+        q[gone, 2] = v
+        got = fastsar.backproject(S, ant, f0, df, q, **kw)
+        assert np.isnan(got[gone]).all() and np.isfinite(got[~gone]).all()
+        assert np.abs(got - ref)[~gone].max() < 1e-3 * np.abs(ref).max()
+    assert np.isnan(fastsar.backproject(S, ant, f0, df, pts[:3] * np.nan, **kw)).all()
+
+
+@pytest.mark.parametrize('shape', ['grid', 'list'])
+@pytest.mark.parametrize('b', BACKENDS)
+def test_voids_leave_their_neighbors(b, shape):
+    """Points whose height is a void's code (-9999, -32768) do not degrade those that share their block, at 435 MHz too, where a
+    block may reach 8 km: the others' values as beside ground. (They differed by up to -46 dB of the image's peak.)"""
+    S, ant, f0, df, pts = _hills(435e6)
+    void = np.zeros(pts.shape[:2], bool)
+    void[3, 5] = void[35, 35] = void[36, 35] = void[69, 0] = void[20:29, 35:60] = True
+    if shape == 'list':
+        order = np.random.default_rng(1).permutation(void.size)
+        pts, void = pts.reshape(-1, 3)[order], void.ravel()[order]
+    ref = fastsar.backproject(S, ant, f0, df, pts, backend=b)
+    for code in (-9999.0, -32768.0, np.random.default_rng(2).choice([-9999.0, -32768.0], void.sum())):
+        q = pts.copy()
+        q[void, 2] = code
+        got = fastsar.backproject(S, ant, f0, df, q, backend=b)
+        assert np.abs(got - ref)[~void].max() < 1e-4 * np.abs(ref).max()
+
+
+def test_blocks_beside_voids():
+    """bp._order with voids and points that are not finite: every point once, the ground's points as near their block's center as
+    without them, and the same blocks as before where there are none, whatever the relief."""
+    rng = np.random.default_rng(3)
+    i, j = np.arange(130)[:, None], np.arange(200)[None]
+    grids = [bp.plane_points(130, 200, 2.0, 3.0, height=h * np.sin(i / 11.0) * np.cos(j / 17.0)) for h in (0.0, 30.0, 800.0)]
+    for pts in grids + [rng.uniform(-100, 100, (3000, 3)), rng.uniform(-3e3, 3e3, (3000, 3)) * [1, 1, 0.03]]:
+        plain = bp._order(pts, 5e3)
+        assert bp._voids(pts[..., :3].reshape(-1, 3)[plain[0]].reshape(-1, 256, 3),
+                         np.ptp(pts.reshape(-1, 3)[plain[0]].reshape(-1, 256, 3), axis=1)) == (None, None)
+        bad = rng.random(pts.shape[:-1]) < 0.02
+        if pts.ndim == 3:
+            bad[60:90, 90:140] = True
+        for code in (np.nan, -9999.0, rng.choice([-9999.0, np.nan, -32768.0], bad.sum())):
+            q = pts.copy()
+            q[bad, 2] = code
+            index, mask, cen, d = bp._order(q, 5e3)
+            f = q.reshape(-1, 3)[index]
+            ok = np.isfinite(f).all(1)
+            assert np.array_equal(np.sort(index[mask]), np.arange(bad.size))
+            assert np.isfinite(cen).all() and np.isfinite(d).all()
+            np.testing.assert_allclose((cen[:, None] + d).reshape(-1, 3)[ok], f[ok], atol=5e-3)
+            ground = ok & (f[:, 2] > -5e3)
+            reach = np.linalg.norm(d.reshape(-1, 3)[ground], axis=1).max()
+            assert reach <= (1.001 if pts.ndim == 3 else 2.5) * np.linalg.norm(plain[3], axis=-1).max()

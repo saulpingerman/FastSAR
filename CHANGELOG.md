@@ -20,6 +20,12 @@ for those that Fixed names here.
   picture black. On `cuda`, `nrl` counted a NaN amplitude as zero instead, which moved the display values of an image
   without zeros, and `remap.percentile` of a CuPy array did the same. A NaN pixel is now black itself and enters no
   statistic, on every backend. Pictures without NaN keep every value. This ends a known limit of 1.0.0.
+- `backproject` on `jax` and on `cuda`: a point with a NaN height made the block of 256 points it is formed in NaN, and
+  under `beam=` the `cpu` backend left such a block empty. A void coded as a number, such as -9999, cost its neighbors
+  phase at frequencies under 700 MHz: errors of -44 to -50 dB of the image's peak at 60 and 435 MHz (at 1.3 and 9.6 GHz
+  1.0.0 keeps them near its rounding). Every other point now has the value it has beside ground, and the point itself is
+  NaN on every backend. Points whose heights have no gap of 300 m between them keep every bit. This ends a known limit of
+  1.0.0.
 
 ## [1.0.0] - 2026-12-26
 

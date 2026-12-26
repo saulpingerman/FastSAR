@@ -40,15 +40,21 @@ def _order(points, reach=None):
     can span the jump). reach (m): a block with a point farther than this from its center is made again as blocks of
     points that lie in one cell of 2 reach / sqrt(3) a side (_reach, m, or one for each axis), each filled up with its last
     point; the other blocks stay as they are, so a grid of pixels a few meters apart has the blocks it has without
-    it."""
+    it.
+    A point that is not finite (at least one is) takes the place of a finite one of its block, so that the block's center is
+    that of the others; and points that a void's code puts far off in height (-9999) leave the block they share with others
+    (_voids)."""
     p = points.reshape(-1, 3).astype(np.float64)
     N = len(p)
+    lost = ~np.isfinite(p).all(1)
+    lost = lost if lost.any() else None
     if points.ndim == 3 and points.shape[0] >= 2 and points.shape[1] >= 2 and BLOCK == 256:
         n0, n1 = points.shape[:2]
         # tiles of a by b = 256 points, the shape whose longer side in metres is the shortest at the grid's center
         c0, c1 = n0 // 2, n1 // 2
-        s0 = np.linalg.norm(points[min(c0 + 1, n0 - 1), c1] - points[min(c0, n0 - 2), c1])
-        s1 = np.linalg.norm(points[c0, min(c1 + 1, n1 - 1)] - points[c0, min(c1, n1 - 2)])
+        with np.errstate(invalid='ignore'):                             # (between two infinite heights)
+            s0 = _usual(np.linalg.norm(points[min(c0 + 1, n0 - 1), c1] - points[min(c0, n0 - 2), c1]), points)
+            s1 = _usual(np.linalg.norm(points[c0, min(c1 + 1, n1 - 1)] - points[c0, min(c1, n1 - 2)]), points.swapaxes(0, 1))
         a = min((2 ** k for k in range(9)), key=lambda a: max(a * s0, (256 // a) * s1))
         b = 256 // a
         m0, m1 = -(-n0 // a) * a, -(-n1 // b) * b
@@ -57,6 +63,8 @@ def _order(points, reach=None):
         index = idx.reshape(m0 // a, a, m1 // b, b).transpose(0, 2, 1, 3).reshape(-1)
         mask = own.reshape(m0 // a, a, m1 // b, b).transpose(0, 2, 1, 3).reshape(-1)
     else:
+        if lost is not None:
+            p[lost] = p[np.argmin(lost)]
         lo, hi = p.min(0), p.max(0)
         q = ((p - lo) / np.maximum(hi - lo, 1e-9) * 1023).astype(np.int64)
 
@@ -70,31 +78,86 @@ def _order(points, reach=None):
         nb = -(-N // BLOCK)
         index = np.concatenate([order, np.full(nb * BLOCK - N, order[-1])])
         mask = np.arange(nb * BLOCK) < N
-    pb = p[index].reshape(-1, BLOCK, 3)
-    cen = 0.5 * (pb.min(1) + pb.max(1))
-    d = pb - cen[:, None, :]
+    if lost is not None:                                                # each lost point at the block's first known one
+        at = index.reshape(-1, BLOCK)
+        at = at[lost[at].any(1)]
+        gone = lost[at]
+        known = at[np.arange(len(at)), np.argmin(gone, 1)]              # (a block without one: at any known point)
+        known = np.where(lost[known], np.argmin(lost), known)
+        p[at[gone]] = p[np.repeat(known, gone.sum(1))]
+
+    def blocks():
+        pb = p[index].reshape(-1, BLOCK, 3)
+        lo, hi = pb.min(1), pb.max(1)
+        cen = 0.5 * (lo + hi)
+        return pb, hi - lo, cen, pb - cen[:, None, :]
+    pb, span, cen, d = blocks()
+    apart, group = _voids(pb, span)
+    if apart is not None:
+        index, mask = _regrouped(index, mask, apart, group[mask[np.repeat(apart, BLOCK)]])
+        _, _, cen, d = blocks()
     if reach is not None:
         reach = np.broadcast_to(np.asarray(reach, np.float64), 3)
         far = ((d / reach) ** 2).sum(-1).max(1) > 1
         if far.any():
-            slots = np.repeat(far, BLOCK) & mask
-            pts = index[slots]
-            cell = np.floor((p[pts] - p[pts].min(0)) / (2 * reach / np.sqrt(3) * (1 - 1e-9))).astype(np.int64)
-            o = np.lexsort(cell.T)                                      # (stable: the order within a cell is kept)
-            pts, cell = pts[o], cell[o]
-            new = np.r_[True, (cell[1:] != cell[:-1]).any(1)]
-            first = np.flatnonzero(new)
-            place = np.arange(len(pts)) - first[np.cumsum(new) - 1]     # a point's number in its cell
-            start = np.flatnonzero(new | (place % BLOCK == 0))          # each new block's first point
-            stop = np.r_[start[1:], len(pts)]
-            at = start[:, None] + np.arange(BLOCK)
-            keep = np.repeat(~far, BLOCK)
-            index = np.concatenate([index[keep], pts[np.minimum(at, stop[:, None] - 1)].ravel()])
-            mask = np.concatenate([mask[keep], (at < stop[:, None]).ravel()])
-            pb = p[index].reshape(-1, BLOCK, 3)
-            cen = 0.5 * (pb.min(1) + pb.max(1))
-            d = pb - cen[:, None, :]
+            at = p[index[np.repeat(far, BLOCK) & mask]]
+            index, mask = _regrouped(index, mask, far, np.floor((at - at.min(0)) / (2 * reach / np.sqrt(3) * (1 - 1e-9)))
+                                     .astype(np.int64))
+            _, _, cen, d = blocks()
     return index, mask, cen, d.astype(np.float32)
+
+
+def _usual(step, points):
+    """The spacing `step` of a grid's points [n0, n1, 3] along the first axis, measured at its center; where a point there is
+    not finite, or a void's code makes the step VOID m longer than the usual and ten times it, the median of some lines'."""
+    d = np.linalg.norm(np.diff(points[:, ::max(1, points.shape[1] // 16)], axis=0), axis=-1)
+    d = d[np.isfinite(d)]
+    usual = float(np.median(d)) if d.size else 1.0
+    return step if step <= max(10 * usual, usual + VOID) else usual
+
+
+VOID = 300.0          # m, the gap in height that sets a void's points apart from the others of their block
+
+
+def _voids(pb, span):
+    """The blocks [nb, BLOCK, 3] (of extent span [nb, 3]) whose heights, the third axis, fall in two or three groups with
+    nothing between them over VOID m at least and half of the block's extent: ground beside points whose height is a void's
+    code (-9999, -32768). Their common center would lie between them, and the float32 offsets from it would cost the ground's
+    points their phase at wavelengths where _reach is longer. -> (the blocks [nb], keys [n * BLOCK, 2] of those blocks' slots:
+    the block, and the group), or (None, None)."""
+    wide = np.flatnonzero(span[:, 2] > VOID)
+    if not len(wide):
+        return None, None
+    z = pb[wide, :, 2]
+    gap = np.diff(np.sort(z, axis=1), axis=1)
+    cut = gap > VOID
+    n = cut.sum(1)
+    pick = (n >= 1) & (n <= 2) & ((gap * cut).sum(1) >= 0.5 * span[wide, 2])
+    if not pick.any():
+        return None, None
+    wide, group = wide[pick], np.empty((pick.sum(), BLOCK), np.int64)
+    np.put_along_axis(group, np.argsort(z[pick], axis=1), np.pad(np.cumsum(cut[pick], 1), ((0, 0), (1, 0))), 1)
+    apart = np.zeros(len(pb), bool)
+    apart[wide] = True
+    return apart, np.c_[np.repeat(np.arange(len(wide)), BLOCK), group.ravel()]
+
+
+def _regrouped(index, mask, which, key):
+    """_order's index and mask with the blocks `which` [nb] made again as blocks of points of one key, at the end, each
+    filled up with its last point. key [n, k]: integers for the points those blocks hold (their slots under the mask, in
+    order)."""
+    pts = index[np.repeat(which, BLOCK) & mask]
+    o = np.lexsort(key.T)                                               # (stable: the order within a key is kept)
+    pts, key = pts[o], key[o]
+    new = np.r_[True, (key[1:] != key[:-1]).any(1)]
+    first = np.flatnonzero(new)
+    place = np.arange(len(pts)) - first[np.cumsum(new) - 1]             # a point's number among those of its key
+    start = np.flatnonzero(new | (place % BLOCK == 0))                  # each new block's first point
+    stop = np.r_[start[1:], len(pts)]
+    at = start[:, None] + np.arange(BLOCK)
+    keep = np.repeat(~which, BLOCK)
+    return (np.concatenate([index[keep], pts[np.minimum(at, stop[:, None] - 1)].ravel()]),
+            np.concatenate([mask[keep], (at < stop[:, None]).ravel()]))
 
 
 def _reach(kcyc, troposphere=None):
@@ -788,7 +851,7 @@ def _rc_jax(S, nfft):
 
 def backproject(S, ant, fmin, df, points, *, rcv=None, ref=None, backend='auto', upsample=8, window=True, chunk=256,
                 beam=None, receive=None, troposphere=None):
-    """Complex image at points [..., 3] (shape [...], complex64). ant [P, 3] is the antenna phase center
+    """Complex image at points [..., 3] (shape [...], complex64; NaN at a point that is not finite). ant [P, 3] is the antenna phase center
     (monostatic) or the transmitter position when rcv [P, 3] is given. ref [P] is the range (one way, or the mean
     of the two legs) to which each pulse was motion compensated; by default the distance to the origin, the fixed
     scene reference point. A moving reference point (sliding spotlight, stripmap CPHD) passes its per-pulse range.
@@ -831,6 +894,9 @@ def backproject(S, ant, fmin, df, points, *, rcv=None, ref=None, backend='auto',
     points = np.asarray(points, np.float64)
     if points.ndim < 1 or points.shape[-1] != 3 or points.size == 0:
         raise ValueError(f'points must be [..., 3] with at least one point, got shape {points.shape}')
+    known = np.isfinite(points).all(-1)                    # a point without a height, say: NaN, and nothing to the others
+    if not known.any():
+        return np.full(points.shape[:-1], np.nan + 1j * np.nan, np.complex64)
     if troposphere is not None and backend == 'cpu':
         # each point's own troposphere delay (the GPU and JAX paths take it per block of points, below)
         from .io import _troposphere_points
@@ -870,7 +936,10 @@ def backproject(S, ant, fmin, df, points, *, rcv=None, ref=None, backend='auto',
             plo[index[mask]] = np.repeat(blo, BLOCK)[mask]
             phi[index[mask]] = np.repeat(bhi, BLOCK)[mask]
             span = (plo, phi)
-        return _run_cpu(S, tx, rcv, ref, points.reshape(-1, 3), nfft, inv_dr, kcyc, chunk, beam, span).reshape(shape)
+        out = _run_cpu(S, tx, rcv, ref, points.reshape(-1, 3), nfft, inv_dr, kcyc, chunk, beam, span).reshape(shape)
+        if not known.all():
+            out[~known] = np.nan + 1j * np.nan
+        return out
     index, mask, cen, d = _order(points, _reach(kcyc, troposphere))
     if troposphere is not None:
         # each block's troposphere on the device: on the GPU all of it (float64 for the centers), with JAX the
@@ -894,7 +963,10 @@ def backproject(S, ant, fmin, df, points, *, rcv=None, ref=None, backend='auto',
         raise ValueError(f'unknown backend {backend!r}')
     out = np.empty(int(np.prod(shape)), np.complex64)
     out[index[mask]] = flat[mask]
-    return out.reshape(shape)
+    out = out.reshape(shape)
+    if not known.all():
+        out[~known] = np.nan + 1j * np.nan
+    return out
 
 
 def _beam_span(beam, tx, rcv, cen, radius, step=16, xp=np):
