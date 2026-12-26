@@ -3,7 +3,7 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The date of a version is the day it
 was published on PyPI.
 
-## [1.0.0] - RELEASE-DATE
+## [1.0.0] - 2026-12-26
 
 FastSAR 1.0.0 freezes the public API. From here on FastSAR follows semantic versioning: a call that works in 1.0 keeps
 working through 1.x, and [docs/versioning.md](docs/versioning.md) says what that covers. The calls that 0.5.0
