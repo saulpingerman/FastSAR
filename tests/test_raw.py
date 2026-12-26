@@ -435,6 +435,38 @@ def test_palsar_filling_is_no_echo(tmp_path, palsar):
         io.read_palsar(palsar['dir'], carrier_notch='hump')
 
 
+def test_palsar_echo_clipped_at_the_end_of_a_line(tmp_path, palsar):
+    """A strong echo that both channels clip at the bottom of their scale is I = Q = 0 too. Past the stated count of pixels it was taken
+    for filling; filling is what every line of the product ends in. Checked with and without filling (quad-pol has none), beside it and
+    apart from it, and in blocks: each read is that of the same echoes with the bias in the filling's place."""
+    import shutil
+    d = str(shutil.copytree(palsar['dir'], tmp_path / 'p', ignore=shutil.ignore_patterns('*.zip')))
+    p, head, r0 = _records(d)
+    n, P = (r0.shape[1] - 412) // 2, len(r0)
+    head[248:256] = b' ' * 8
+    rng = np.random.default_rng(5)
+    echo = np.clip(np.round(16 + 5 * rng.normal(size=(P, 16, 2))), 0, 31).astype(np.uint8)
+    clip = np.zeros((P, 16), bool)
+    clip[3, 2:4] = clip[P // 2, 9:16] = clip[P - 1, 15] = True                      # apart from the line's end, and up to it
+    echo[clip] = 0
+    for filled in (34, 0):
+        def read(fill, **kw):
+            q = np.concatenate([r0, echo.reshape(P, -1), np.full((P, 2 * filled), fill, np.uint8)], 1)
+            q[:, 28:32] = np.frombuffer((16 + filled).to_bytes(4, 'big'), np.uint8)
+            head[280:288] = b'%8d' % (2 * (n + 16 + filled))
+            with open(p, 'wb') as fh:
+                fh.write(bytes(head) + q.tobytes())
+            return io.read_palsar(d, **kw)['S']
+        whole = read(0)
+        np.testing.assert_array_equal(whole, read(16))
+        assert np.abs(read(0, block=1) - whole).max() < 1e-6 * np.abs(whole).max()    # (each line alone; the FFT's rounding)
+        kept = echo.copy()
+        echo[clip] = 16                                                              # what 1.0.0 made of them
+        with pytest.raises(AssertionError):
+            np.testing.assert_array_equal(whole, read(0))
+        echo[:] = kept
+
+
 @pytest.fixture(scope='module')
 def sentinel1(tmp_path_factory):
     """The same scene at 2 m resolution written as a Sentinel-1 Level-0 measurement file look-alike."""

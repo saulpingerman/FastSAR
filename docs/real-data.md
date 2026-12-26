@@ -611,9 +611,9 @@ that count (8 in FBD, 16 in FBS, 10 in quad-pol) still hold echo and are kept; w
 is filling, I = Q = 0. Through 0.5.0 the filling was taken for echo, and with the bias removed it became a constant at
 the end of every line. Images change by it only at the far edge: over most of the swath it lay 50 dB or more under the
 signal, but in the last 500 m of slant range it came up to the signal or, over dark ground, 3 to 5 dB over it, a bright
-strip along the edge. It is now left out. The reader tells it by I = Q = 0 past the count, so an echo there that clips
-to that value in both channels is left out too: none to a few hundred samples in the FBD, FBS and quad-pol scenes
-checked, in about 100 of 35,000 pulses at most.
+strip along the edge. It is now left out. The reader takes for it the run of zeros up to the line's end that all lines of the
+product have (34 samples in FBD, 24 in FBS, none in quad-pol). An echo that clips to I = Q = 0 in both channels stays
+echo; 1.0.0 left it out past the count, in up to 75 of 35,000 pulses of the scenes checked.
 
 The small difference between 1.0 and 0.5.0 (0.005 in HH) comes from where the image falls on JAXA's grid, not from its
 focus. 1.0 places the first sample 0.33 m farther than the whole meters the file states (the data window's position,

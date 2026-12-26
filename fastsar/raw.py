@@ -361,6 +361,26 @@ def palsar_lines(mm, header, lo, hi, samples=True):
     return fields, z
 
 
+def palsar_filling(mm, header, stated):
+    """The number of samples of filling, I = Q = 0, at the end of every line of a stripmap ALOS PALSAR level 1.0 image file (a
+    memory map or bytes): the length of the run of zeros up to the line's end that most lines have (34 samples in the FBD products
+    looked at, 24 in FBS, none in quad-pol, in all but one line in 10,000). A longer run ends in echo that both channels clip at the
+    bottom of their scale, which is I = Q = 0 as well. stated: the pixels the lines state, within which there is no filling (0: no
+    count stated)."""
+    P, n, L = header['records'], header['samples'], header['record_length']
+    if not 0 <= stated < n:
+        return 0
+    recs = np.frombuffer(mm, np.uint8, count=P * L, offset=720).reshape(P, L)
+    end, w = header['prefix'] + 2 * n, n - stated if stated else min(n, 256)
+    while True:
+        some = (recs[:, end - 2 * w:end].reshape(P, w, 2) != 0).any(2)[:, ::-1]          # from the line's end
+        run = np.where(some.any(1), np.argmax(some, axis=1), w)
+        most = int(np.argmax(np.bincount(run)))
+        if stated or most < w or w == n:
+            return most
+        w = min(n, 4 * w)
+
+
 def palsar_first_range(fields):
     """The slant range (m) [n] to the first sample of each line of a PALSAR level 1.0 image file from its prefix
     fields (palsar_lines' slant_range, window and prf): c / 2 times the data window position (whole nanoseconds,

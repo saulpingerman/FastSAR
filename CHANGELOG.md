@@ -35,6 +35,10 @@ for those that Fixed names here.
   seams with the GPU's patches the image steps by the backends' difference (-72 dB of the image's rms on a Capella
   stripmap in float32, -64 dB in float16). `ImageFormer` does so as well where the first level's window does not fit and
   no range gate may cut it (an `aperture_weight`, or `range_gate=False`). `backend='cuda'` raises as before.
+- ALOS PALSAR stripmaps: an echo that both channels clip at the bottom of their scale (I = Q = 0) in the first 8 to 16
+  samples past a line's stated count was taken for filling and left out. In the scenes checked this touched 1 to 182
+  samples in 1 to 75 of some 35,000 pulses in FBD and FBS, 58 dB or more under the signal in quad-pol. Filling is now the run
+  of zeros up to the line's end that all lines of the product have, so a read in blocks decides as the whole read does.
 
 ## [1.0.0] - 2026-12-26
 

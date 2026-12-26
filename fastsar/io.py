@@ -2267,6 +2267,9 @@ class _PalsarScene:
         self.scansar = bool(np.ptp(self.fields['scan']) > 0)
         self.table = raw.palsar_burst_table(self.fields) if self.scansar else []
         self.times, self.time_note = raw.palsar_line_times(self.fields, self.lead['sv_day'])
+        # samples of filling at the end of each line, which is no echo: told from the whole product, so that a part of it (a block)
+        # is read as the whole is. A ScanSAR line holds its own pixels alone
+        self.filling = 0 if self.scansar else raw.palsar_filling(self.data, self.hdr, int(self.fields['pixels'].min()))
 
 
 def palsar_bursts(path, polarization=None):
@@ -2384,25 +2387,21 @@ def _read_palsar(scene, meta=False, height=None, band_margin=1.0, block=512, tro
     td = _tropo(troposphere, tx_pos, rcv_pos, srp, notes)
     tau0 = 2.0 * sr0 / C - td
     bias = complex(lead['dc_bias_i'] or 0.0, lead['dc_bias_q'] or 0.0)
-    # the samples past the count of pixels each line states: PALSAR's stripmap lines hold a few more of echo there and then
-    # filling, I = Q = 0, which is no echo (with the bias taken off it would be a step at the end of every line)
-    first = 0 if scansar else int(fields['pixels'].min())
     S = cut = None
     power = 0.0                                      # over frequency, of every seventh pulse
     for p0 in range(0, P, block):
         p1 = min(P, p0 + block)
         _, z = raw.palsar_lines(data, hdr, lo + p0, lo + p1)
         z = z[:, :n]                                    # a ScanSAR line: its own pixels, not the record's fill
-        fill = z[:, first:] == 0 if 0 < first < n else None
-        if first == 0 and not scansar:                  # no count stated: a run of eight or more such samples up to the line's end
-            fill = np.logical_and.accumulate(z[:, ::-1] == 0, axis=1)[:, ::-1]
-            fill[np.count_nonzero(fill, axis=1) < 8] = False
+        # past the count of pixels each line states, PALSAR's stripmap lines hold a few more of echo and then filling, I = Q = 0, which
+        # is no echo (with the bias taken off it would be a step at the end of every line)
+        tail = z[:, n - scene.filling:]
+        fill = np.logical_and.accumulate(tail[:, ::-1] == 0, axis=1)[:, ::-1]
         if bias == 0:
             z -= z.mean()                               # no bias in the leader: the block's own mean
         else:
             z -= np.complex64(bias)
-        if fill is not None:
-            z[:, first:][fill] = 0
+        tail[fill] = 0
         blk, fmin, df = raw.fx_history(raw.range_compress(z, chirp), fs, fc, tau0[p0:p1], tau_ref[p0:p1], bw, band_margin)
         if cut is None:                                 # the same columns in every block: from the grid, not from the samples
             cut = np.abs(fmin + df * np.arange(blk.shape[1]) - fc) < raw.PALSAR_NOTCH
