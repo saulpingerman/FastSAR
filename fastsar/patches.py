@@ -696,7 +696,8 @@ def form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
                 amask=False, receive=None, troposphere=None, pmax='auto'):
     """Complex image [nx, ny] (complex64) on the grid origin + i spx e1 + j spy e2 from the FX phase history fx
     (see echoes_to_fx and the module docstring) and the antenna positions ant [P, 3] of any track, formed patch by
-    patch with ImageFormer on backend ('auto', as form_image's, 'cpu', 'jax', 'cuda' or 'tpu').
+    patch with ImageFormer on backend ('auto', as form_image's, 'cpu', 'jax', 'cuda' or 'tpu'). Where 'auto' takes 'cuda', a
+    patch that the GPU's shared memory cannot hold is formed on the cpu at float32 (ImageFormer.fallback).
     beam(idx, points) -> u [len(idx), m]: normalized azimuth coordinate of pulses idx (stripmap_beam); a pulse
     serves a patch when |u| <= umax somewhere on it. With an azimuth window awin (stripmap.window) pulse p is
     weighted at pixel x by W_a(u_p(x)/umax), the window clipped at its edges, or with amask zero where |u| > umax
@@ -739,7 +740,7 @@ def form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
                       _resolve_plan)
     from .ffbp2 import make_plan, pulse_plan
     pmax = _pmax_arg(pmax)
-    backend = _backend(backend)
+    auto, backend = backend == 'auto', _backend(backend)
     missing = [k for k in ('S', 'fmin', 'df', 'ref') if k not in fx]
     if missing:
         raise ValueError(f'fx lacks {missing}: a dict(S, fmin, df, ref[, band]) as echoes_to_fx returns')
@@ -951,11 +952,13 @@ def form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 
                     k = np.clip(np.searchsorted(idx, pul), 0, len(idx) - 1)
                     return wu(beam(lo + k, np.asarray(q) + c))
             former = _MosaicFormer(af, f0, df, S.shape[1], px * s1, py * s2, spx / s1, spy / s2, e1, e2, backend=backend, precision=precision,
-                                   window=False, T=Tp, levels=nlev, aperture_weight=aw, padded=own, pmax=pmax)
+                                   window=False, T=Tp, levels=nlev, aperture_weight=aw, padded=own, pmax=pmax, auto=auto)
             plan = former.plan
 
             def form(S_, former=former, idx=idx, n=len(af), s1=s1, s2=s2):
                 xp = _xp(S_)
+                if xp is not np and former.backend == 'cpu':      # ('auto': this patch on the host)
+                    S_, xp = S_.get(), np
                 if n > len(idx):                  # zero pulses at the dropped ones
                     Z = xp.zeros((n, S_.shape[1]), np.complex64)
                     Z[xp.asarray(idx)] = S_

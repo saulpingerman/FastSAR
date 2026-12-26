@@ -75,8 +75,9 @@ refuses a history whose plan leaves more than about 200 frequency samples per fi
 tables must fit in the GPU's shared memory (99 KB per block on an L4). That happens on short cuts of wide-band
 collections, for example fewer than about 20,000 pulses of a Capella spotlight of 29,161 samples per pulse, where
 the plan decimates the samples little. The message names `backend='cpu'` and `'jax'`, which form such histories;
-whole collections are not affected. `backend='auto'` forms such a history on the cpu backend and says so in a note
-(`former.fallback`, and the notes of `form_cphd` and `process_cphd`).
+whole collections are not affected. `backend='auto'` forms such a history on the cpu backend, in a mosaic the patches
+that need it, and says so in a note (`former.fallback`, the notes of `form_cphd` and `process_cphd`, and those of each
+input of `process_stack`).
 
 Time-of-arrival (TOA) CPHD, versions 1.0.1 and 1.1.0. A file whose `Global.DomainType` is `TOA` holds each pulse
 as a range profile: sample s lies at the delay `SC0 + SCSS s` (seconds) from the echo of the scene reference point.

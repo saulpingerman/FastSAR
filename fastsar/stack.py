@@ -2087,7 +2087,7 @@ def process_stack(cphds, output=None, *, product='mean', grid=None, reference=0,
         raise ValueError(f'weights: one per collection ({n}), got {len(weights)}')
     if dem is not None and product != 'interferogram':
         raise ValueError("dem= is the surface of product='interferogram'")
-    backend = _backend(backend)
+    asked, backend = backend, _backend(backend)          # ('auto' stays 'auto' for form_cphd: it may give way to the cpu)
     t_start = time.perf_counter()
     timing = dict(read=0.0, form=0.0, register=0.0, combine=0.0, write=0.0)
     notes = []
@@ -2148,7 +2148,7 @@ def process_stack(cphds, output=None, *, product='mean', grid=None, reference=0,
         t0 = time.perf_counter()
         mark = {}
         ap, fb = select.get(k, (aperture, None))
-        out = _form_cphd(paths[k], grid=g, shift=shift, backend=backend, window=weighting == 'taylor', aperture=ap,
+        out = _form_cphd(paths[k], grid=g, shift=shift, backend=asked, window=weighting == 'taylor', aperture=ap,
                          azimuth_window=weighting,                   # a moving beam's, over each pixel's azimuth band
                          band=fb, precision=precision, channel=channel, troposphere=troposphere,
                          reader_options=reader_options, target_db=target_db, range_gate=range_gate, pmax=pmax,

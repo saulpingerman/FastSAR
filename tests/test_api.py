@@ -438,6 +438,61 @@ def test_auto_takes_the_cpu_where_the_cuda_final_stage_cannot(monkeypatch, tmp_p
     assert fastsar.ImageFormer(*args, **GRID, backend='auto').fallback is None
 
 
+@pytest.mark.cuda
+def test_auto_takes_the_cpu_in_every_product(monkeypatch, tmp_path):
+    """The same where 'auto' chose cuda before a former was built: mosaics (form_cphd and process_cphd of a moving beam,
+    patches.form_mosaic) and process_stack raised cuda's error. Each now has the cpu's image and says so in a note; the plans that
+    fit are formed on the GPU, patch by patch."""
+    import sys
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'examples'))
+    import _simulate
+    from fastsar import ffbp_cuda, patches
+    strip, spot = _simulate.stripmap(str(tmp_path / 'strip.cphd')), str(tmp_path / 'spot.cphd')
+    c = sim.make_collect(res=0.5, scene=60.0, r0=5e3)
+    sim.write_cphd(spot, c, sim.simulate_brute(c, np.array([[3.0, -8.0, 0.0]]), np.ones(1)).astype(np.complex64), 40.79, -77.86, 351.0, scene=40.0)
+    grid = fastsar.stack.ground_grid((40.79, -77.86, 351.0), extent=(40.0, 40.0), spacing=0.5)
+    calls = {
+        'form_cphd': lambda b, **k: fastsar.form_cphd(strip, backend=b, **k),
+        'form_cphd, whole band': lambda b, **k: fastsar.form_cphd(strip, backend=b, azimuth_window='uniform', **k),
+        'process_cphd': lambda b, **k: fastsar.process_cphd(strip, backend=b, **k),
+        'form_cphd autofocus': lambda b, **k: fastsar.form_cphd(spot, backend=b, autofocus=True, **k),
+        'process_stack': lambda b, **k: fastsar.process_stack([spot, spot], grid=grid, backend=b, register=False, **k)}
+    whole = {n: f('cuda') for n, f in calls.items()}
+    assert not any("backend 'auto'" in t for out in whole.values() for t in out['notes'])
+    monkeypatch.setenv('FASTSAR_CUDA_SMEM_KB', '2')
+    for name, f in calls.items():
+        with pytest.raises(ValueError, match="shared memory"):
+            f('cuda')
+        for kw in ({}, dict(precision='float16')):
+            got = f('auto', **kw)
+            notes = got['notes'] + [t for i in got.get('inputs', []) for t in i['notes']]
+            said = [t for t in notes if "backend 'auto'" in t]
+            assert said and all('cpu backend' in t and ('at float32' in t) == bool(kw) for t in said), (name, notes)
+            np.testing.assert_allclose(got['image'], f('cpu')['image'], atol=2e-3 * np.abs(got['image']).max(), err_msg=name)
+    monkeypatch.delenv('FASTSAR_CUDA_SMEM_KB')
+    fits, asked = ffbp_cuda.final_fits, []
+    monkeypatch.setattr(ffbp_cuda, 'final_fits', lambda plan: asked.append(1) or (len(asked) % 3 != 0 and fits(plan)))
+    ref, got = (fastsar.form_cphd(strip, backend=b, patch=64) for b in ('cuda', 'auto'))
+    n = sum('patches' in t and "backend 'auto'" in t for t in got['notes'])
+    assert len(asked) > 5 and n == 1 and rel_db(got['image'], ref['image']) < -50
+
+
+@pytest.mark.cuda
+@pytest.mark.needs('finufft')
+def test_auto_takes_the_cpu_where_the_cuda_first_level_cannot(wide_band, monkeypatch):
+    """A first level whose filter window the GPU cannot hold and no range gate cuts (range_gate=False, an aperture weight, the
+    patches of a mosaic): 'auto' takes the cpu, 'cuda' raises."""
+    c = wide_band.col
+    args = (c.ant, c.fmin, c.df, c.K)
+    monkeypatch.setenv('FASTSAR_CUDA_SMEM_KB', '99')
+    for kw in (dict(range_gate=False), dict(aperture_weight=lambda x, p: np.ones((len(p), len(x))))):
+        with pytest.raises(ValueError, match='first-level window'):
+            fastsar.ImageFormer(*args, **wide_band.grid, backend='cuda', **kw)(wide_band.S)
+        f = fastsar.ImageFormer(*args, **wide_band.grid, backend='auto', **kw)
+        assert f.backend == 'cpu' and 'first level' in f.fallback and 'shared memory' in f.fallback
+        assert np.array_equal(f(wide_band.S), fastsar.ImageFormer(*args, **wide_band.grid, backend='cpu', **kw)(wide_band.S))
+
+
 def _f16_case(backend, **grid):
     c = sim.make_collect(res=0.5, scene=60.0, r0=5e3)
     S = sim.simulate_brute(c, np.array([[3.0, -2.0, 0.0], [-7.0, 4.0, 0.0]]), np.array([1.0, 0.5j])).astype(np.complex64)

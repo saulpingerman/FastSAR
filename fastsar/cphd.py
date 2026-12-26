@@ -276,7 +276,7 @@ def _form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spa
                azimuth_window=None, band=None, grid=None, shift=None, range_gate='auto', pmax='auto', _plan=None):
     """form_cphd's work. _plan: a caller's own grid (process_cphd, stack.process_stack): a function of the
     collection's geometry returning a dict of the grid's settings, or None."""
-    from .api import ImageFormer, _backend, _beyond_is_cut, _check_flag, _pmax_arg, _plans_note
+    from .api import ImageFormer, _backend, _beyond_is_cut, _check_flag, _cpu_patches_note, _pmax_arg, _plans_note
     from . import patches
     window = _check_flag('window', window, "Taylor windows, a Hann window along a moving beam's track", 'none')
     autofocus = _check_flag('autofocus', autofocus, 'phase gradient autofocus', "none; process_cphd takes 'quadratic', 'pga' "
@@ -293,6 +293,8 @@ def _form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spa
         raise ValueError("azimuth_window must be 'hann', 'taylor', 'uniform' or None")
     auto = backend == 'auto'
     backend = _backend(backend)                       # before the file is read
+    # 'auto' stays 'auto' for the formers: what the cuda kernels cannot hold they form on the cpu
+    asked = 'auto' if auto and backend == 'cuda' else backend
     for n, v in (('spacing', spacing), ('extent', extent)):
         if v is not None and (np.size(v) not in (1, 2) or not np.all(np.isfinite(v)) or np.min(v) <= 0):
             raise ValueError(f'{n} must be one or two positive lengths in meters, got {v!r}')
@@ -546,15 +548,15 @@ def _form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spa
             out[:] = f
         io._phase_rows(S, freq, 2 * dref / C, -1, linear=(f0, df))     # in place, on all cores
         notes.append(f'phase reference moved {np.linalg.norm(c):.1f} m to the grid center')
-        # 'auto' stays 'auto' for the former: where the cuda final stage cannot hold a plan it forms on the cpu
-        kw = dict(backend='auto' if auto and backend == 'cuda' else backend, precision=precision, window=False,
-                  target_db=target_db, pmax=pmax)
+        kw = dict(backend=asked, precision=precision, window=False, target_db=target_db, pmax=pmax)
         if autofocus:
             from .autofocus import autofocus as pga_autofocus
             kept = []
             with _beyond_is_cut(wcen is not None):         # (_range_window zeroes the pixels beyond)
                 img, phi = pga_autofocus(S, ant - c, f0, df, nx, ny, spx, spy, e1, e2, _keep=kept, **kw)
             notes.append(f'autofocus: removed a phase error of {np.std(phi):.2f} rad rms (constant and linear terms excluded)')
+            if kept[0].fallback:
+                notes.append(kept[0].fallback)
             notes.append(kept[0].plan_note)
         else:
             with _beyond_is_cut(wcen is not None):
@@ -586,12 +588,11 @@ def _form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spa
         n0 = len(pinfo)
         img = patches.form_mosaic(fx, ant, origin, nx, ny, spx, spy, e1, e2, patch=pp, beam=beam, precision=precision,
                                   awin='none' if awin == 'uniform' else awin, amask=awin in ('taylor', 'uniform'),
-                                  umax=1.0 + float(plan.get('azimuth_pad') or 0.0), backend=backend,
+                                  umax=1.0 + float(plan.get('azimuth_pad') or 0.0), backend=asked,
                                   target_db=target_db, info=pinfo, receive=meta.get('receive'),
                                   troposphere=meta.get('troposphere'), pmax=pmax)
-        pn = _plans_note([q.get('plan') for q in pinfo[n0:]])
-        if pn:
-            notes.append(pn)
+        plans = [q.get('plan') for q in pinfo[n0:]]
+        notes.extend(n for n in (_cpu_patches_note(plans, backend, precision), _plans_note(plans)) if n)
         ksub = np.unique(np.linspace(0, P - 1, min(P, 513)).astype(np.int64))
 
         center_pulse = lambda pts: _center_pulse(beam, ksub, pts)
@@ -604,7 +605,7 @@ def _form_cphd(cphd, sicd=None, *, mode='auto', backend='auto', window=True, spa
                            'and height (meters above the ellipsoid), or height= and extent=')
     # on a grid: the grid, and what forms the collection again on it displaced (stack.register)
     on_grid = {} if gl is None else dict(grid=gl['grid'], shift=gl['shift'], source=cphd, form_options=dict(
-        sicd=sicd, mode=mode, backend=backend, window=window, channel=channel, patch=patch,
+        sicd=sicd, mode=mode, backend=asked, window=window, channel=channel, patch=patch,
         azimuth_fraction=azimuth_fraction, precision=precision, target_db=target_db, autofocus=autofocus,
         troposphere=troposphere, reader_options=reader_options, aperture=aperture, azimuth_window=azimuth_window,
         band=band, range_gate=range_gate, pmax=pmax))

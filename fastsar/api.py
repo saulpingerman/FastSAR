@@ -335,6 +335,17 @@ def _plans_note(plans):
             + '; '.join(parts))
 
 
+def _cpu_patches_note(plans, backend, precision):
+    """The note of a mosaic on 'cuda' some of whose patches (their plans, as for _plans_note) the cpu backend formed, or None."""
+    n = sum(p is not None and p['device_class'].startswith('cpu') for p in plans)
+    if backend != 'cuda' or not n:
+        return None
+    m = sum(p is not None for p in plans)
+    return (f"backend 'auto': the GPU's shared memory cannot hold the cuda kernels' tables for {'the image' if m == 1 else f'{n} of {m} patches'} "
+            '(small patches of a wide-band collection), which the cpu backend formed'
+            + (' at float32' if precision != 'float32' else ''))
+
+
 def _check_history(S, P=None, name='phase history', finite=True):
     """S [P, K] complex (numpy or cupy) with at least 2 pulses and 2 samples, all finite (finite=False: the scan
     for NaN and inf is left to the caller); -> S unchanged (a CuPy
@@ -682,7 +693,8 @@ class ImageFormer:
     note then says so). former.range_gate: None, or dict(K, kept, note).
     backend='auto' on a machine with an Nvidia GPU takes the cuda backend, except where its final stage cannot hold
     the plan's tables in the GPU's shared memory (more than about 200 frequency samples per final tile: a short cut
-    of a wide-band collection, whose plan decimates the samples little); the former is then built on the cpu
+    of a wide-band collection, whose plan decimates the samples little), or its first level the filter window that
+    range_gate would have cut (with an aperture_weight, or range_gate=False); the former is then built on the cpu
     backend at float32, and former.fallback says so (None otherwise). backend='cuda' refuses such a plan with a
     ValueError that names the other backends.
     pmax: the passband fraction of the decimation filters (70 dB). 'auto' (default): the default of the device class
@@ -698,6 +710,7 @@ class ImageFormer:
     the plan in words."""
 
     _padded = None              # _MosaicFormer's padded= (patches.form_mosaic)
+    _auto = False               # _MosaicFormer's auto=: 'cuda' was chosen by 'auto', and may give way to the cpu
     _deep = True                # warn of a grid deeper than the range period (a mosaic's patches are cut to their own ranges)
 
     def __init__(self, ant, fmin, df, K, nx, ny, spx, spy, e1=(1.0, 0.0, 0.0), e2=(0.0, 1.0, 0.0), *, backend='auto',
@@ -805,11 +818,16 @@ class ImageFormer:
                     f'range gate: each pulse cut to the {g["N"]} range bins about the image before formation, '
                     f'{kept} samples for {self.K}' + (f' ({why})' if why else '')))
         self.fallback = None
-        if backend == 'auto' and self.backend == 'cuda':
+        if (backend == 'auto' or self._auto) and self.backend == 'cuda':
             # the cuda final stage's tables must fit in the GPU's shared memory, which a short cut of a wide-band
-            # collection exceeds (more than about 200 frequency samples per final tile): another backend forms it
+            # collection exceeds (more than about 200 frequency samples per final tile), and so must the first level's
+            # filter window, which no gate has cut under an aperture weight or range_gate=False: another backend forms it
             from . import ffbp_cuda
-            if not ffbp_cuda.final_fits(plan):
+            full = ("final stage's tables for {} frequency samples per final tile exceed the GPU's shared memory (a short "
+                    'cut of a wide-band collection)' if not ffbp_cuda.final_fits(plan) else
+                    f"first level's window for a range decimation by {plan['levels'][0]['Dk']} exceeds the GPU's shared "
+                    'memory (a small image of a wide-band collection)' if not ffbp_cuda.first_level_fits(plan) else None)
+            if full:
                 self.backend = 'cpu'
                 self._take_plan(pmax)                        # 'auto': the cpu's default plan
                 if self.range_gate is not None and range_gate == 'auto':
@@ -825,9 +843,8 @@ class ImageFormer:
                 plan, nlev = guarded(col, 3 if levels is None else levels)
                 f32 = precision != 'float32'
                 precision = self.precision = 'float32'
-                self.fallback = (f"backend 'auto': the cuda final stage's tables for {plan['final']['K']} frequency "
-                                 "samples per final tile exceed the GPU's shared memory (a short cut of a wide-band "
-                                 "collection), so the image is formed on the cpu backend" + (' at float32' if f32 else ''))
+                self.fallback = (f"backend 'auto': the cuda {full.format(plan['final']['K'])}, so the image is formed on the "
+                                 'cpu backend' + (' at float32' if f32 else ''))
         self._Kf = plan['levels'][0]['K']                     # samples per pulse as the former takes them
         self.levels = nlev
         self._plan = plan
@@ -1473,12 +1490,14 @@ class _MosaicFormer(ImageFormer):
     subapertures are the same pulses. pulse: the pulse decimations and passbands of the aperture's own plan
     (ffbp2.pulse_plan; make_plan's pulse=), with `first` a multiple of the product of the decimations; the weight is
     then averaged over the aperture's pulses alone, and the jax and tpu backends apply it in the form of the cpu and
-    cuda final stages, (w0 + gx dx)(1 + gy / w0 dy), in one final stage (without padded: w0 + gx dx + gy dy, three)."""
+    cuda final stages, (w0 + gx dx)(1 + gy / w0 dy), in one final stage (without padded: w0 + gx dx + gy dy, three).
+    auto: backend 'cuda' is what 'auto' chose for the mosaic (whose patches do not ask for the devices again): a patch
+    that its kernels cannot hold is formed on the cpu, as ImageFormer(backend='auto') does it (fallback)."""
 
     _deep = False
 
-    def __init__(self, *args, padded=None, **kw):
-        self._padded = padded
+    def __init__(self, *args, padded=None, auto=False, **kw):
+        self._padded, self._auto = padded, auto
         super().__init__(*args, **kw)
 
 
