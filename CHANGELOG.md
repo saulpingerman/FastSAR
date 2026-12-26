@@ -62,10 +62,10 @@ for those that Fixed names here.
 - Autofocus and remaps in one thread, while `process_cphd(backend='jax')` in another passes an image through a device too
   small for it, went through that device as well: images on the host differed by rounding, and a CuPy image ended with a
   `TypeError`. Each thread's calls are now its own.
-- The `jax` backend on a processor of two or more cores, where little device memory (`FASTSAR_JAX_BLOCK_MB`) cuts the stages after
-  formation into more than about 100 blocks of columns: one program joined them all, and JAX's compiler takes a time for it
-  that grows with the cube of their number (3 s for 128 blocks, 37 s for 290). At most 64 are joined at a time now, which
-  compiles in under a second. Images keep every bit.
+- The `jax` backend on a processor of two or more cores, where little device memory (`FASTSAR_JAX_BLOCK_MB`) cuts the
+  stages after formation into more than about 100 blocks of columns: one program joined them all, and JAX's compiler
+  takes a time for it that grows with the cube of their number (3 s for 128 blocks, 37 s for 290). At most 64 are joined
+  at a time now, which compiles in under a second. Images keep every bit.
 - `python -m fastsar.doctor` recommended a CuPy that [platforms.md](docs/platforms.md) rules out: the CUDA 13 build under a
   CUDA 13 driver, a runtime that nothing tests, and the CUDA 11 build under a CUDA 11 driver. It now names the CUDA 12
   build, which FastSAR installs and which runs under CUDA 12 and 13 drivers, and for an older driver a newer driver.
